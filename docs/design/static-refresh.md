@@ -11,7 +11,7 @@ deploys nothing. Writing it spent no NJ Transit mint, dispatched no monitor run 
 recommendation and the evidence that leads to it, and every proposal the body makes without
 asking is listed there by name, so that a decision can reject it by name, as Amendment 1's A1.5
 did for the freshness contract. **Amended 2026-11-28:** the answers reversed item 25 by name, and they are recorded in "Decisions, 2026-11-28", appended at the end in the form of the freshness contract's "Decisions, 2026-09-12"
-(`docs/design/freshness-contract.md:1507`): an opening paragraph, a table of Q, Answer and Consequence, then "What changed in the body, and where". The body is amended in place where an answer changes it, each amended sentence marked "Amended 2026-11-28" at the sentence; each question of 5.2 is kept as it was posed, with its recommendation; and 5.1's items are amended where an answer changes them, marked.
+(`docs/design/freshness-contract.md:1507`): an opening paragraph, a table of Q, Answer and Consequence, then "What changed in the body, and where". The body is amended in place where an answer changes it, each amended sentence marked "Amended 2026-11-28" at the sentence; each question of 5.2 is kept as it was posed, with its recommendation; and 5.1's items are amended where an answer changes them, marked. **Amended 2026-11-28 (second ruling):** Claude ruled a second time that day, on its look at `273b6e2`, and Ben accepted it the same day: a check Q21's interlock holds back is a good check, the outcome is named `held_back`, 4.10's runbook covers any deploying merge, and the other readings stand, Q21's margin marked provisional. It is recorded at the end of the Decisions, after their Readings, and each sentence it changes beyond the rename is marked "Amended 2026-11-28" with "second ruling" beside the date and its question where it has one.
 
 **Written against `16d1c19`.** Every citation is a repo-relative `path:line` at that commit, and
 the application code cited is its code; a line at another commit is written
@@ -2411,7 +2411,7 @@ signal that says when it is wanted" (ledger:689-691).
 **One worker, one state machine per archive.** The design proposes a single refresh worker with a
 queue (3.10). Each archive waits until its `next_check_at` or an evidence trigger, is checked (a
 conditional GET, or for NJ Transit a download on the borrowed token), and if the check finds a
-change, is validated and built off the loop; for NJ Transit the built candidate is then decoded against the trains before it is assigned (Q21, below), and no build starts until the cold start's warmups have returned or ended their first attempt and the bus build has returned (Q25, 3.10) (Amended 2026-11-28, Q21 and Q25). Each check ends in one of six outcomes (Amended 2026-11-28, Q21: `held` added):
+change, is validated and built off the loop; for NJ Transit the built candidate is then decoded against the trains before it is assigned (Q21, below), and no build starts until the cold start's warmups have returned or ended their first attempt and the bus build has returned (Q25, 3.10) (Amended 2026-11-28, Q21 and Q25). Each check ends in one of six outcomes (Amended 2026-11-28, Q21: `held_back` added):
 
 | Outcome | What the worker does | Next check |
 | --- | --- | --- |
@@ -2420,7 +2420,7 @@ change, is validated and built off the loop; for NJ Transit the built candidate 
 | `refused`: a gate or the builder refused the candidate | keeps the live generation; records why (3.3) | the next rung while the evidence holds (Q3: 10, 20 and 40 min, then every 60 min); otherwise the next timer tick (Q3 for NJ Transit, Q20 for a public archive that holds a generation); for a component with no generation, the warmups' rungs, 15, 30, 60 and then 300 s jittered 0.9 to 1.1, until it holds one (Q20) (Amended 2026-11-28, Q3 and Q20) |
 | `failed`: transport, deadline or upstream status, a `getGTFS` usage-limit refusal included (Amended 2026-11-28, Q2) | keeps; records the error | the next rung while the evidence holds (Q3: 10, 20 and 40 min, then every 60 min); otherwise the next timer tick (Q3 for NJ Transit, Q20 for a public archive that holds a generation); for a component with no generation, the warmups' rungs, 15, 30, 60 and then 300 s jittered 0.9 to 1.1, until it holds one (Q20) (Amended 2026-11-28, Q3 and Q20); a usage-limit refusal climbs no rungs, evidence or not, and waits for its timer (Amended 2026-11-28, Q2) |
 | `deferred`: for NJ Transit only, no token to borrow, or a borrowed token refused (3.4); counted apart from `consecutive_failures` (Q18); no memory case (Amended 2026-11-28, Q6, Q18 and 5.1 item 25) | sends nothing, or for a refused token the one `getGTFS` POST, and that token is posted once (Amended 2026-11-28, Q18) | no token: after the trains poll's next decode; a refused token: once the pollers are served a token of a different mint (Amended 2026-11-28, Q18) |
-| `held`: for NJ Transit, the trains are in step under the live generation and not under the candidate, or neither decode can judge (the interlock, below) (Amended 2026-11-28, Q21) | keeps the live generation; records "the trains are not on this publication yet"; counted apart from `consecutive_failures` | the next of Q3's rungs, 10, 20 and 40 min and then every 60 min; while neither decode can judge, for at most one timer period from that candidate's first hold, after which it is promoted |
+| `held_back`: for NJ Transit, the trains are in step under the live generation and not under the candidate, or neither decode can judge (the interlock, below) (Amended 2026-11-28, Q21) | keeps the live generation; records "the trains are not on this publication yet"; a good check, as `unchanged` and `promoted` are: it resets `consecutive_failures` to 0, restarts Q4's age clock and sets `held_back_since` and `held_back_content` (3.5) (Amended 2026-11-28, second ruling, Q21) | the next of Q3's rungs, 10, 20 and 40 min and then every 60 min; while neither decode can judge, for at most one timer period from that candidate's first hold, after which it is promoted |
 
 **The timer, and a conditional GET.** For every archive with a public URL the check is a GET
 carrying the ETag (`If-None-Match`) and Last-Modified (`If-Modified-Since`) the live generation
@@ -2488,7 +2488,7 @@ passing (`docs/reviews/audit-2026-09-05/f07_static_never_refreshes.py`, run for 
 (`NJT_SERVICE_WARN_DAYS`, `backend/scripts/contract_monitor.py:487`, `:2066-2070`).
 
 **Backoff.** When a triggered check finds the publication unchanged, or promotes a new one and the
-trains still contradict it, the worker retries on rungs. **Amended 2026-11-28 (Q2 and Q21):** so does a check Q21's interlock holds, on Q3's rungs, whether or not the evidence holds; and a check that getGTFS answers with a usage-limit refusal climbs none and waits for its timer. A behind, MISS or stop run that starts under a
+trains still contradict it, the worker retries on rungs. **Amended 2026-11-28 (Q2 and Q21):** so does a check Q21's interlock holds back, on Q3's rungs, whether or not the evidence holds; and a check that getGTFS answers with a usage-limit refusal climbs none and waits for its timer. A behind, MISS or stop run that starts under a
 generation the worker has just promoted takes the next rung, not a check at once, since the check
 that promoted it read the publication moments before (4.3). The realtime feed can lead the schedule
 endpoint: run 445 (42889072568, created 2026-11-10 19:49:15 UTC) counted 41 identity warnings
@@ -2533,19 +2533,19 @@ trains agree with it and contradict the candidate was Q21 (Amended 2026-11-28, Q
 Transit generation, the worker decodes the trains poll's latest trip-update body, which
 `_refresh_njt` keeps for it (4.3), against the candidate and against the live generation, with the
 pure decoder in the worker's thread, so it costs no request; its time is not measured. It keeps the
-live generation, the check `held` with the reason "the trains are not on this publication yet" and
-counted apart from `consecutive_failures`, when the live decode can judge (`checked` at least 5,
+live generation, the check `held_back` with the reason "the trains are not on this publication yet", a
+good check and not a failure (3.5; Amended 2026-11-28, second ruling, Q21), when the live decode can judge (`checked` at least 5,
 `can_judge_schedule`, `backend/feeds/njt.py:609-613`) and is in step (the behind rule,
 `schedule_behind`, does not hold for it, `:628-636`), and the candidate's decode is behind (the
 same rule holds for it) or joins fewer of the body's trips than the live decode by at least 5 and
 by at least one in four of the live decode's joined. When neither decode can judge, it holds too,
 until one can, for at most one timer period from that candidate's first hold, and then promotes. A
-held check is retried on Q3's rungs. Q21 as posed reads "in step" by Q9's trigger, which Step 2
+held-back check is retried on Q3's rungs. Q21 as posed reads "in step" by Q9's trigger, which Step 2
 builds; Step 1 reads it by the counts the decode already makes (`IdentityReport`'s `joined` and
 `checked`, `:572-587`), and Step 2 replaces "joins fewer" with Q9's count of misses that are not
 ADDED (6.2).
 
-**The margin, with its evidence.** 5 and one in four are the behind rule's own floor and share
+**The margin, with its evidence.** **Amended 2026-11-28 (second ruling, Q21): provisional**, as Q8's and Q9's numbers are: it is the behind rule's floor and share carried over by the reasoning below, and no difference has been measured between the trips two decodes of one trip-update body join; Step 2 replaces its "joins fewer" arm with Q9's count of misses that are not ADDED, which is provisional in its own right (3.8). 5 and one in four are the behind rule's own floor and share
 (`SCHEDULE_BEHIND_MIN_MISMATCHES = 5` and `SCHEDULE_BEHIND_ONE_IN = 4`, `:599-600`), whose comment
 gives both arms their work: "the floor keeps a quiet night's one or two from being a share, and the
 share keeps a handful in a full feed from being a floor" (`:591-593`). So a difference the behind
@@ -2600,7 +2600,7 @@ The process the 2026-11-28 Redeploy replaced had held its archives since 2026-11
 evidence), Q2 (public archives hourly, NJ Transit every 6 hours, a usage-limit refusal `failed` with
 no rungs), Q3 (10, 20 and 40 minutes, then every 60), Q20 (the warmups' rungs for a component with
 no generation; the timer for a public archive's refused or failed check), Q19 (30 days, once at each
-crossing), Q21 (the interlock, built in Step 1, its check `held`); the evidence thresholds and the
+crossing), Q21 (the interlock, built in Step 1, its check `held_back`; Amended 2026-11-28, second ruling, Q21: a good check, its margin provisional); the evidence thresholds and the
 ends of a stop or a MISS run were Q8's and Q9's, answered provisionally (3.8).
 
 ### 3.3 Validation
@@ -2794,10 +2794,12 @@ first assignment on:
 | `degraded_members` | the module record's, written by a promotion or a cached check | the held generation's own |
 | `generation` | none | the identity of 3.1 for the generation readers hold: F07's version (`content`, `sha256`), loaded time (`promoted_at`) and valid-through date (`service_through`) |
 | `last_checked_at` | none | when the last check ended |
-| `last_check` | none | `unchanged`, `promoted`, `refused`, `failed`, `deferred` or `held` (3.2; Q18, Q21); `deferred` is NJ Transit's only, no token to borrow or a borrowed token refused, with no memory case (Amended 2026-11-28, Q6, Q18 and Q21) |
+| `last_check` | none | `unchanged`, `promoted`, `refused`, `failed`, `deferred` or `held_back` (3.2; Q18, Q21); `deferred` is NJ Transit's only, no token to borrow or a borrowed token refused, with no memory case (Amended 2026-11-28, Q6, Q18 and Q21) |
+| `held_back_since` | none | for NJ Transit, when Q21's interlock first held back the candidate `held_back_content` names: kept while later checks hold back the same `content`, and taken from the new check when one holds back a different `content`, since a changed publication is a new candidate judged afresh; the neither-can-judge bound's one timer period runs from it (3.2); null when no hold is current, and so always for the other archives and the bus index, which have no interlock (Amended 2026-11-28, second ruling, Q21) |
+| `held_back_content` | none | for NJ Transit, that candidate's `content` (3.1); a check that ends `held_back` sets it with `held_back_since`, one that ends `unchanged` or `promoted` clears both to null, and a `refused`, `failed` or `deferred` check, in which the interlock judges no candidate, leaves both as they were (Amended 2026-11-28, second ruling, Q21) |
 | `last_check_trigger` | none | `cold-start`, `timer`, `behind`, `miss`, `stop` or `validity` |
 | `last_refresh_error` | none | the reason, sanitized as `describe_failure` sanitizes today (`backend/static_shared.py:498-510`) |
-| `consecutive_failures` | none | refused and failed checks since the last `unchanged` or `promoted`; a deferral does not count (Q18), nor does a check Q21's interlock holds (Amended 2026-11-28, Q21) |
+| `consecutive_failures` | none | refused and failed checks since the last good check, `unchanged`, `promoted` or `held_back`, so a check Q21's interlock holds back resets it to 0; a deferral does not count (Q18) and does not reset it (Amended 2026-11-28, second ruling, Q21) |
 | `next_check_at` | none | the timer or the rung: F07's next refresh |
 | `last_build_memory` | none | for the last check that built, the process's resident memory before and after the build and its high-water mark before and after, read on Linux from `/proc/self/status` (`VmRSS` and `VmHWM`, in kB as that file prints them), null where the file is absent (Amended 2026-11-28, Q6; 3.10) |
 
@@ -2807,21 +2809,12 @@ first assignment on:
 refused or have failed past a band, and when NJ Transit's held generation has passed its own
 `service_through` with no accepted replacement (3.3). **Amended 2026-11-28 (Q4 and Q18):** the code
 is `static-refresh-failing`, raised once an archive's `consecutive_failures` reaches 3 or its last
-good check, `unchanged` or `promoted`, is older than three of its timer periods: 3 h for a public
+good check, `unchanged`, `promoted` or `held_back` (Amended 2026-11-28, second ruling, Q21), is older than three of its timer periods: 3 h for a public
 archive at Q2's hour and 18 h for NJ Transit at 6 h (arithmetic). The age arm leaves out only time
 under a hold that `njt-mint-allowance` or `njt-mint-quota` already names; time deferred outside
 such a hold counts, for no token or a refused one, so a getGTFS that refused every new token raises
-the code at three timer periods instead of deferring unseen. Time a check spent `held` (Q21) counts
-too, since only those two holds are left out. **Amended 2026-11-28 (Q21):** so a lead never reaches
-the code by its count, as Q21's recommendation has it, but it can by the age arm. The time from the
-last good check to the promotion adds three spans: the part of a 6 h period that ran before the API
-moved, under 6 h; the lead; and the wait from the trains' move to the check that promotes, which in
-Step 1 is up to one of Q3's 60 min rungs, 66 min at the jitter's longest (60 times 1.1), and from
-Step 2 is short, where the move starts a run of the evidence and with it a check at once (3.2). So
-in Step 1 a lead longer than 10 h 54 min can raise the code (18 h less 6 h less 66 min), and from
-Step 2 one longer than about 12 h (18 h less 6 h; arithmetic), where the bounds on record allow the
-API a lead of up to 11 h 28 min 26.37 s on 2026-11-27 and under 19.12 s on 2026-11-10 (2.3's
-table). Today no code reads any `static_archives`
+the code at three timer periods instead of deferring unseen. **Amended 2026-11-28 (second ruling, Q21):** a check Q21's interlock holds back, `held_back`, is a good check, as `unchanged` and `promoted` are: it restarts the age arm's clock and resets `consecutive_failures` to 0, one definition for both arms, so a lead raises no code by either arm, as Q21's recommendation has it. The code says the refresh cannot complete its checks, and a held-back check completed them: it downloaded, passed the gates, built and judged, so counting its time would raise the code, the one Q5's poller watches (3.6), on a refresh doing its job. Four things bound the interlock's hold instead. The trains: once they move, the live decode is behind or the candidate no longer joins fewer, and the next check promotes. The publisher: a changed publication is a new candidate, judged afresh. The neither-can-judge bound: one timer period from that candidate's first hold, which `held_back_since` records (3.2). And the live generation's own `service_through`, this code's arm for NJ Transit's generation past its span (Q12 (b), 3.3), which the second ruling leaves as it was. The interlock's hold shows on `/api/status` as `held_back_since` and `held_back_content` (the table above) and in the monitor's WARN (below); the hold itself raises no code and FAILs no line.
+Today no code reads any `static_archives`
 field or any archive's age (2.8). There are 11 codes, 3 of them gating
 (`backend/models.py:1358-1370`, `:1404-1408`), and only a gating code turns the probe's 200 into a
 503 (`backend/routes/status.py:828`, `:853`). The case for never gating is the one the code already
@@ -2849,9 +2842,9 @@ nothing in the monitor reads `static_archives`: its one mention is prose
 (`backend/scripts/contract_monitor.py:358`). Each run already downloads six of the archives on its
 five static lines, NJ Transit's on its one token (`_NjtToken`, `:2074-2097`), so computing each
 one's `content` costs no request and no mint. The bus archives, which the monitor does not download,
-are S3 objects whose ETag is the body's MD5, so a conditional GET of each with the ETag production holds for that borough (`generation.boroughs`, 3.1) compares them, answering 304 with no body while they match. The design proposes the verdict: PASS when production's `generation.content` equals the run's; FAIL when they differ and production checked that archive after the run's download yet holds a generation promoted before it ("the refresh did not take", with `last_check`), or its last check was `refused` or `failed`, or it has not checked for more than one of its periods, taken at the jitter's longest: 66 min for a public archive (Q2's hour jittered 0.9 to 1.1; 60 times 1.1, arithmetic) and 6 h for NJ Transit (Amended 2026-11-28, Q2); otherwise WARN, either when production's generation was promoted after the run's download ("upstream moved during the run"; the runner's clock is set against Railway's here, and their skew is not measured) or when production's last check, within its period, came before the run's download ("production has not checked since"). **Amended 2026-11-28 (Q21):** the first FAIL arm leaves out an NJ Transit check production last recorded as `held`: that difference WARNs, with "the trains are not on this publication yet", since Q21's interlock is keeping out a publication the trains are not on and a Redeploy is not its case (4.10). A hold kept past three timer periods from the last good check, 18 h at Q2's 6 h (arithmetic), raises `static-refresh-failing` by its age arm (above), and `production:healthz` FAILs on that code unless the run's own upstream line refused the archive (4.6). Step 0's line (6.0), the run printing the identity of what it downloaded, is the first half of this check.
+are S3 objects whose ETag is the body's MD5, so a conditional GET of each with the ETag production holds for that borough (`generation.boroughs`, 3.1) compares them, answering 304 with no body while they match. The design proposes the verdict: PASS when production's `generation.content` equals the run's; FAIL when they differ and production checked that archive after the run's download yet holds a generation promoted before it ("the refresh did not take", with `last_check`), or its last check was `refused` or `failed`, or it has not checked for more than one of its periods, taken at the jitter's longest: 66 min for a public archive (Q2's hour jittered 0.9 to 1.1; 60 times 1.1, arithmetic) and 6 h for NJ Transit (Amended 2026-11-28, Q2); otherwise WARN, either when production's generation was promoted after the run's download ("upstream moved during the run"; the runner's clock is set against Railway's here, and their skew is not measured) or when production's last check, within its period, came before the run's download ("production has not checked since"). **Amended 2026-11-28 (Q21):** the first FAIL arm leaves out an NJ Transit check production last recorded as `held_back`: that difference WARNs, with "the trains are not on this publication yet", since Q21's interlock is keeping out a publication the trains are not on and a Redeploy is not its case (4.10). **Amended 2026-11-28 (second ruling, Q21):** the WARN prints since when, production's `static_archives.njt.held_back_since`, and stays a WARN however long the hold has lasted: a held-back check is a good check (above), so the hold raises no code and FAILs no line, `production:healthz` included. Step 0's line (6.0), the run printing the identity of what it downloaded, is the first half of this check.
 
-**Questions this left, answered (Amended 2026-11-28):** Q4 (`static-refresh-failing`, degraded and never gating, its age arm narrowed by Q18's backstop) and Q17 (yes, Step 0 first).
+**Questions this left, answered (Amended 2026-11-28):** Q4 (`static-refresh-failing`, degraded and never gating, its age arm narrowed by Q18's backstop) and Q17 (yes, Step 0 first). **Amended 2026-11-28 (second ruling, Q21):** Q4's good check includes a check Q21's interlock holds back, for both arms, and `held_back_since` and `held_back_content` show the hold.
 
 ### 3.6 How the operator is told
 
@@ -3032,7 +3025,7 @@ downloads every archive as today, runs the same gates in their cold mode (no liv
 decorative failure degrades, 3.3), builds each generation off the loop and assigns it. That
 assignment is the archive's first `promoted` check, and its timer starts from it.
 **Amended 2026-11-28 (Q10):** a start that serves an archive from a cache instead runs that archive's first
-check at once, not one timer period later.
+check at once, not one timer period later. **Amended 2026-11-28 (second ruling, Q21):** a cold start has no interlock, so a deploy while NJ Transit's last check is `held_back` loads the publication the interlock is holding back; 4.10 says what a deploying merge does then.
 
 **The cold-start baseline (2.1).** The eight cold starts from 2026-11-01 to 2026-11-28 took 69 to 93 s from `in_progress` to the first promotion on the six before 2026-11-23 and 28 s on both of `758c0f6`'s, 34.7 to 100 s to NJ Transit's promotion, and 13 to 41 s from the first promotion to the last, and Railway recorded `success` 6 to 34 s before the last archive was promoted, since a loading group is not degraded (`backend/routes/status.py:776-777`). With the builds off the loop the probe
 answers through the warmup without the stalls of 3.1.
@@ -3266,10 +3259,12 @@ rules for that field (`backend/models.py:1015-1016`):
 | `generation` | the identity of 3.1: archive, sha256, `content`, size, `etag` and `last_modified` when the publisher sent them, `feed_version`, the service span, `degraded_members`, `trailing_bytes` (Amended 2026-11-28, Q13), `built_at` and `promoted_at`, and for the bus index `boroughs`, each borough's own identity | nothing: no hash, header, size or span is recorded anywhere in app code (a `grep -i` of `backend/*.py`, `backend/routes/*.py` and `backend/feeds/*.py` for validators, hashes and `feed_info`, run for this design on 2026-11-28) |
 | `last_promoted_at`, redefined | the instant of the reference assignment, equal to `generation.promoted_at` | the instant of the rename (`backend/static_shared.py:483`, called at `:693`), at least 894.6 ms ahead of the subway's assignment in one cold run on this machine (`verify_runtime.py`, stamped at the promotion itself) and at least 9.176 s ahead of LIRR's in production (its stamp 08:00:46.056 against Metro-North's 08:00:55.232 UTC on 2026-11-28, both read from `/api/status`; the railroad warmup assigns both systems only after both promote) |
 | `last_checked_at`, `next_check_at` | when the last check ran, and when the next will | nothing |
-| `last_check` | `unchanged`, `promoted`, `refused`, `failed`, `deferred` or `held` (3.2; Q18, Q21); `deferred` has two cases only, both NJ Transit's, no token to borrow and a borrowed token refused, and `held` is a check Q21's interlock held, "the trains are not on this publication yet" (Amended 2026-11-28, Q6, Q18 and Q21) | nothing |
+| `last_check` | `unchanged`, `promoted`, `refused`, `failed`, `deferred` or `held_back` (3.2; Q18, Q21); `deferred` has two cases only, both NJ Transit's, no token to borrow and a borrowed token refused, and `held_back` is a check Q21's interlock held back, "the trains are not on this publication yet" (Amended 2026-11-28, Q6, Q18 and Q21) | nothing |
+| `held_back_since` | for NJ Transit, when Q21's interlock first held back the candidate `held_back_content` names, kept across holds of that `content` and taken anew for another; null when no hold is current, as on every other archive (3.5; Amended 2026-11-28, second ruling, Q21) | nothing |
+| `held_back_content` | that candidate's `content`, set with `held_back_since` by a check that ends `held_back`; both cleared to null by `unchanged` or `promoted`, and left as they were by `refused`, `failed` and `deferred` (3.5; Amended 2026-11-28, second ruling, Q21) | nothing |
 | `last_check_trigger` | `cold-start`, `timer`, `behind`, `miss`, `stop` or `validity` (3.2) | nothing |
 | `last_refresh_error` | why the last check did not promote, sanitized as `describe_failure` sanitizes (`backend/static_shared.py:498`) | `last_download_error` |
-| `consecutive_failures` | refused and failed checks since the last `unchanged` or `promoted`; a deferral or a check held by Q21's interlock does not count (Q18, Q21; Amended 2026-11-28) | `failed_downloads`, reset by a promotion (`:488`) and counted per failure (`:495`) |
+| `consecutive_failures` | refused and failed checks since the last good check, `unchanged`, `promoted` or `held_back`, so a check held back by Q21's interlock resets it to 0; a deferral does not count and does not reset it (Q18, Q21; Amended 2026-11-28, second ruling, Q21) | `failed_downloads`, reset by a promotion (`:488`) and counted per failure (`:495`) |
 | `last_build_memory` | for the last check that built, the process's resident memory before and after the build and its high-water mark before and after, read on Linux from `/proc/self/status` (`VmRSS`, `VmHWM`), null where that file is absent (3.5, 3.10; Amended 2026-11-28, Q6) | nothing |
 
 `degraded_members` becomes the held generation's own. The bus index gains an entry; today it has only `bus_route_index` `{status, partial}`
@@ -3401,7 +3396,7 @@ socket, under the hermetic guard the audit scripts use); the swap is one referen
 to raise on a second build assigns nothing, the instrument of `verify_m4a.py` part F; a 1 ms
 watcher cannot tell, since the block it would watch holds no await, 2.4.1); a poll that awaited
 across a swap serves no row under the other generation's names; the PATH poll reads one
-generation; one refresh at a time (two checks due at once build in turn, 3.10); and the refresh's NJ Transit path sends no getToken POST in each case of 2.7's tables that no test drives today (a static download on a token another caller minted, a real socket cut after a 200, a close-delimited cut, the trailing bytes, a token killed mid-download, a refresh beside polls at the ceiling), with the contract tier gaining a refresh beside both pollers and the simulator's mint count asserted (`tests/contract/test_contract_api.py:1215` and `:1871` pin today's static mint counts). **Amended 2026-11-28:** and the cases the answers add: a refresh during an allowance hold borrowing the over-age token with 0 getToken POSTs, the shape of `m9_token_during_refresh.py`'s R5b (5.1 item 25); one refused token posted once across two decodes, one getGTFS POST (Q18); a getGTFS usage-limit refusal reading `failed` with its reason and waiting for its timer (Q2); the interlock keeping the live generation while the trains are in step under it and the candidate's decode is behind or joins fewer (Q21); no build started before every warmup's first return or attempt and the bus build's return (Q25); a refresh refusing an NJ Transit candidate that schedules no service on today's Eastern date while the live generation does, the same archive promoted at a cold start (Q12 (a)); and each build's memory record present (Q6).
+generation; one refresh at a time (two checks due at once build in turn, 3.10); and the refresh's NJ Transit path sends no getToken POST in each case of 2.7's tables that no test drives today (a static download on a token another caller minted, a real socket cut after a 200, a close-delimited cut, the trailing bytes, a token killed mid-download, a refresh beside polls at the ceiling), with the contract tier gaining a refresh beside both pollers and the simulator's mint count asserted (`tests/contract/test_contract_api.py:1215` and `:1871` pin today's static mint counts). **Amended 2026-11-28:** and the cases the answers add: a refresh during an allowance hold borrowing the over-age token with 0 getToken POSTs, the shape of `m9_token_during_refresh.py`'s R5b (5.1 item 25); one refused token posted once across two decodes, one getGTFS POST (Q18); a getGTFS usage-limit refusal reading `failed` with its reason and waiting for its timer (Q2); the interlock keeping the live generation while the trains are in step under it and the candidate's decode is behind or joins fewer (Q21); no build started before every warmup's first return or attempt and the bus build's return (Q25); a refresh refusing an NJ Transit candidate that schedules no service on today's Eastern date while the live generation does, the same archive promoted at a cold start (Q12 (a)); and each build's memory record present (Q6). **Amended 2026-11-28 (second ruling, Q21):** and the second ruling's: a check the interlock holds back resetting `consecutive_failures` to 0 and restarting the age arm's clock, so a hold kept past three timer periods raises no `static-refresh-failing`; and `held_back_since` and `held_back_content` set by a hold, kept across holds of one `content`, taken anew for another, cleared to null by `unchanged` or `promoted`, and left as they were by `refused`, `failed` and `deferred`.
 
 **Asserted today that this makes false:** `backend/tests/test_static_shared.py:1483-1484`, "A
 cold boot with a warm cache downloads nothing, so the map is empty".
@@ -3447,11 +3442,11 @@ and 34.7 s to NJ Transit's on 2026-11-28, 69 to 93 s to the first on the six col
 recorded promotion times by `durations.py` and again by `rederive.py`), and one cold mint
 (`backend/njt_auth.py:172-173`). Whether a Restart keeps the data directory is not measured
 (`railway.json` sets `restartPolicyType` `ON_FAILURE` and says nothing of the disk), which is
-why the runbook names Redeploy. **Amended 2026-11-28 (Q21):** a check `held` by Q21's interlock,
+why the runbook names Redeploy. **Amended 2026-11-28 (Q21):** a check held back by Q21's interlock,
 "the trains are not on this publication yet", is not the runbook's case: a Redeploy would load the
 publication the trains are not on, which the interlock exists to keep out and which nothing then
-returns from, so for a held check the runbook says to wait for the trains, or for the hold's one
-timer period where neither decode can judge.
+returns from, so for a held-back check the runbook says to wait for the trains, or for the hold's one
+timer period where neither decode can judge. **Amended 2026-11-28 (second ruling, Q21):** the Redeploy is one case of any deploy. A merge that Railway deploys while NJ Transit's last check is `held_back` is a cold start (3.9), and it loads the publication the interlock is holding back, with nothing to return from: a cold start has no interlock, and this design does not give it one. So the runbook says, for any deploying merge: before it, read `static_archives.njt.last_check`; if it is `held_back`, wait for the hold to end unless the deploy cannot wait, and record the choice in that merge's pull request. This follows from Q21's own reason, that a Redeploy would load the same file.
 
 **Asserted today that this makes false:** `README.md:790-791` and `README.md:962-963`, as
 quoted, and `README.md:1298-1299`, which quotes the monitor's FAIL text "production's schedule
@@ -3514,11 +3509,16 @@ as open now states the decided rule, marked.
 14. `njt_stop_schedule` kept in NJ Transit's generation until the branch that reads it (3.1, 4.1;
     Amended 2026-11-28, Q14, Ben's answer).
 15. One refresh worker with one queue, and six outcomes for a check: `unchanged`, `promoted`,
-    `refused`, `failed`, `deferred` and `held` (3.2, 4.2; Amended 2026-11-28, Q18 and Q21: a
-    deferral, NJ Transit's only, for no token to borrow or a borrowed token refused, and a check
-    Q21's interlock holds are both counted apart from `consecutive_failures`; a refused token is
-    posted once; and Q4's age arm leaves out only time under a hold that `njt-mint-allowance` or
-    `njt-mint-quota` already names).
+    `refused`, `failed`, `deferred` and `held_back` (3.2, 4.2; Amended 2026-11-28, Q18 and Q21: a
+    deferral, NJ Transit's only, for no token to borrow or a borrowed token refused, is counted
+    apart from `consecutive_failures`, as a held-back check no longer is (Amended 2026-11-28,
+    second ruling, Q21: it is a good check, below); a refused token is posted once; and Q4's age
+    arm leaves out only time under a hold that `njt-mint-allowance` or `njt-mint-quota` already
+    names).
+    **Amended 2026-11-28 (second ruling, Q21):** a check Q21's
+    interlock holds back is a good check, as `unchanged` and `promoted` are: it resets
+    `consecutive_failures` to 0 and restarts Q4's age clock, one definition for both arms, and
+    `held_back_since` and `held_back_content` show the interlock's hold (3.5).
 16. A conditional GET with the held ETag and Last-Modified for every public URL, and after a 200
     the `content` compared before anything is built (3.2, 4.1).
 17. NJ Transit's check as a full `getGTFS` download on the borrowed token, compared by
@@ -3539,10 +3539,11 @@ as open now states the decided rule, marked.
 22. A refresh runs a cold start's gates, with `cache_serves` meaning "the live generation's
     decorative member draws": replacing mode in the ordinary case, the cold-start rule when the
     live generation is itself degraded or there is none, as for a component that failed at the
-    cold start (3.2, 3.3, 4.1; Amended 2026-11-28, Q12, Q13 and Q21: a refresh also holds back three
-    candidates a cold start would take, one that schedules no service on today's Eastern date
-    while the live generation does (Q12 (a)), one with bytes after the archive's end (Q13), and,
-    from Step 1, one the trains are not on yet (Q21)).
+    cold start (3.2, 3.3, 4.1; Amended 2026-11-28, Q12, Q13 and Q21: a refresh also keeps out three
+    candidates a cold start would take, refusing one that schedules no service on today's Eastern date
+    while the live generation does (Q12 (a)) and one with bytes after the archive's end (Q13), and,
+    from Step 1, holding back one the trains are not on yet (Q21); Amended 2026-11-28, second ruling,
+    Q21: only the last is `held_back`, the other two `refused`).
 23. A refused or failed refresh keeps the live generation, and the worker records each check's
     outcome itself, outside `staged_fetch`, so a check cut by a deadline is recorded (3.3,
     4.2); Q4's code also names an NJ Transit generation held past its `service_through` with no
@@ -3569,7 +3570,7 @@ as open now states the decided rule, marked.
 27. The `/api/status` fields of 3.5 for every archive and the bus index, each present from the
     cold start's first assignment, among them `last_build_memory`, each build's resident memory
     before and after and the process's high-water mark, read on Linux (Q6), and `last_check`'s
-    value `held` (Q21) (Amended 2026-11-28, Q6 and Q21), and `njt_feeds` gaining its generation and 3.8's counts (3.5,
+    value `held_back` (Q21) (Amended 2026-11-28, Q6 and Q21), and `held_back_since` and `held_back_content`, when the current hold began and the held-back candidate's `content`, null when there is none (Amended 2026-11-28, second ruling, Q21), and `njt_feeds` gaining its generation and 3.8's counts (3.5,
     4.5).
 28. `production:njt-schedule`'s FAIL reading "the refresh did not take" with the refresh fields
     beside it, today's words kept against an older revision, and the other notes that prescribe
@@ -3603,6 +3604,10 @@ as open now states the decided rule, marked.
     measured pairs exceed 250 km/h; the mark's speed is 250 km/h).
 36. The hand Redeploy kept and documented as the fallback, with its measured cost (3.9, 4.10;
     Amended 2026-11-28, Q11: no volume, revisited if a deploy meets an upstream outage).
+    **Amended 2026-11-28 (second ruling, Q21):** the runbook covers any deploying merge, not only
+    the Redeploy: before one, `static_archives.njt.last_check` is read, and if it is `held_back` the
+    merge waits for the hold to end unless the deploy cannot wait, and the choice is recorded,
+    since a cold start has no interlock (4.10).
 37. One refresh at a time across the archives and the bus index (3.10, 4.2). **Amended 2026-11-28
     (Q6 and Q25):** Q6 sets no memory ceiling and no memory case of `deferred`; in its place each
     check that builds records the process's resident memory before and after the build and its
@@ -3978,7 +3983,7 @@ own. Cron slots are not run times: 58 scheduled runs came from run 422 to run 48
 days, 2.182 a day (`durations.py` and `rederive.py` over `gh run list`), so two runs take 22.0
 h at that rate (arithmetic over the rate). A deploying step's watch also reads its deployment
 record to `success` and, by read-only GETs of production, `static_archives` and `/healthz` on
-its day one, with `njt_mint_allowance` beside them.
+its day one, with `njt_mint_allowance` beside them. **Amended 2026-11-28 (second ruling, Q21):** before each deploying step's merge from Step 2 on, `static_archives.njt.last_check` is read, and if it is `held_back` the merge waits for the hold to end unless the deploy cannot wait, the choice recorded, as 4.10's runbook says, since production runs Q21's interlock from Step 1's deploy and a cold start has none.
 
 ### 6.0 Step 0: the monitor's identity line (no deploy)
 
@@ -4030,7 +4035,7 @@ Their two sha256 values for an unchanged publication settle the point Q17's reco
 `app.state.static["njt"]` and the readers that take it once (`_refresh_njt`, `/api/njt-stops`,
 `/api/njt-routes`, `/api/njt-arrivals`, `/healthz`'s NJ Transit block); live state stamped with
 its generation (4.3); the refresh worker on Q2's timer, every 6 hours, comparing by `content`, under a cold start's gates and, in a refresh, Q12 (a)'s refusal of a candidate that schedules no service on today's Eastern date while the live generation does and Q13's refusal of bytes after the archive's end (3.3), one refresh at a time; the validity trigger of 3.2 (Q19); the borrow-only token path (4.1), borrowing through a hold as well and whatever the token's age (5.1 item 25), posting a token getGTFS has refused once and waiting for a token of a different mint (Q18), and recording a getGTFS usage-limit refusal as `failed` with that reason, waiting for its timer and climbing no rungs (Q2) (Amended 2026-11-28, Q2, Q12, Q13, Q18 and 5.1 item 25); and
-`static_archives.njt`'s fields of 3.5 (4.5), so the watch can see a check happen. The `content` digest moves from
+`static_archives.njt`'s fields of 3.5 (4.5), so the watch can see a check happen, `held_back_since` and `held_back_content` among them: a check that holds back a candidate sets both, keeping `held_back_since` while later checks hold back the same `content` and taking the new check's time for a different one, an `unchanged` or `promoted` check clears both to null, and `refused`, `failed` and `deferred` leave both as they were (Amended 2026-11-28, second ruling, Q21). The `content` digest moves from
 `backend/scripts/contract_monitor.py`, where Step 0 writes it, into `backend/static_shared.py`,
 which the monitor already imports (`backend/scripts/contract_monitor.py:81`), so one function
 computes both sides of Step 5's comparison; Step 0 cannot put it there, since `railway.json`
@@ -4040,10 +4045,11 @@ worker starts no build until each cold-start
 warmup has returned or ended its first attempt and the bus build has returned (3.10, 4.2). Q21's
 interlock is built here, not in Step 2: before assigning a candidate the worker decodes
 `_refresh_njt`'s latest trip-update body against the candidate and against the live generation,
-keeps the live one, the check `held` and counted apart from failures, when the live decode can
+keeps the live one, the check `held_back`, a good check that resets `consecutive_failures` to 0 and
+restarts the clock Q4's age arm reads once Step 2 builds it (Amended 2026-11-28, second ruling, Q21), when the live decode can
 judge and is in step and the candidate's decode is behind or joins fewer of the body's trips by
-3.2's margin, holds while neither decode can judge, for at most one timer period, then promotes,
-and retries a held check on Q3's rungs (3.2, 4.3). And each check that builds records
+3.2's margin, provisional (Amended 2026-11-28, second ruling, Q21), holds while neither decode can judge, for at most one timer period, then promotes,
+and retries a held-back check on Q3's rungs (3.2, 4.3). And each check that builds records
 `last_build_memory`, the process's resident memory before and after the build and its high-water
 mark, read on Linux (3.5, 3.10) (Amended 2026-11-28, Q6, Q14, Q21 and Q25).
 
@@ -4074,16 +4080,19 @@ and the refresh sends 0 getToken POSTs in every case, where today's chain sent u
 attempt (`v9_witness.py`, its case V6). **Amended 2026-11-28 (Q2, Q18 and Q21):** the scenario
 carries a fake TripUpdates feed whose trains are on B when B is offered and on D when D is, since
 otherwise the interlock holds them; a candidate E whose trip ids the fake feed's trains do not
-carry, while they join B in step, is held with "the trains are not on this publication yet" and B
+carry, while they join B in step, is held back with "the trains are not on this publication yet" and B
 keeps serving until the feed moves to E's ids; a candidate offered while neither decode can judge
-is held, then promoted after one timer period; one refused token is posted to getGTFS once across
-two decodes; and a usage-limit refusal reads `failed`.
+is held back, then promoted after one timer period; one refused token is posted to getGTFS once across
+two decodes; and a usage-limit refusal reads `failed`. **Amended 2026-11-28 (second ruling, Q21):**
+at each check at which E is held back `consecutive_failures` reads 0, `held_back_content` reads
+E's `content` and `held_back_since` the time of the first such check, and both read null once E
+is promoted.
 
 **Witness.** Two scripts and one test file:
 
 - `docs/reviews/audit-2026-09-05/f07_static_never_refreshes.py`, its NJ Transit arm rewritten:
-  the real lifespan and pollers with A, B, C and D served from 127.0.0.1, beside them a TripUpdates body whose trains are on B and on D when each is offered, and a candidate E whose trip ids those trains do not carry, held until the body moves to E's ids, as the acceptance has it (Amended 2026-11-28, Q21). It prints, per tick,
-  the check's outcome, the held sha256 before and after, how many times the NJ Transit loader
+  the real lifespan and pollers with A, B, C and D served from 127.0.0.1, beside them a TripUpdates body whose trains are on B and on D when each is offered, and a candidate E whose trip ids those trains do not carry, held back until the body moves to E's ids, as the acceptance has it (Amended 2026-11-28, Q21). It prints, per tick,
+  the check's outcome, `held_back_since` and `held_back_content` (Amended 2026-11-28, second ruling, Q21), the held sha256 before and after, how many times the NJ Transit loader
   ran (once in 40 polls when the witness ran for this design on 2026-11-28), and the BEFORE
   line its old record printed.
 - `docs/reviews/audit-2026-10-12/a06_njt_refresh_budget.py`, new, in the pattern of
@@ -4109,7 +4118,7 @@ two decodes; and a usage-limit refusal reads `failed`.
   (`docs/reviews/audit-2026-10-12/a09_unbounded_upstream.py:92-96`, `max_gap_ms < s_ms / 4` at
   `:1089`), whose quarter leaves room for a garbage collection on the worker thread (89 ms
   against 1,170 ms when the arm was written, ledger:425), where today's inline stretch was 2,813.1 ms
-  (`verify_m4a.py` part D); and a poll held at its await across a swap serves 0 boards under the other generation's names (the instrument of `verify_m4a.py` part E), which catches mutation 2; and, in the same test with the real poll loop running, a swap made while that poll is held starts no second NJ Transit poll: the count of `_refresh_njt` calls (`backend/pollers.py:1032`) in flight at once is asserted never to exceed one, and once the rows carry the new generation no later write carries the old one, which catches mutation 8. A check that falls due while another archive's warmup is in its first attempt, or before the bus build has returned, starts no build until that attempt has ended and the bus build has returned, the test asserting that each build began after every warmup's first return or failed attempt and after the bus build's return (Amended 2026-11-28, Q25). **Amended 2026-11-28 (Q21 and Q6):** with the real decoder over a committed body, `njt_tu.pb`, a candidate built from `njt_gtfs` with every trip id replaced by one the body's trains do not carry, while they join the live generation (`njt_gtfs`) in step, is held: `app.state.static["njt"]` is the same object after the check and the check carries "the trains are not on this publication yet", the case mutation 11 needs; with the body cut to fewer than 5 checked trips, so that neither decode can judge, the candidate is held until one timer period has passed and then promoted; and each check that builds publishes `last_build_memory`, numbers where `/proc/self/status` exists and null where it does not. **Amended 2026-11-28 (Q12 (a)):** in a refresh, a candidate that schedules no service on the injected Eastern date while the live generation does, in Q12's two measured shapes (the fixture shifted 132 days, `m8_calendar_and_age.py`; a calendar whose only added day is 20270127, judged on 20261128, `v8_probe.py` part A), reads `refused` with `app.state.static["njt"]` the same object, and the same archive at a cold start is promoted, as today.
+  (`verify_m4a.py` part D); and a poll held at its await across a swap serves 0 boards under the other generation's names (the instrument of `verify_m4a.py` part E), which catches mutation 2; and, in the same test with the real poll loop running, a swap made while that poll is held starts no second NJ Transit poll: the count of `_refresh_njt` calls (`backend/pollers.py:1032`) in flight at once is asserted never to exceed one, and once the rows carry the new generation no later write carries the old one, which catches mutation 8. A check that falls due while another archive's warmup is in its first attempt, or before the bus build has returned, starts no build until that attempt has ended and the bus build has returned, the test asserting that each build began after every warmup's first return or failed attempt and after the bus build's return (Amended 2026-11-28, Q25). **Amended 2026-11-28 (Q21 and Q6):** with the real decoder over a committed body, `njt_tu.pb`, a candidate built from `njt_gtfs` with every trip id replaced by one the body's trains do not carry, while they join the live generation (`njt_gtfs`) in step, is held back: `app.state.static["njt"]` is the same object after the check and the check carries "the trains are not on this publication yet", the case mutation 11 needs; with the body cut to fewer than 5 checked trips, so that neither decode can judge, the candidate is held back until one timer period has passed and then promoted; and each check that builds publishes `last_build_memory`, numbers where `/proc/self/status` exists and null where it does not. **Amended 2026-11-28 (second ruling, Q21):** a failed check followed by a check that holds back a candidate reads `consecutive_failures` 0, the case mutation 13 needs; a second check that holds back the same `content` keeps `held_back_since`, the case mutation 14 needs, and one that holds back another `content` takes its own; a `refused`, `failed` or `deferred` check between holds leaves both fields as they were; and the promotion after the neither-can-judge period clears both to null, as an `unchanged` check does. **Amended 2026-11-28 (Q12 (a)):** in a refresh, a candidate that schedules no service on the injected Eastern date while the live generation does, in Q12's two measured shapes (the fixture shifted 132 days, `m8_calendar_and_age.py`; a calendar whose only added day is 20270127, judged on 20261128, `v8_probe.py` part A), reads `refused` with `app.state.static["njt"]` the same object, and the same archive at a cold start is promoted, as today.
 
 **Mutations:**
 
@@ -4136,6 +4145,8 @@ two decodes; and a usage-limit refusal reads `failed`.
 10. The refresh calling `confirm` on its 200: on the borrowed token no poll had seen accepted, the cut close-delimited 200 leaves it read as accepted and no longer fresh (`backend/njt_auth.py:1227-1231`).
 11. The interlock removed, the candidate assigned without the two decodes: a candidate whose trip ids the trains do not carry is promoted while the trains join the live generation in step (Amended 2026-11-28, Q21).
 12. A refused token re-posted after the trains poll's next decode: two getGTFS POSTs on one refused token (Amended 2026-11-28, Q18).
+13. A held-back check counted apart from `consecutive_failures` as a deferral is, neither counting nor resetting it: after a failed check and a held-back one the count reads 1, where the answer is 0 (Amended 2026-11-28, second ruling, Q21).
+14. `held_back_since` taken from every check that holds back: a second hold of the same `content` reads its own time, where the answer is the first hold's (Amended 2026-11-28, second ruling, Q21).
 
 **Watch.** Its deployment record to `success`, and `static_archives.njt.promoted_at` set by the
 new process; then two scheduled runs, each `production:njt-schedule` PASS or a FAIL naming what
@@ -4150,7 +4161,7 @@ its promotion is read; if not, the acceptance rests on the witnesses, and the wa
 **What it builds.** The MISS count and the stop witness in the decoder (4.3); a check at once
 on `njt-schedule-behind`'s run, at the start of a MISS run (Q9) and at the start of a stop run (Q8), and Q3's
 rungs while the evidence
-holds; the last-stop name withheld by Q8's marks; Q4's code, its age arm leaving out only time under a
+holds; the last-stop name withheld by Q8's marks; Q4's code, its two arms reading one good check, `unchanged`, `promoted` or `held_back` (Amended 2026-11-28, second ruling, Q21), its age arm leaving out only time under a
 hold that `njt-mint-allowance` or `njt-mint-quota` already names (Q4, Q18), with
 `production:healthz`'s WARN on it beside a refused upstream line (4.6); the widened
 `njt-schedule-behind`, raised also by a MISS run or a stop run past its code threshold, its note
@@ -4175,7 +4186,11 @@ by the gate, Q4's code is raised on the refusal that reaches Q4's band, the thir
 while `/healthz` answers 200; and a getGTFS that refuses every new token outside a hold raises
 `static-refresh-failing` at three timer periods (18 h at Q2's 6 h, arithmetic), where during an
 allowance or quota hold the deferred time is left out and raises nothing (Amended 2026-11-28, Q4
-and Q18).
+and Q18). **Amended 2026-11-28 (second ruling, Q21):** a candidate the interlock holds back at every
+check for more than three timer periods (more than 18 h at Q2's 6 h, arithmetic), the fake feed's
+trains staying in step on the live generation and that generation's `service_through` beyond the
+hold's end, raises no code by either arm, `consecutive_failures` reading 0 and `held_back_since`
+the first hold's time throughout.
 
 **Witness.**
 
@@ -4213,7 +4228,9 @@ and Q18).
   the fake `getGTFS` serves a candidate whose trip ids the fake feed's trains do not carry while
   those trains join the live generation in step, and it prints the candidate held back with "the
   trains are not on this publication yet", no promotion, and the promotion once the fake feed
-  moves to the candidate's ids.
+  moves to the candidate's ids. **Amended 2026-11-28 (second ruling, Q21):** the feed stays on the
+  live generation for more than three timer periods before it moves, and the witness prints no
+  `static-refresh-failing` raised and one `held_back_since` from the first hold to the promotion.
 - `backend/tests/test_contract_monitor.py`, new cases over a fake `/healthz` carrying
   `static-refresh-failing`: `production:healthz` FAILs beside an `njt-static` line that passed
   and WARNs beside one that refused the same publication (Amended 2026-11-28, Q4), the case mutation 10
@@ -4243,6 +4260,9 @@ and Q18).
    `static-refresh-failing` in a run whose `njt-static` line refused the same publication.
 11. The stop trigger fired on every decode past Q8's trigger threshold rather than at a stop run's start:
    a count moving between 4 and 5 checks at each crossing.
+12. Held-back time counted in Q4's age arm, its clock restarted only by `unchanged` or `promoted`:
+   the hold kept past three timer periods raises `static-refresh-failing`, where the answer is no
+   code (Amended 2026-11-28, second ruling, Q21).
 
 **Watch.** Its deployment record to `success`; two scheduled runs, first attempts, by run
 number, each with `production:njt-schedule` and `production:healthz` as printed; and, between
@@ -4403,7 +4423,7 @@ borough is rebuilt; and an unchanged public archive's check downloads 0 body byt
 
 **Watch.** Its deployment record to `success`; two scheduled runs, first attempts, by run
 number; `static_archives` read for all six archives and the bus index, each `last_check`
-`unchanged` or `promoted` at its period; and read-only GETs of the nine static endpoints that
+a good check at its period, `unchanged` or `promoted`, or for NJ Transit `held_back` (Amended 2026-11-28, second ruling, Q21); and read-only GETs of the nine static endpoints that
 gain their stamps here, whose stamp headers match `static_archives`' identities.
 
 ### 6.5 Step 5: the monitor's held-versus-upstream check for every archive
@@ -4411,7 +4431,7 @@ gain their stamps here, whose stamp headers match `static_archives`' identities.
 **What it builds.** 4.6's third item: one production line comparing, per archive, the identity
 production holds with what the run downloaded: the `content` digest for NJ Transit and for the public archives the run already downloads, and for the bus index a conditional GET of each borough
 with the `ETag` production publishes for that borough (`static_archives.bus.generation.boroughs`, 3.1), which answers 304 with no body while they match (`probe_headers.py`,
-2026-11-28). Its verdict is 3.5's rule: PASS when they match; FAIL when they differ and production checked that archive after the run's download yet holds a generation promoted before it, its last NJ Transit check not `held`, or its last check was refused or failed, or it has not checked for more than one period; WARN otherwise, production's generation promoted after the run's download, its check of it not yet due, or its NJ Transit check `held` by Q21's interlock (Amended 2026-11-28, Q21).
+2026-11-28). Its verdict is 3.5's rule: PASS when they match; FAIL when they differ and production checked that archive after the run's download yet holds a generation promoted before it, its last NJ Transit check not `held_back`, or its last check was refused or failed, or it has not checked for more than one period; WARN otherwise, production's generation promoted after the run's download, its check of it not yet due, or its NJ Transit check held back by Q21's interlock (Amended 2026-11-28, Q21), a WARN however long the hold has lasted, printing since when from `held_back_since` (Amended 2026-11-28, second ruling, Q21).
 
 **Deploys:** no.
 
@@ -4422,7 +4442,7 @@ are (`production:njt-schedule`), and the monitor reads nothing of production but
 (`backend/scripts/contract_monitor.py:2709-2751`).
 
 **Witness.** `backend/tests/test_contract_monitor.py`, new cases over a fake `/api/status` and
-fake upstreams: the same identity PASSes; a newer upstream that production has not checked since the download, within its period, WARNs; a newer upstream that production checked after the download FAILs, in two forms, one renumbering its trip ids under the same `service_through` and one of the held archive's byte size; a newer upstream unchecked past its period FAILs; a refused check FAILs; a newer NJ Transit upstream that production checked after the download and last recorded as `held` WARNs (Amended 2026-11-28, Q21); a production generation promoted after the download, not the run's, WARNs; a fake `/api/status` carrying the identity the app's own `content` function computed over the bytes the fake upstream serves PASSes; and the bus comparison
+fake upstreams: the same identity PASSes; a newer upstream that production has not checked since the download, within its period, WARNs; a newer upstream that production checked after the download FAILs, in two forms, one renumbering its trip ids under the same `service_through` and one of the held archive's byte size; a newer upstream unchecked past its period FAILs; a refused check FAILs; a newer NJ Transit upstream that production checked after the download and last recorded as `held_back` WARNs (Amended 2026-11-28, Q21), printing its `held_back_since`, and still WARNs with `held_back_since` more than three timer periods before the run, the case mutation 7 needs (Amended 2026-11-28, second ruling, Q21); a production generation promoted after the download, not the run's, WARNs; a fake `/api/status` carrying the identity the app's own `content` function computed over the bytes the fake upstream serves PASSes; and the bus comparison
 downloads no body.
 
 **Mutations:**
@@ -4435,7 +4455,8 @@ downloads no body.
    bodies where it should count none (in production 54,633,368 bytes for today's six, their
    `Content-Length`s, read by `download.sh` on 2026-11-28).
 5. FAIL on any difference whatever `last_checked_at` says: a refresh not yet due fails the run.
-6. The held arm dropped: an NJ Transit check production last recorded as `held` FAILs the line, where 3.5's verdict is a WARN (Amended 2026-11-28, Q21).
+6. The held-back arm dropped: an NJ Transit check production last recorded as `held_back` FAILs the line, where 3.5's verdict is a WARN (Amended 2026-11-28, Q21).
+7. The held-back WARN turned to a FAIL once `held_back_since` is more than three timer periods old: the long-hold case FAILs, where 3.5's verdict is a WARN (Amended 2026-11-28, second ruling, Q21).
 
 **Watch.** No deploy; two scheduled runs, first attempts, by run number, each printing the new
 line, PASS or a finding.
@@ -4466,13 +4487,18 @@ proposals 5.1 lists as made without a question, **item 25 is reversed**; item 24
 it, and item 37 by Q6 and Q25. Q8's and Q9's numbers rest on one snapshot and are marked
 provisional below: the counts are served from Step 2 so they can be revisited. Nothing is built,
 and the build starts at Step 0 (Q17), with Q5's channel on its own small branch before Step 1.
+**Amended 2026-11-28 (second ruling):** a second ruling of the same day, Claude's on its look at
+`273b6e2` and accepted by Ben that day, is recorded after the Readings at the end of these
+Decisions: it makes a check Q21's interlock holds back a good check, renames the outcome
+`held_back`, widens 4.10 to any deploying merge and marks Q21's margin provisional, as Q8's and
+Q9's numbers are.
 
 | Q | Answer | Consequence |
 | --- | --- | --- |
 | Q1 | **Both** | NJ Transit's check runs on a timer and on the evidence, the evidence being `njt-schedule-behind`'s run, the MISS share and the stop witness, because 2026-11-03's shape gives the mismatch rule nothing to count: a stand-in decode of 50 realtime ids against 131 held ones joined 0 and checked 0 (3.2, 3.8). |
 | Q2 | **Yes**, with an addition | Every public archive hourly, jittered 0.9 to 1.1: 264 conditional GETs a day for the 11 URLs, each a 304 with no body while nothing changes. NJ Transit every 6 hours: four full downloads a day, 17,479,516 bytes at the 2026-11-07 size. **Added:** a check that getGTFS answers with a usage-limit refusal is `failed` with that reason and waits for its timer; it climbs no rungs, evidence or not, and Step 1's budget witness carries the case (3.2, 3.4, 4.1, 6.1). |
 | Q3 | **Yes to both**, 60-minute ceiling | While the evidence holds, an NJ Transit check retries at 10, 20 and 40 minutes and then every 60; a refused or failed one climbs the same rungs while the evidence holds and otherwise waits for the next timer tick. The longest lead the logs allow costs 35 checks, 152,945,765 bytes at the 2026-11-07 size, and no mint (Q3's arithmetic; 3.2). |
-| Q4 | **Yes**, with one narrowing | `static-refresh-failing`, degraded and never gating, raised at 3 `consecutive_failures` or a last good check older than three timer periods (3 h for a public archive, 18 h for NJ Transit), and when NJ Transit's generation is held past its `service_through` with no accepted replacement. **Narrowed:** the age arm leaves out only the time Q18 leaves out, time under a hold that `njt-mint-allowance` or `njt-mint-quota` already names. `production:healthz` WARNs rather than FAILs on it in a run whose own upstream static line refuses the same archive (3.5, 4.5, 4.6, 6.2). |
+| Q4 | **Yes**, with one narrowing | `static-refresh-failing`, degraded and never gating, raised at 3 `consecutive_failures` or a last good check older than three timer periods (3 h for a public archive, 18 h for NJ Transit), and when NJ Transit's generation is held past its `service_through` with no accepted replacement. **Narrowed:** the age arm leaves out only the time Q18 leaves out, time under a hold that `njt-mint-allowance` or `njt-mint-quota` already names. `production:healthz` WARNs rather than FAILs on it in a run whose own upstream static line refuses the same archive (3.5, 4.5, 4.6, 6.2). **Amended 2026-11-28: a good check is `unchanged`, `promoted` or `held_back`**, by the second ruling of that day: one definition for both arms, so a check Q21's interlock holds back resets `consecutive_failures` to 0 and restarts the age arm's clock, a lead raises no code by either arm, and the hold FAILs no monitor line; the arm for a generation past its `service_through` is untouched (3.2, 3.5, 4.5, 6.1, 6.2, 6.5). |
 | Q5 | **Yes**, with a change and Ben's channel | **(b)** An outside poller of `/healthz`, set up by Ben outside the repository, alerting on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. When it exists, 3.6 records its service, its interval and the codes it watches; until then 3.6 says it is not yet recorded. **(a)** A push from the monitor on FAIL, on its own small branch before Step 1 and not one of the six steps, through ntfy, Ben's choice; its topic is held as a repository secret and never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). The message, the test and what a failed push does belong to that branch's own prompt. Its limit: it alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. **(c) and (d)** are not taken, for 3.6's reasons (1.3, 3.6, 4.6, 6.0). |
 | Q6 | **No**: reversed | No memory ceiling, and no memory case of `deferred`, on the reading `909f30a` records. The reasons, in order: the ceiling cannot be reached at today's size, since the smaller of its two values, 7,830 MB, is about 25 times production's highest one-generation reading, 309 MB (7,830 over 309 is 25.3, Q6's arithmetic); a process near the limit would be leaking, and its remedy is a restart, which is a cold start and loads current archives, so holding refreshes back to spare that process protects the wrong thing; and a guard nothing can ever trip is code and tests with no witness. What stays: 3.10's one refresh at a time. What replaces the guard: each check that builds records the process's resident memory before and after the build and the process's high-water mark, read on Linux, as `last_build_memory` on `/api/status`, and Step 1's watch reads it, so the first production refreshes give the Linux figures 2.1 could not. Q6 reopens if the limit, the plan or the archives' sizes change (2.1, 3.5, 3.10, 6.1). |
 | Q7 | **Yes**, silently | The page replaces its tables when a stamp changes and says nothing on any surface: a sentence about a schedule change gives a rider nothing to act on, and the tables it replaces only make the map agree with the rows it already shows (3.7, 4.7, 6.3). |
@@ -4489,7 +4515,7 @@ and the build starts at Step 0 (Q17), with Q5's channel on its own small branch 
 | Q18 | **Yes**, with a backstop and one new sentence | A deferral records `last_check: deferred`, counted apart from `consecutive_failures`, and `deferred` has two cases only, both NJ Transit's: no token to borrow, and a borrowed token refused. **Backstop:** Q4's age arm leaves out only time under a hold that `njt-mint-allowance` or `njt-mint-quota` already names; time deferred outside such a hold counts, whether for no token or for a refused one, so a getGTFS that refused every new token raises `static-refresh-failing` at three timer periods instead of deferring unseen. **New:** a token getGTFS has refused is posted once, and the next post waits for a token of a different mint, not for the trains poll's next decode; otherwise the check would re-post it once a poll cycle until the token aged out, about 2,160 posts in 12 h at 20 s (arithmetic), to an endpoint whose limits are recorded nowhere. Step 1's proof witness gains the case: two decodes on one refused token, one getGTFS POST (3.2, 3.4, 3.5, 4.1, 6.1, 6.2). |
 | Q19 | **Yes**, 30 days, once at each crossing | The validity trigger fires when today in New York comes within 30 days of a generation's `service_through` and again when it passes it, once per generation at each of the two crossings, the timer otherwise, so a span already past, as PATH's is, fires no check at every tick (3.2). |
 | Q20 | **Yes to both** | A railroad system or a bus borough with no generation after the cold start is checked on the warmups' rungs, 15, 30, 60 and then 300 s, jittered 0.9 to 1.1, until it holds one, and only then joins its timer; a public archive's refused or failed check, where it holds a generation, waits for its next timer tick (3.2, 4.2, 6.4). |
-| Q21 | **Yes**, and built in Step 1, not Step 2 | Before assigning a candidate NJ Transit generation, the worker decodes the trains poll's latest trip-update body against the candidate and against the live generation, and keeps the live one, the outcome `held` ("the trains are not on this publication yet") and counted apart from failures, when the live decode can judge and is in step and the candidate's decode is behind or joins fewer of the body's trips, by at least 5 and by at least one in four of the live decode's joined, the behind rule's own floor and share (`backend/feeds/njt.py:599-600`; the evidence in 3.2). When neither decode can judge, it holds too, until one can, for at most one timer period, then promotes. A held check retries on Q3's rungs. Step 2 replaces "joins fewer" with Q9's count, and Step 1 gains a witness case and a named mutation for it. **The reason:** as first written, Step 1 alone could adopt NJ Transit's next schedule before the trains are on it and have no way back, since a Redeploy would load the same file; today's process, which never refreshes, is right in that window (3.2, 3.5, 4.3, 4.10, 6.1, 6.2, 6.5). |
+| Q21 | **Yes**, and built in Step 1, not Step 2 | Before assigning a candidate NJ Transit generation, the worker decodes the trains poll's latest trip-update body against the candidate and against the live generation, and keeps the live one, the outcome `held_back` ("the trains are not on this publication yet") and counted apart from failures (Amended 2026-11-28, second ruling, Q21: as a good check, which resets `consecutive_failures` to 0, below), when the live decode can judge and is in step and the candidate's decode is behind or joins fewer of the body's trips, by at least 5 and by at least one in four of the live decode's joined, the behind rule's own floor and share (`backend/feeds/njt.py:599-600`; the evidence in 3.2). When neither decode can judge, it holds too, until one can, for at most one timer period, then promotes. A held-back check retries on Q3's rungs. Step 2 replaces "joins fewer" with Q9's count, and Step 1 gains a witness case and a named mutation for it. **The reason:** as first written, Step 1 alone could adopt NJ Transit's next schedule before the trains are on it and have no way back, since a Redeploy would load the same file; today's process, which never refreshes, is right in that window (3.2, 3.5, 4.3, 4.10, 6.1, 6.2, 6.5). **Amended 2026-11-28: a good check, the margin provisional, and any deploy**, by the second ruling of that day: a held-back check is not a failure but a good check, as `unchanged` and `promoted` are, so it resets `consecutive_failures` to 0 and restarts Q4's age clock, and a lead raises no code by either arm, as the recommendation has it; the margin is provisional, as Q8's and Q9's numbers are; and since a cold start has no interlock, which this design does not give it, 4.10's wait covers any deploying merge while the last check is `held_back` (3.2, 3.5, 4.5, 4.10, 6.1, 6.2, 6.5). |
 | Q22 | **Yes**, dropped | A failed subway group's retained trains of the old generation are dropped at the swap and leave the map until that group decodes: they lose at most 600 s of trains already shown as stale, and the envelope keeps one stamp per archive (3.1, 4.3, 4.4, 6.4). |
 | Q23 | **Yes to both** | Any borough's change rebuilds all six into a new whole directory, since they publish together, and a bus refresh in which any borough fails is `failed`, the live directory kept whole over a partial one (3.1, 4.1, 6.4). |
 | Q24 | **Yes** | `AlertFeed` carries, per system, the stamp of the generation the server holds, and the page joins a system's alerts to its stations only while its own stamp for that system matches; while the stamps differ it leaves them off until the reload lands, since an alert on another station misleads where one left off only omits. While the server itself holds a schedule behind the publisher, the stamps agree and the join is as exposed as today (3.7, 4.4, 4.7, 6.3, 6.4). |
@@ -4536,10 +4562,10 @@ section 1, are unchanged byte for byte. Each place, by section:
 - **3.2**: the worker's sequence gains the interlock and the cold-start wait (Q21, Q25); five
   outcomes become six; the `refused` and `failed` rows' next checks (Q3, Q20) and the usage-limit
   case (Q2); the `deferred` row loses the memory case and gains "posted once" and its two next
-  checks (Q6, Q18, 5.1 item 25); a `held` row (Q21); NJ Transit's check gains the usage-limit case
+  checks (Q6, Q18, 5.1 item 25); a `held_back` row (Q21); NJ Transit's check gains the usage-limit case
   (Q2); the evidence triggers find a token through a hold (item 25), and the MISS and stop runs
   gain their numbers and ends (Q9, Q8, provisional); the validity band and its crossings (Q19); the
-  backoff gains the held and usage-limit cases (Q21, Q2) and its numbers (Q2, Q3, Q20); "the other
+  backoff gains the held-back and usage-limit cases (Q21, Q2) and its numbers (Q2, Q3, Q20); "the other
   direction" says its promotion and its wrong window are the design without the interlock, where
   the interlock holds its candidate and that Q21 answered its last sentence, and a new paragraph
   states the interlock and its margin with the evidence (Q21); a component that failed
@@ -4552,11 +4578,13 @@ section 1, are unchanged byte for byte. Each place, by section:
   row (Q13); the proof's cases go from six to nine (the ceiling outside a hold, the borrow through a
   hold, posted once, trailing bytes refused, the usage limit) and its mutations from three to four;
   the unknowns gain getGTFS's usage-limit answer; the closing line.
-- **3.5**: `last_check` gains `held` and `deferred`'s two cases; `consecutive_failures` leaves out
-  a held check; a `last_build_memory` row (Q6); `/healthz`'s code named, with its band and Q18's
-  narrowing of the age arm (Q4, Q18), held time counted in it and the lead that can then reach the
-  code (Q21); the monitor's WARN beside a refusal (Q4); the verdict's periods at the jitter's
-  longest (Q2) and its held case (Q21); the closing line.
+- **3.5**: `last_check` gains `held_back` and `deferred`'s two cases; `consecutive_failures` leaves out
+  a held-back check; a `last_build_memory` row (Q6); `/healthz`'s code named, with its band and Q18's
+  narrowing of the age arm (Q4, Q18), held-back time counted in it and the lead that can then reach the
+  code (Q21), the exclusion from `consecutive_failures` and the counted time both reversed by the
+  second ruling (below), under which a held-back check resets the count to 0 and restarts the age
+  arm's clock (Amended 2026-11-28, second ruling, Q21); the monitor's WARN beside a refusal (Q4);
+  the verdict's periods at the jitter's longest (Q2) and its held-back case (Q21); the closing line.
 - **3.6**: rows (a), ntfy and its topic, and (b), named codes; the decision after the recommendation
   paragraph; the poller's record, not yet recorded; the closing line.
 - **3.7**: the reload is silent (Q7); the station-alert join is stamped per system and left off
@@ -4583,14 +4611,14 @@ section 1, are unchanged byte for byte. Each place, by section:
 - **4.7**: the alerts join (Q24); what a rider is told (Q7).
 - **4.8**: the golden's exception decided (Q8); the new tests gain the answers' cases (item 25,
   Q18, Q2, Q21, Q25, Q12 (a), Q6).
-- **4.10**: a held check is not the runbook's case (Q21).
+- **4.10**: a held-back check is not the runbook's case (Q21).
 - **5.1**: its introduction; items 2, 5, 11, 12, 14, 15, 19 to 27, 30, 32 and 34 to 37.
 - **5.2**: its introduction says the questions are answered; the questions and recommendations are
   unchanged.
 - **5.3**: the unknowns gain getGTFS's usage-limit answer (Q2).
 - **6.0**: the heading, and the channel on its own branch (Q5).
 - **6.1**: what it builds (Q2, Q6, Q12, Q13, Q14, Q18, Q21, Q25, item 25); the acceptance's fake
-  TripUpdates feed and held candidate (Q21, Q18, Q2), carried by the F07 witness's NJ Transit arm
+  TripUpdates feed and held-back candidate (Q21, Q18, Q2), carried by the F07 witness's NJ Transit arm
   (Q21); the budget witness's cases and its getGTFS count (item 25, Q18, Q2) and its trailing-bytes
   outcome (Q13); the generation test's wait (Q25), interlock case, memory record and refusal of a
   candidate with no service today (Q21, Q6, Q12 (a)); mutations 11 and 12 (Q21, Q18); the watch
@@ -4601,27 +4629,33 @@ section 1, are unchanged byte for byte. Each place, by section:
 - **6.3**: what it builds and the witness's printout (Q7, Q24); mutation 10 added (Q24).
 - **6.4**: what it builds (Q10, Q14, Q22, Q23, Q24); the generation test and the second world (Q22,
   Q23, Q24); mutations 9 and 10 added (Q22, Q23).
-- **6.5**: the verdict, a held NJ Transit check a WARN, its witness case and mutation 6 (Q21).
+- **6.5**: the verdict, a held-back NJ Transit check a WARN, its witness case and mutation 6 (Q21).
 - **What this order leaves for later**: no volume, and the ceiling Q6 declined (Q11, Q6).
 
 **Readings, two placements, two citations and the added cases, made while amending and recorded
-so they are not mistaken for decisions.**
+so they are not mistaken for decisions.** **Amended 2026-11-28 (second ruling):** the second
+ruling of that day made the first reading below a decision, reversing what it read of Q4's age
+arm, widened 4.10's to any deploying merge and confirmed the others as written, Q21's margin now
+marked provisional (below).
 
-- **`held`** is this amendment's name for the outcome of a check Q21's interlock holds. Q21 counts
-  it apart from `consecutive_failures` and Q18 leaves `deferred` its two token cases, so neither
-  `deferred` nor `refused` could carry it. It climbs Q3's rungs, as Q21 poses it; its
-  neither-can-judge hold is counted from that candidate's first hold; and Q4's age arm counts held
-  time, since Q18's backstop leaves out only the two named holds. So Q21's recommendation, "so a
-  lead raises no code", holds for the count arm alone: a lead the trains close by themselves raises
-  `static-refresh-failing` by the age arm once 18 h have passed since the last `unchanged` or
-  `promoted` check (three of Q2's 6 h periods). In Step 1 a lead longer than 10 h 54 min can do
-  that, and the longest API lead the bounds on record allow, 11 h 28 min 26.37 s on 2026-11-27
-  (2.3's table), is longer; from Step 2 it takes a lead longer than about 12 h (3.5's arithmetic).
-  The rulings do not address this.
+- **`held_back`.** **Amended 2026-11-28 (second ruling, Q21):** the outcome of a check Q21's
+  interlock holds back was this amendment's reading, under another name, and is now the second
+  ruling's decision (below), in its name and in its effect. Q21 keeps it out of the failures
+  and Q18 leaves `deferred` its two token cases, so neither `deferred` nor `refused` could
+  carry it. It climbs
+  Q3's rungs, as Q21 poses it, and its neither-can-judge hold is counted from that candidate's
+  first hold. It is a good check, which resets `consecutive_failures` to 0 and restarts Q4's age
+  clock, so a lead raises no code by either arm. What this item first read, that the age arm
+  counted the time and so a long lead could raise the code, and its arithmetic are kept in the
+  second ruling's record as the reason that ruling was needed.
 - **Q21's margin** is this amendment's, as the rulings asked: at least 5 and at least one in four
   of the live decode's joined, the behind rule's own floor and share, with 3.2's evidence. Step 1
   reads "in step" by the behind rule and the counts the decode already makes, where Q21 as posed
-  reads it by Q9's trigger, which Step 2 builds.
+  reads it by Q9's trigger, which Step 2 builds. The second ruling confirms it and marks it
+  provisional, as Q8's and Q9's numbers are: no difference has been measured between the trips
+  two decodes of one trip-update body join, and Step 2 replaces its "joins fewer" arm with Q9's
+  count (3.2)
+  (Amended 2026-11-28, second ruling, Q21).
 - **Q6's record** is placed on `/api/status`, as `static_archives.<archive>.last_build_memory`, read
   from `/proc/self/status` (`VmRSS` and `VmHWM`), not in the check's log line, because Step 1's
   watch reads production by read-only GETs and Railway's logs are not read from here. The
@@ -4633,14 +4667,209 @@ so they are not mistaken for decisions.**
   `909f30a`. The false positive is `observations-qualified`'s (`backend/models.py:1255-1257`;
   `backend/scripts/contract_monitor.py:392-394`; `backend/` is unchanged from `16d1c19` to
   `909f30a`), and 2.8.8 now carries it, so the citation resolves.
+  **Amended 2026-11-28 (second ruling, Q5):** the error was the ruling's: Claude's ruling cited 2.8
+  for a fact 2.8 did not carry at `909f30a`. The two code citations above say it, and Claude read
+  both at `16d1c19`; 2.8.8 carrying it is the right repair.
 - **The added cases and mutations.** The proof witness's case of an over-age token borrowed through
   an allowance hold, 6.1's case of a refresh refusing a candidate with no service today (Q12 (a)),
   6.2's acceptance and witness case of a getGTFS refusing every new token outside a hold and inside
   an allowance hold, 6.2's witness case of a usage-limit refusal while a behind run is open (Q2),
-  6.5's witness case of a held NJ Transit check (Q21), 6.1's mutation 12, 6.3's mutation 10, 6.4's
+  6.5's witness case of a held-back NJ Transit check (Q21), 6.1's mutation 12, 6.3's mutation 10, 6.4's
   mutations 9 and 10 and 6.5's mutation 6 follow from the answers; of the mutations, only 6.1's
   mutation 11, Q21's, is named by the rulings.
-- **4.10's held check** follows from Q21's own reason, that a Redeploy would load the same file; the
-  rulings do not name the runbook.
+- **4.10's held-back check** follows from Q21's own reason, that a Redeploy would load the same file; the
+  rulings do not name the runbook. The second ruling does, and widens it from the Redeploy to any
+  deploying merge (below) (Amended 2026-11-28, second ruling, Q21).
 - **Railway's documentation** words the condition as "any 2xx status code" where 2.1 had written
   200, so 2.1 now says both.
+
+**A second ruling, 2026-11-28, on `273b6e2`: a check Q21's interlock holds back is a good check,
+its outcome is `held_back`, 4.10 covers any deploy, and the other readings stand.** Claude ruled it
+on its look at `273b6e2`, the commit that appended these Decisions, and Ben accepted it the same
+day. It is a second ruling of that day, not an erratum. Its four points:
+
+1. **A check the interlock holds back is a good check.** A good check is `unchanged`, `promoted` or
+   `held_back`. It restarts Q4's age clock and resets `consecutive_failures` to 0, and one
+   definition serves both arms, so Q21's recommendation stands as posed: a lead raises no code, by
+   either arm. **The reason:** the code says the refresh cannot complete its checks, and a
+   held-back check completed: it downloaded, passed the gates, built and judged. Counting its time
+   would raise `static-refresh-failing` on a refresh doing its job, on the code Q5's poller is to
+   watch, which is the false alarm Q5's own reason rules out. **What bounds a hold instead**, stated
+   now in 3.5 where the age arm was stated for it: the trains, since once they move the live decode
+   is behind or the candidate no longer joins fewer, and the next check promotes; the publisher,
+   since a changed publication is a new candidate, judged afresh; the neither-can-judge bound, one
+   timer period from that candidate's first hold; and the live generation's own `service_through`,
+   Q12 (b)'s arm of the code, which this ruling does not touch. **What shows a hold:**
+   `static_archives.njt.held_back_since` and `held_back_content`, when the current hold began and
+   the held-back candidate's `content`, null when there is none (3.5, 4.5), and 3.5's verdict,
+   which keeps its WARN and prints since when. A hold FAILs no line and raises no code.
+2. **The outcome's name is `held_back`, not `held`.** The document already uses "held" for the
+   generation production holds (Step 5 is the held-versus-upstream check), "hold" for a mint hold
+   and "held 600 s" for a code, and a fourth sense in an API value would be misread, by Ben on
+   `/api/status` first. The outcome is renamed wherever it is a value or names the interlock's
+   outcome, and every other "held" is left alone.
+3. **4.10 gains any deploy, not only the runbook's Redeploy.** A merge that Railway deploys while
+   NJ Transit's last check is `held_back` is a cold start, and it loads the publication the
+   interlock is holding back, with nothing to return from. So before a deploying merge
+   `static_archives.njt.last_check` is read; if it is `held_back`, the merge waits for the hold to
+   end unless the deploy cannot wait, and the choice is recorded. **The reason** is Q21's own, that
+   a Redeploy would load the same file, which is true of every deploy: a cold start has no
+   interlock, and this design does not give it one.
+4. **The other readings are confirmed as written**: Q21's margin, now marked provisional as Q8's
+   and Q9's numbers are; `last_build_memory` on `/api/status` from `VmRSS` and `VmHWM`, null where
+   the file is absent; `trailing_bytes` in the identity; the added cases and mutations; and
+   "any 2xx". On Q5's reason, the citation of 2.8 was Claude's error, since 2.8 carried no such
+   fact at `909f30a`; the two code citations say it (Claude read both at `16d1c19`), and 2.8.8
+   carrying it is the right repair. The Readings now say that the error was the ruling's.
+
+**Why the ruling was needed: the first reading's arithmetic, kept here as the record and not as
+the rule.** At `273b6e2` the outcome was named `held`, and the Readings' first item and 3.5 read
+Q4's age arm as counting the time a check spent in it, since Q18's backstop leaves out only the two
+named mint holds. A lead the trains close by themselves could then raise `static-refresh-failing`
+once three of Q2's 6 h periods, 18 h, had passed since the last `unchanged` or `promoted` check.
+The time from that check to the promotion adds three spans: the part of a 6 h period that ran
+before the API moved, under 6 h; the lead; and the wait from the trains' move to the check that
+promotes, which in Step 1 is up to one of Q3's 60 min rungs, 66 min at the jitter's longest (60
+times 1.1), and from Step 2 is short, since the move starts a run of the evidence and with it a
+check at once (3.2). So in Step 1 a lead longer than 10 h 54 min could raise the code (18 h less
+6 h less 66 min), and from Step 2 one longer than about 12 h (18 h less 6 h; arithmetic). The
+bounds on record allow the API a lead of up to 11 h 28 min 26.37 s on 2026-11-27 and under 19.12 s
+on 2026-11-10 (2.3's table), and the first is longer than 10 h 54 min: in Step 1, under that
+reading, the recommendation's "so a lead raises no code" was true of the count arm alone. Step 1
+builds no `/healthz` code, since Q4's `static-refresh-failing` is built in Step 2 (6.2), so the
+10 h 54 min figure, as the first reading gave it, reads Step 1's rungs against a code that only
+Step 2 brings; from Step 2, where the evidence shortens the wait, the threshold is the one of
+about 12 h above. The body no longer carries this arithmetic.
+
+**The second ruling's readings, made while writing it into the body and recorded so they are not
+mistaken for its points.**
+
+- **The name's forms.** `held_back` is code-formatted wherever it is a value. In prose that names
+  the interlock's outcome the verb is "held back" ("the candidate is held back", "a check the
+  interlock holds back") and the adjective is "held-back" ("a held-back check", "the held-back
+  arm", "the held-back case", "a held-back candidate"). Every other "held" is left alone. 5.2 is
+  not touched at all, so Q21's recommendation keeps "the held check", the outcome now named
+  `held_back`. The noun "hold" for the interlock's hold is the ruling's own ("wait for the hold
+  to end") and is kept, as is "holds" for what the interlock does to a candidate; where "holds"
+  names a check by its outcome, as 3.2's backoff had it, it becomes "holds back".
+- **The two fields.** `static_archives.njt.held_back_since` is when the interlock first held back
+  the candidate `held_back_content` names, and `held_back_content` is that candidate's `content`;
+  both are null when there is no current hold. A check that holds back a candidate sets them,
+  keeping `held_back_since` while later checks hold back the same `content` and taking the new
+  check's time when one holds back a different `content`, since a changed publication is a new
+  candidate judged afresh; a check that ends `unchanged` or `promoted` clears both to null; and
+  `refused`, `failed` and `deferred`, in which the interlock judges no candidate, leave both as
+  they were. Two more
+  follow and are read here, not ruled: the neither-can-judge bound's one timer period runs from
+  `held_back_since` (3.2, 3.5); and since `StaticArchiveStatus` is one model for every archive
+  (`backend/models.py:993-1017`), the two fields are on every archive's entry and the bus index's,
+  null outside NJ Transit, which alone has an interlock (3.5, 4.5).
+- **What of Q21's recommendation stands.** The recommendation, kept in 5.2, has "the held check
+  counted apart from `consecutive_failures`, as Q18 counts a deferral", and a deferral neither
+  counts nor resets the count (3.5, 4.5), where the ruling's good check resets it to 0. What stands
+  as posed is the recommendation's conclusion, that a lead raises no code, now by either arm:
+  that is the sense in which point 1 says it stands. Its counting rule does not stand, and that
+  rule applied to a held-back check is 6.1's mutation 13. The two rules differ only where a
+  refused or failed check comes before a held-back one with no `unchanged` or `promoted` check
+  between them, which is 6.1's case for that mutation.
+- **The margin's basis.** The ruling marks Q21's margin provisional, as Q8's and Q9's numbers
+  are, and gives no basis for it. The basis 3.2 and the Readings now state is read here, not
+  ruled: the margin is the behind rule's floor and share carried over by reasoning, and no
+  difference has been measured between the trips two decodes of one trip-update body join. 2.6b
+  did read one realtime snapshot under two stop tables, for implied speeds and absent stop ids,
+  not for joins.
+- **The marks.** A sentence the second ruling changes beyond the rename is marked as the first
+  ruling's are, with its source named: a bold lead "Amended 2026-11-28 (second ruling, Q21)" or a
+  parenthetical "(Amended 2026-11-28, second ruling, Q21)", with Q5 for the Readings' citation,
+  and with no question where the change is the ruling as a whole (the Status sentence, the
+  Decisions' pointer and the Readings' lead). A
+  sentence changed only by the rename keeps its "Amended 2026-11-28" mark and gains none: every
+  renamed occurrence in the body is in text the first ruling added and marked that day, and every
+  one in these Decisions is under their dated heading.
+- **The record's place.** Here, after the Readings at the end of the Decisions, in the form of the
+  freshness contract's ruling of 2026-11-08 (`docs/design/freshness-contract.md:2903`), with a
+  pointer in the opening paragraph of these Decisions and a sentence in the Status paragraph, both
+  marked. Q4's and Q21's Consequence cells are amended in place, as that contract's Q9 cell is
+  (`docs/design/freshness-contract.md:2857`), and their Answer column is unchanged.
+- **Where 4.10's choice is recorded**, in that merge's pull request: the ruling says to record the
+  choice and does not say where.
+- **What the read before a deploy does not see.** The ruling's read is of `last_check`, and the
+  body words it so (4.10, 5.1 item 36, section 6's watch). A `refused`, `failed` or `deferred`
+  check, in which the interlock judges no candidate, leaves `held_back_since` and
+  `held_back_content` as they were,
+  so a hold can be current by 3.5's rule for the two fields while `last_check` names another
+  outcome, as after a getGTFS usage-limit refusal that follows a hold. A deploying merge then
+  passes the read, and its cold start loads the held-back publication if NJ Transit still serves
+  it. Waiting also while `held_back_since` is not null would cover the case; the ruling does not
+  say so, and this records the gap as a limit of the read, not as a decision.
+- **Item 22's words.** 5.1's item 22 said a refresh "holds back" three candidates; two of them are
+  `refused`, so it now names each one's outcome, and only Q21's is held back. The item had no
+  "held"; it changes for the rename's reason.
+- **The watches.** Section 6's watch reads `static_archives.njt.last_check` before each deploying
+  merge from Step 2 on, since production runs the interlock from Step 1's deploy, and 6.4's watch
+  takes NJ Transit's `held_back` as a good check at its period.
+- **The added cases and mutations**, none named by the ruling, each following from it: 6.1's
+  acceptance reading `consecutive_failures` and the two fields at each check at which E is
+  held back, and the F07
+  witness printing the fields; 6.1's generation test, a failed check followed by a held-back one
+  (mutation 13) and `held_back_since` across holds of one `content` and of another (mutation 14),
+  with the fields left by `refused`, `failed` and `deferred` and cleared by a promotion or an
+  `unchanged` check; 6.2's acceptance case of a hold kept past three timer periods with no code,
+  and its witness's API-first case driven past them (mutation 12); 6.5's witness case printing
+  `held_back_since` and still a WARN for a hold more than three timer periods old (mutation 7);
+  and 4.8's list of new tests, which gains them.
+
+**The rename and its scope.** At `273b6e2` the word "held" occurs 208 times as a whole word,
+counted for this ruling with a regular expression (`grep -o -i -w held` prints 207, since on Q8's
+row of the table above it stops after "withheld" and misses the row's last one), and 21 of them are
+the code-formatted value `held` (`grep -o`). Read one by one, 45 named the interlock's outcome: 1
+already as "held back" (6.2's witness), 1 in 5.2 and 43 outside it. Of the 43, 41 are renamed, to
+`held_back` as a value, "held back" as a verb or "held-back" as an adjective, and 2 went with the
+sentences this ruling removed, 3.5's on the time a check spent in the outcome and the Readings'
+first item's on the age arm. The one in 5.2, "the held check" of Q21's recommendation,
+is kept, since 5.2 is not touched. The rename runs through these Decisions as through the body;
+outside 5.2, the old name stands only in this record.
+
+**What the second ruling changed in the body, and where.** Each place, by section:
+
+- **The Status paragraph**: a sentence names the second ruling, what it decided and where it is
+  recorded.
+- **3.2**: the outcome sentence and the outcome's row renamed, and the backoff's "a check Q21's
+  interlock holds" now "holds back"; the row's `held_back` a good check,
+  which resets `consecutive_failures` to 0, restarts Q4's age clock and sets the two fields; the
+  interlock paragraph's check renamed and made a good check, not a failure; the margin marked
+  provisional, with what it rests on and what replaces its "joins fewer" arm; the closing line.
+- **3.5**: `last_check`'s value renamed; two new rows, `held_back_since` and `held_back_content`;
+  `consecutive_failures` counted since the last good check, `held_back` included, a deferral
+  neither counting nor resetting it; the code's band naming the three good checks; the first
+  ruling's sentence counting the time a check spent in the outcome, and the lead arithmetic after
+  it, replaced by the definition, its reason, the four bounds and what shows a hold; the verdict's
+  WARN printing since when, in place of the sentence on a hold kept past three timer periods that
+  raised the code and FAILed `production:healthz`; the closing line.
+- **3.9**: a cold start has no interlock, with a pointer to 4.10.
+- **4.5**: `last_check`'s value renamed; the two new rows; `consecutive_failures` as in 3.5.
+- **4.6** is unchanged: it does not repeat the FAIL, since its Q4 bullet FAILs `production:healthz`
+  on the code, which a hold no longer raises.
+- **4.8**: the new tests gain the second ruling's cases.
+- **4.10**: the rename; any deploying merge, the Redeploy one case of it, with the read of
+  `last_check`, the wait and the record of the choice.
+- **5.1**: items 15 (a good check, only the deferral counted apart), 22 (each candidate named by
+  its outcome), 27 (the two fields) and 36 (any deploying merge).
+- **Section 6's introduction**: the watch reads `last_check` before each deploying merge from
+  Step 2 on.
+- **6.1**: what it builds names the two fields and their rule, the check `held_back` a good check,
+  and the margin provisional; the acceptance's renames, and the count and the fields at each
+  check at which E is held back; the F07
+  witness's rename and printout; the generation test's renames and its cases for the count and the
+  fields; mutations 13 and 14.
+- **6.2**: what it builds reads one good check for both arms; the acceptance's hold kept past three
+  timer periods with no code; the API-first case driven past three timer periods; mutation 12.
+- **6.4**: the watch takes NJ Transit's `held_back` as a good check at its period.
+- **6.5**: the verdict's renames and its since-when WARN; the witness's rename, its printout and its
+  long hold; mutation 6 renamed; mutation 7.
+- **The Decisions**: the opening paragraph's pointer; Q4's and Q21's Consequence cells amended in
+  place, Q21's also beside its words "counted apart from failures"; the rename in the first
+  ruling's list of changes, in its 3.2, 3.5, 4.10, 6.1 and 6.5 bullets, each changed by the rename
+  only but for a marked pointer in the 3.5 bullet to the two rules this ruling reverses; the
+  Readings' lead, its first item now a pointer to this ruling, the margin, Q5 and 4.10
+  items, and the rename in the added-cases item; and this record.

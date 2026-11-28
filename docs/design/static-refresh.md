@@ -741,16 +741,35 @@ these:
 `app.state.ferry_static` is the one whole parse that is read after its warmup
 (`backend/pollers.py:993`).
 
-**The memory limit: unknown, and a reading is pending.** Nothing in the repository states a
+**The memory limit: 8 GB, read from Railway's dashboard.** Nothing in the repository states a
 plan or a limit. `railway.json:1-23` sets the builder, watch patterns, start command,
 `healthcheckPath` `/healthz`, `healthcheckTimeout` 300, `restartPolicyType` `ON_FAILURE` and
 `restartPolicyMaxRetries` 10, and no memory, replica or plan field; `nixpacks.toml` names the
-Python provider and pins its version (`nixpacks.toml:3`, `:6`), and nothing else. Asked for
-the limit on 2026-11-28, Ben chose to log the Railway CLI in so that it can be read here; as
-of 12:50 UTC (07:50 Eastern) the CLI still answered Unauthorized. The same reading would give
-production's own resident memory while it holds one generation: the service's memory series
-for deployment 7988955096 since 2026-11-28 08:00:16 UTC (03:00:16 Eastern). Until both are read, the two-generation figures
-above have no limit to be set against, and this paragraph is where the reading goes.
+Python provider and pins its version (`nixpacks.toml:3`, `:6`), and nothing else. So the limit
+was read from Railway's dashboard instead: Ben took two screenshots of it on 2026-11-28 at 17:57
+and 17:58 UTC (12:57 and 12:58 Eastern), and Claude, reviewing this design, read the numbers off
+the images. Every figure in this paragraph is that dashboard reading, the graph's values read
+by pixel and good to about 5 MB; none is a measurement taken for this design.
+
+* **Settings, Replica Limits:** memory 8 GB, against a plan limit of 8 GB; CPU 8 vCPU, against a
+  plan limit of 8 vCPU. Both sliders sit at the plan's maximum, so no lower cap is set. One
+  replica. The plan's name is not in the screenshots.
+* **The memory graph**, its "Sum" series over the 24 hours ending 17:56 UTC (12:56 Eastern). The
+  process the Redeploy replaced, from 2026-11-27 17:53 UTC (12:53 Eastern) to the Redeploy: 276
+  to 290 MB, about 280 MB in its last two hours. The deployment since the Redeploy, holding one
+  generation: about 298 MB until about 09:58 UTC (04:58 Eastern), a step to about 309 MB there,
+  then a slow fall to about 297 MB by 17:56 UTC (12:56 Eastern). The step's cause was not
+  investigated.
+* **The day's highest sample**, about 574 MB, one sample, at the Redeploy (about 08:00 UTC,
+  03:00 Eastern). It equals the old process plus the new one within the reading's error (about
+  280 MB plus about 297 MB). The series is a sum, and with a healthcheck configured
+  (`railway.json`'s `healthcheckPath`) Railway keeps the previous deployment running until the
+  new one first answers 200, so Claude reads that sample as the two deployments overlapping, not
+  as the cold start's own peak. That is an inference from the arithmetic, not a measurement. The
+  cold start's own peak is still unmeasured.
+
+So production holds one generation in about 297 to 309 MB of an 8 GB limit. The two-generation
+figures above are macOS's and these are Railway's, two instruments; Q6 sets them side by side.
 
 **What the serving loop waits through.** A 1 ms heartbeat task beside each warmup, the gap
 between ticks recorded, over a cached archive so the gates ran as the cached check in threads
@@ -2946,7 +2965,7 @@ that peak. During the cold start that bound is not shown. The lifespan starts th
 
 **What was measured (2.1).** Two whole sets in one process, loaded one archive after another with NJ Transit's public stand-in over cached files, on this machine: the second set added 178,495,859 bytes under tracemalloc (178,470,338 in the second harness) and 201,212,072 to 202,522,768 bytes of macOS footprint over three runs. One archive alone in a fresh process, retained after gc (tracemalloc): NJ Transit's public stand-in 88,470,849 bytes, its rail-only shape 62,196,276, Metro-North 45,558,075, PATH 22,879,434, LIRR 17,459,689, the subway 3,766,401, the ferry 599,558 and the bus index 86,563 (its geometry is on disk). The tracemalloc peak during gate and load was largest for NJ Transit's stand-in, 99.5 MB, then Metro-North's 46.9 MB and the subway's 39.7 MB (99,531,820, 47,030,357 and 39,954,958 bytes in the second harness). So with one refresh at a time the addition one build makes is bounded by NJ Transit's, and the structures 3.1 drops shrink it; each old generation that a failing family's polls keep alive (above) adds its retained size beside that build, NJ Transit's stand-in's 88,470,849 bytes the largest, a sum no harness measured in one process. None of these is Linux resident memory, and the API archive may cost more than its stand-in: its last recorded download was 4,369,879 bytes (ledger:653) against the stand-in's 3,295,223, and its own parse and build were never measured, since reading it takes a mint (2.1).
 
-**The deployment's memory limit is unknown**, and its reading is pending (2.1): nothing in the repository states a plan or a limit, and the Railway CLI still answered Unauthorized at 12:50 UTC (07:50 Eastern) on 2026-11-28. The number goes in 2.1 and here when it arrives.
+**The deployment's memory limit is 8 GB**, with no lower cap set and one replica, by Railway's dashboard as Ben's screenshots of 2026-11-28 17:57 and 17:58 UTC (12:57 and 12:58 Eastern) show it (2.1). By the same reading, read by pixel and good to about 5 MB, production holding one generation ran at about 297 to 309 MB since the Redeploy, and the day's one sample of about 574 MB, at the Redeploy, reads as the old and the new deployment overlapping (an inference, 2.1). The cold start's own peak, and a refresh's on Linux, are not measured. Q6 sets the limit beside the figures above.
 
 **Questions this leaves:** Q6 (the ceiling above which a refresh is not attempted, and what is done
 instead) and Q25 (whether the worker waits for the cold start's loads).
@@ -3513,12 +3532,23 @@ scheduled-workflow-failure notifications reach the repo admins"
 (`.github/workflows/contract-monitor.yml:11-13`). Runs 480 (databaseId 46070185338) and 481 (46123612408) both ended `failure`, and when Ben answered at 2026-11-28 12:43:47 UTC (07:43:47 Eastern) neither email had arrived, at least 15 h 18 min 0 s and 4 h 44 min 54 s after the two runs ended; which account GitHub notifies for a scheduled workflow is not measured (1.3). The monitor is also slow by cadence: its scheduled runs came a median 11 h 5 min 56 s apart (1.2). On 2026-11-27 `/healthz` carried `njt-schedule-behind` 1 h 2 min 44 s before run 480's FAIL, and nothing reads `/healthz` on a schedule except the monitor (record:666; 3.6). The four options, with what each needs and cannot see, are 3.6's table: (a) a push from the monitor on FAIL, which needs a secret and an outside service and alerts at the monitor's cadence; (b) an outside poller of `/healthz` alerting when `degraded` is not empty, which alerts within its own interval but must read the body, since `/healthz` answers 200 for every degraded code (`backend/routes/status.py:828`, `:853`), and needs an account outside the repository; (c) a GitHub issue opened on FAIL, which needs `issues: write` where the workflow grants only `contents: read` (`.github/workflows/contract-monitor.yml:38-39`), and whose notice rides GitHub's notifications, the path 1.3 could not measure; (d) Railway's own alerts, which read the healthcheck only at promotion (`backend/models.py:1376-1383`) and so cannot see a degraded code. *Recommendation: yes, (b) first, set up by Ben outside the repository; and in the repository (a), on its own small branch before Step 1, since it touches only the workflow and the monitor, deploys nothing, and does not ride GitHub's notifications.*
 
 **Q6. Above what resident memory should a refresh not be attempted, and is it deferred to the
-next check when it is not?** The limit is unknown: no plan or memory field is in the repository
-(`railway.json`, `nixpacks.toml`, and a `git grep` for a plan or a limit), Ben was asked, and
-the Railway CLI is logged out (it still answered Unauthorized at 12:50 UTC, 07:50 Eastern); a reading is
-pending, and the first number to read is the Metrics series of deployment 7988955096 since
-2026-11-28 08:00:16 UTC (03:00:16 Eastern), production's resident memory holding one
-generation. Every figure below is macOS, this machine, not Linux. A whole second set added
+next check when it is not?** The limit is 8 GB: no plan or memory field is in the repository
+(`railway.json`, `nixpacks.toml`, and a `git grep` for a plan or a limit), so it was read from
+Railway's dashboard, in Ben's two screenshots of 2026-11-28 17:57 and 17:58 UTC (12:57 and 12:58
+Eastern), the numbers read off the images by Claude (2.1): memory 8 GB at the plan's maximum,
+no lower cap, one replica. By the same reading, read by pixel and good to about 5 MB,
+production holding one generation since the Redeploy ran at about 297 to 309 MB, and the day's
+highest sample, about 574 MB at the Redeploy, reads as two deployments overlapping, an inference
+and not a measurement (2.1). **The arithmetic the recommendation names, with L = 8 GB:** L less
+170 MB is 7,830 MB if the dashboard's GB is 10^9 bytes (this document's MB is 10^6), and 8,419.9
+MB if it is 2^30 bytes (8,589.9 MB less 170); the screenshot does not say which. Against
+production's highest one-generation reading, 309 MB, the smaller of the two ceilings sits 7,521
+MB above it (7,830 less 309), about 25 times that reading (7,830 over 309 is 25.3), and 309 MB is
+3.9% of 8,000 MB. Even with a whole second set's 202,522,768 bytes of macOS footprint (below)
+added to it, production would read about 512 MB, 6.4% of 8,000 MB, and the overlap sample's
+574 MB sits 7,256 MB under the smaller ceiling (7,830 less 574). So the ceiling and production
+are about 7.5 GB apart: at today's size no refresh would be deferred by it. Every figure below is
+macOS, this machine, not Linux. A whole second set added
 202,522,768 and 202,195,088 bytes of footprint in two runs of `m1_measure.py generations plain`
 and 201,212,072 in one of `v_cost.py gens plain` (`proc_pid_rusage` `ri_phys_footprint`, all
 archives in sequence, gates included, cached), and 178,495,859 bytes under tracemalloc

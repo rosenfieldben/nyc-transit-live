@@ -5,7 +5,7 @@
 2026-11-28 08:12:41 UTC, 03:12:41 Eastern), and it is documents only: this file, then pointers
 to it in `docs/reviews/audit-2026-10-12.md` as the branch's last commit, made after the
 republication branch (`claude/njt-republication-2026-11-27`) merges, since that branch edits
-the same file. It changes no code, no test, no fixture, no golden and no witness script, and it
+the same file. **Amended 2026-11-29:** that branch merged through PR #153 as `5d55776` on 2026-11-29, `main` was merged into this branch, and the branch's last commit adds the ledger's pointers (A06's row to this design, and the alarm's note to the Decisions' Q5 row), A1z5's row on the flake list in `docs/reviews/map-redesign-rounds.md`, and the clauses marked "Amended 2026-11-29" where the merged record reads otherwise than `a0ed9f4` (the paragraph "Written against `16d1c19`", below). It changes no code, no test, no fixture, no golden and no witness script, and it
 deploys nothing. Writing it spent no NJ Transit mint, dispatched no monitor run and re-ran none.
 **It decides nothing.** **Amended 2026-11-28:** that was so as posed; Ben decided it on 2026-11-28, on Claude's rulings from the review pass at `11c2dee` and after `909f30a`. 17 answers match their recommendation as posed; 2 match it in what they decide and restate its reason (Q14, whose `njt_stop_schedule` arm is Ben's answer, and Q25); 5 carry an addition or a change (Q2, Q4, Q5, Q18 and Q21); and 1 reverses its recommendation (Q6): 17 plus 2 plus 5 plus 1 is 25. Of the proposals made without a question, 5.1's item 25 is reversed, and items 24 and 37 are amended by the answers. Every choice Ben owns is a numbered question in section 5, each with a
 recommendation and the evidence that leads to it, and every proposal the body makes without
@@ -19,13 +19,13 @@ the application code cited is its code; a line at another commit is written
 sentence beside it says otherwise. "The ledger" is `docs/reviews/audit-2026-10-12.md` at
 `16d1c19`, cited as `ledger:line`; its Section 1 is the 2026-10-12 report as delivered, so that
 report's findings are cited there too. "The 2026-09-05 report" is
-`docs/reviews/audit-2026-09-05.md` at `16d1c19`, cited as `audit-2026-09-05.md:line`. The third
-incident's record lives only on `claude/njt-republication-2026-11-27`, another session's branch
-with no pull request yet. It is cited as **the republication record at `a0ed9f4`**
+`docs/reviews/audit-2026-09-05.md` at `16d1c19`, cited as `audit-2026-09-05.md:line`. **Amended 2026-11-29:** the third
+incident's record was written on `claude/njt-republication-2026-11-27`, another session's branch,
+and merged to `main` through PR #153 as `5d55776` (2026-11-29 13:40:30 UTC, 08:40:30 Eastern, the pull request's `mergedAt`; parents `16d1c19` and `a9eb16e`). This design cites it as it stood at `a0ed9f4`, as **the republication record at `a0ed9f4`**
 (`git show a0ed9f4:docs/reviews/audit-2026-10-12.md`, committed 2026-11-28 10:36:40 UTC,
 05:36:40 Eastern), its lines as `record:line`. Until that commit it was `a236c11`; `a0ed9f4` adds day one at 20
 checked trips and two timeline rows (record:663 and :664), so its line numbers after 662 are
-`a236c11`'s plus two. That incident is quoted from the record and was not measured again.
+`a236c11`'s plus two. **Amended 2026-11-29:** six commits followed `a0ed9f4` on that branch before it merged: `c92c6ac` (which account the alarm's notice goes to is not measured), `fe168e2` (the alarm's note reworded), `e2bab09` (the watch's first tick, run 482), `a0dd642` (the verification round's fixes, 16 lines of the record changed, by `git diff` from `e2bab09` to `a0dd642`), `e1a43d7` (the watch's second tick, run 483) and `a9eb16e` (Claude's pass, five edits). `a0ed9f4` is an ancestor of `main`, so its lines still answer, and the citations stay pinned to it. The merged record, `docs/reviews/audit-2026-10-12.md` at `5d55776`, is cited as `merged:line`; its lines after 664 are `a0ed9f4`'s plus two, run 482's and run 483's timeline rows being inserted there (merged:665 and :666). Every sentence and number this design takes from the record was read again against it on 2026-11-29. Of the 89 citations (61 `record:` tokens and 28 continuations such as `:649`), 6 cite words or numbers the merged record gives otherwise: 1.1.3's window, 1.2's run 479, 1.3's opening quotation and its "addressed to Ben", and 2.3's run 479 and riders' window. Each keeps `a0ed9f4`'s words, with a clause marked "Amended 2026-11-29" with "merged record" beside the date, which gives what the merged record says and the commit that changed it. One more, 1.1.3's quotation of the alarm's lag, gained only an Eastern clock inside its quotation marks ("from 20:13:00 UTC, 15:13:00 Eastern", merged:668, `a0dd642`) and is not counted. Clauses so marked that correct no citation: 1.1.3's, that the watch closed (merged:589, :665, :666); 1.3's, that a web notification would measure the lag too (merged:619); and, unlabeled, section 2's records and 5.3, which name the merged record as a source beside `a0ed9f4`. That incident is quoted from the record and was not measured again.
 
 **Times** are UTC, with Eastern in parentheses for human events. Eastern is UTC minus 5 h at
 every instant after 2026-11-01 06:00 UTC and UTC minus 4 h before it (2026-07-10 below). A monitor run is named by its number, with its databaseId and `created_at`
@@ -288,7 +288,7 @@ after run 478's check, whose printed line is stamped 2026-11-26 21:41:09 UTC (16
 Eastern), and no later than
 2026-11-27 20:13:00 UTC (15:13:00 Eastern), to the Redeploy's NJ Transit promotion at
 2026-11-28 08:00:50 UTC (03:00:50 Eastern) (record:666). The record counts from that printed
-line, which follows the read. Counted as 2.3 counts the realtime window, from run 478's step
+line, which follows the read. **Amended 2026-11-29 (merged record):** the merged record places run 478's read "between its monitor step's start at 2026-11-26 21:40:50 UTC (16:40:50 Eastern) and its lines' stamp at 21:41:09 UTC (16:41:09 Eastern)" and reads "at most about 34 h 20 min (34 h 19 min 41 s counted from the lines' stamp)" (merged:668, `a0dd642`), a bound counted, in that commit's message, "from the step's start", as below. Counted as 2.3 counts the realtime window, from run 478's step
 opening at 2026-11-26 21:40:50.30 UTC (its log), the safe side of its read, to the
 promotion's `last_promoted_at` of 08:00:50.670 UTC (`/api/status`, read for this design), the
 upper bound is 34 h 20 min 0.37 s. One run narrows it, if it counts as a
@@ -322,7 +322,7 @@ trips, read at 10:34:26 UTC (05:34:26 Eastern): joined 20, checked 20, and
 `number_mismatches`, `no_identity` and `repeated_identity` 0; no body carrying an `identity`
 key; 8 trains and 12 board rows right against the new file; and between 08:40:08 and 10:34:25
 UTC (03:40:08 to 05:34:25 Eastern) 114 reads 60 to 62 s apart, each with `/healthz` passing,
-nothing degraded and 0 mismatches (record:589, :663, :664).
+nothing degraded and 0 mismatches (record:589, :663, :664). **Amended 2026-11-29 (merged record):** the watch closed green. Its two ticks, run 482 (46185375766, created 2026-11-28 20:14:52 UTC, 15:14:52 Eastern) and run 483 (46238932979, created 2026-11-29 07:38:36 UTC, 02:38:36 Eastern), scheduled first attempts on `16d1c19`, each ended `0 FAIL, 2 WARN, 23 checks total` with `production:njt-schedule` passing, at 0 of 52 and 0 of 8 checked trips: "So the watch closed green on both ticks, scheduled first attempts, with no dispatch and no re-run" (merged:589, :665, :666; `e2bab09`, `e1a43d7`).
 
 #### 1.1.4 A possible fourth window, 2026-11-10 to 2026-11-12
 
@@ -483,7 +483,7 @@ the run's own decode checked 20 or more in the same minutes (`:3606-3612`), the 
 docstring names "a schedule without the trips, the 2026-11-03 shape" (`:3554-3555`); that WARN
 has not been printed by any of runs 471 to 481 (their logs). Run 479, the overnight run before
 the alarm, is the case, with its own download still the publication production held
-(record:646), verbatim (record:672):
+(record:646; Amended 2026-11-29, merged record: the download "had the counts and service end of the publication production held (17 routes, 228 stops, service through 20270516), though nothing hashed either", merged:646, `a0dd642`), verbatim (record:672):
 
 ```
 PASS  production:njt-schedule: 0 of 2 checked trips contradict the schedule's train number (2 joined, 0 with no identity, 0 repeated): too few to judge
@@ -507,7 +507,7 @@ neither ends one nor lengthens one" (`backend/feeds/njt.py:651-658`), and run 48
 ### 1.3 The alarm's last step
 
 "A scheduled monitor run that goes red reaches Ben only by GitHub's notification email, and its
-delay has been hours" (record:619). Run 480 ended at 2026-11-27 21:25:47 UTC (16:25:47 Eastern)
+delay has been hours" (record:619). **Amended 2026-11-29 (merged record):** the merged record reads "The only channels that could carry a red scheduled monitor run to a person are GitHub's own notifications, by email or on the web", says "Whether GitHub raised a web notification for either run, in Ben's inbox there or another account's, is not recorded", and gives run 481 as ended "about half an hour before" the check of about 08:30 UTC (merged:619; `fe168e2` reworded the clause, `a9eb16e` gave it these words). So email is not the only channel: GitHub also notifies on the web, and whether it did for run 480 or 481 is not recorded. And a delay of hours was, at that check, run 480's alone; the emails' lags below, as of Ben's answer, are this design's own and stand. Run 480 ended at 2026-11-27 21:25:47 UTC (16:25:47 Eastern)
 and run 481 at 2026-11-28 07:58:53 UTC (02:58:53 Eastern) (record:619). As of about 08:30 UTC on
 2026-11-28 (03:30 Eastern) no email had arrived for either, and Ben learned of both from
 Claude's messages (record:589, :619, :661). The session writing this design asked him again at
@@ -528,11 +528,11 @@ commit API attributes to the login `claude` as author and committer (read for th
 reached `main` through PR #56, opened by `rosenfieldben` and merged 2026-07-10 20:36:41 UTC
 (16:36:41 Eastern). The record paraphrases the documentation as "the user who created the
 workflow or last changed its cron line" and concludes "the notice is addressed to Ben"
-(record:589). **Which account GitHub treats as the user who last modified the cron syntax is not
+(record:589). **Amended 2026-11-29 (merged record):** corrected in `c92c6ac`: the merged record says Claude's first check "ran on a shallow copy of the repository, missed that commit, and concluded the notice was addressed to Ben", and that "Which account GitHub notifies is not measured, and neither is the lag" (merged:589), which is what this section concludes. **Which account GitHub treats as the user who last modified the cron syntax is not
 measured**, and Ben adds that GitHub's failure emails sometimes reach his inbox long after the
 run (record:589, :619). What would measure the lag needs no mint and no dispatch: each email's
 arrival, with its Date and Received headers, if one comes, and the Actions entry of Ben's
-GitHub notification settings.
+GitHub notification settings. **Amended 2026-11-29 (merged record):** and, since GitHub also notifies on the web and whether it did for either run is not recorded (merged:619, `a9eb16e`), any web notification for runs 480 and 481 in Ben's GitHub inbox, with its time.
 
 So on 2026-11-27 the alarm worked up to its last step and no further: production's own code was
 up by 20:23:00 UTC at the latest, the monitor was red at 21:25:44, and what told Ben was Claude.
@@ -581,7 +581,7 @@ machine is production's. *Records:* the contract monitor's run logs (`gh run vie
 <databaseId> --log`), GitHub's deployment statuses for the production environment (`gh api
 repos/rosenfieldben/nyc-transit-live/deployments/<id>/statuses`), the ledger
 (`docs/reviews/audit-2026-10-12.md` at `16d1c19`) and the republication record at
-`a0ed9f4`. *The wire:* read-only HEAD, GET and conditional GET requests to the public static
+`a0ed9f4` (**Amended 2026-11-29:** and, in 2.3's clauses so marked, the merged record at `5d55776`, `merged:line`). *The wire:* read-only HEAD, GET and conditional GET requests to the public static
 URLs, and read-only GETs of production, each stamped in UTC. No NJ Transit token was minted
 or used, no monitor run was dispatched or re-run, and nothing was deployed. **The harnesses
 are not committed**, as Amendment 1's drivers were not: each table states its method closely
@@ -1180,7 +1180,7 @@ All five are scheduled first attempts on `018e82d`, read from their logs; runs 4
   21:40:50.3029436 UTC: a window of 22 h 32 min 9.70 s.
 - **The API's schedule** had moved by run 480's first printed line (21:25:44.52 UTC) and had not
   at run 479's step opening (08:44:33.63 UTC), whose download was still the publication
-  production held (record:646): a window under 12 h 41 min
+  production held (record:646; Amended 2026-11-29, merged record: it "had the counts and service end of the publication production held", "though nothing hashed either", merged:646, `a0dd642`): a window under 12 h 41 min
   10.89 s.
 - **By run 480 the two agreed**: 0 of 61 trips contradicted the schedule that run downloaded,
   and 0 of 8 at run 481. No run landed between the two moves, so no run printed run 445's
@@ -1195,7 +1195,7 @@ All five are scheduled first attempts on `018e82d`, read from their logs; runs 4
   longest realtime lead shrinks to 12 h 41 min 10.89 s, and the API's possible lead is
   unchanged. Nothing measured here says whether 2 checked trips would have shown it, so the
   witness is stated, not counted.
-- **The riders' window** is 1.1.3's: at most 34 h 20 min 0.37 s from run 478's step opening (21:40:50.30 UTC) to the promotion's `last_promoted_at` of 08:00:50.670 UTC (34 h 19 min 41 s by the record, counted from run 478's printed line, record:666), and 23 h 16 min 17.04 s if run 479 counts.
+- **The riders' window** is 1.1.3's: at most 34 h 20 min 0.37 s from run 478's step opening (21:40:50.30 UTC) to the promotion's `last_promoted_at` of 08:00:50.670 UTC (34 h 19 min 41 s by the record, counted from run 478's printed line, record:666; Amended 2026-11-29, merged record: "at most about 34 h 20 min (34 h 19 min 41 s counted from the lines' stamp)", merged:668, `a0dd642`, whose message counts it "from the step's start", as this bullet does), and 23 h 16 min 17.04 s if run 479 counts.
 - **The public file** read Last-Modified 2026-11-27 20:33:53 UTC, 20 min 53 s after 20:13:00:
   a bound on its latest write before 2026-11-28 08:35:10 UTC, not its first (2.2).
 
@@ -3957,7 +3957,7 @@ asks whether that arm leaves deferred time out. *Recommendation: yes.*
 a refresh adds nothing to them (3.4).
 
 **It does not re-measure the third incident.** Its numbers are the republication record's at
-`a0ed9f4`.
+`a0ed9f4`. **Amended 2026-11-29:** and, in the clauses so marked, the merged record's at `5d55776` (`merged:line`), the watch's runs 482 and 483 among them (the paragraph "Written against `16d1c19`").
 
 **It does not probe NJ Transit's token-gated server.** Its token lifetime, whether it can end a
 transfer when a token expires, how it frames a body, whether an abandoned getToken is

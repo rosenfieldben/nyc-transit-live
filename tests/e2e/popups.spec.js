@@ -22,7 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { inPage, closeAllPopups, STOCK_SURFACES } = require("./popup");
 const { expectState } = require("./state");
 
@@ -33,8 +33,7 @@ async function boot(page, { viewport = DESKTOP, before } = {}) {
   await page.setViewportSize(viewport);
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // Every system's marks, because this file opens every system's popup: a partially loaded page
   // would silently skip whichever surface had not arrived yet.

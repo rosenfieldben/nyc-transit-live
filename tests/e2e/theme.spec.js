@@ -25,15 +25,14 @@ const { installMocks } = require("./mock");
 const { measureMarkContrast, bestPerFamily } = require("./contrast");
 const { placeView } = require("./views");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 
 const DESKTOP = { width: 1280, height: 720 };
 
 async function open(page) {
   await page.setViewportSize(DESKTOP);
   await installMocks(page);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // Every family drawn before anything is asserted: a swap over a half-loaded map would
   // repaint whatever happened to be there and pass.

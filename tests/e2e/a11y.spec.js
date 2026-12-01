@@ -25,6 +25,7 @@ const { test, expect } = require("@playwright/test");
 const AxeBuilder = require("@axe-core/playwright").default;
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { fixTime } = require("./clock");
 const { danglingCitations, citedPairs } = require("../specids");
 const { expectState, crossLinkedRailroadKey } = require("./state");
 const { placeView } = require("./views");
@@ -101,7 +102,7 @@ async function open(
         ? fixtures.stationAlertList()
         : Array.from({ length: alerts }, (_, i) => agencyAlert(i + 1)),
     });
-  await page.clock.setFixedTime(new Date(fx.FROZEN_MS));
+  await fixTime(page, fx.FROZEN_MS);
   await page.goto("/");
   await expect
     .poll(async () => page.evaluate(() => (typeof stationRegistry === "undefined" ? 0 : stationRegistry.length)), {

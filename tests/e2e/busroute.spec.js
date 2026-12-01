@@ -27,11 +27,11 @@ const clickBus = (page, id) =>
     el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
   }, id);
 const fx = require("./fixtures/api");
+const { freeze } = require("./clock");
 const { expectState } = require("./state");
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* THE VEHICLE REGISTRIES THEMSELVES, NOT A COUNT OF ICONS (the de-flake branch's second round).
      This counted vehicle icons past five, and every spec that calls it then reads ONE registry once

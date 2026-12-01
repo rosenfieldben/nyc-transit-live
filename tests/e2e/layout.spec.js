@@ -17,7 +17,7 @@ const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const { placeView } = require("./views");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { expectState } = require("./state");
 
 const HIT_FLOOR = 24;
@@ -28,8 +28,7 @@ const HIT_FLOOR = 24;
 const NARROW = { width: 320, height: 640 };
 
 async function open(page, ctx) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* THE VEHICLE REGISTRIES THEMSELVES, NOT A COUNT OF ICONS (the de-flake branch's second round).
      This counted vehicle icons past five, and every spec that calls it then reads ONE registry once
@@ -847,8 +846,7 @@ async function popupOnTheMapAt375(page) {
      a legitimate takeover, and the takeover had been legitimately forgotten in between.
      With the clock paused nothing polls, and the size change these specs care about is made
      directly rather than waited for. */
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await expect
     .poll(async () => page.evaluate(() => (typeof railroads === "undefined" ? 0 : railroads.size)), { timeout: 15_000 })

@@ -18,7 +18,7 @@ const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const { expectPopupState } = require("./popup");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { expectState, crossLinkedRailroadKey } = require("./state");
 
 /* THE TRAIN WITH THE LINK, through state.js's one function for the cross-link's whole gate: at its
@@ -31,8 +31,7 @@ async function linkedTrain(page, note) {
 }
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
      every spec that calls it then reads a VEHICLE registry, so the count is standing in for

@@ -35,7 +35,7 @@ const path = require("node:path");
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { measureMarkContrast, bestPerFamily, alphaPaints } = require("./contrast");
 // MR5: the marker table, the popup-closing sweep and the fourteen stock surfaces moved into
 // popup.js when popups.spec.js needed the same three; their comments moved with them.
@@ -93,8 +93,7 @@ function pin(key, measured) {
 async function boot(page, before, { railroadCount = 2, stationCount = 14 } = {}) {
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // Every system's marks, not "more than five of them": these pins read specific registry
   // keys, and a partially loaded page would quietly pin a shorter list. The counts are the

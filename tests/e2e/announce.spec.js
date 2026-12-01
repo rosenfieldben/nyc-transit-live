@@ -15,14 +15,13 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, rawClock } = require("./clock");
+const { advance, rawClock, freeze } = require("./clock");
 
 const POLL_MS = 15_000;
 const ALERT_POLL_MS = 60_000;
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
      every spec that calls it then reads a VEHICLE registry, so the count is standing in for

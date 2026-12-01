@@ -22,11 +22,9 @@
 // selector like "#clock-time" are not hits; a string that IS a clock member's name ("clock",
 // "runFor", ...) is, because that is computed access. The only way left to the clock is
 // rawClock(page, "<id>").runFor(...) or .fastForward(...), written exactly so, with <id> a key of
-// RAW_CLOCK, and, until every boot goes through one function, the boots' own three calls
-// (page.clock.install, .pauseAt, .setFixedTime). A spelling built by string arithmetic is out of
-// reach of any source scan, and is a review's to catch. Self-checks run every spelling the
-// review rounds found, for this scan and for each of the other readers here, so none of them can go
-// blind quietly.
+// RAW_CLOCK. A spelling built by string arithmetic is out of reach of any source scan, and is a
+// review's to catch. Self-checks run every spelling the review rounds found, for this scan and for
+// each of the other readers here, so none of them can go blind quietly.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -35,7 +33,7 @@ const { join, resolve, relative, dirname } = require("node:path");
 
 const ROOT = resolve(__dirname, "..");
 const E2E = join(ROOT, "tests", "e2e");
-const { STEP_MS, RAW_CLOCK, rawClock, BODY_READS } = require("./e2e/clock.js");
+const { STEP_MS, RAW_CLOCK, BODY_READS, rawClock, freeze, fixTime } = require("./e2e/clock.js");
 const { FETCH_DEADLINE_MS } = require("../frontend/helpers.js");
 
 /* `bare` is the text with every comment blanked; `code` is `bare` with every string, template and
@@ -248,14 +246,8 @@ function violations(text) {
   }
   const found = [];
   // The clock object reached in code: by a dot (page.clock, ?.clock, context().clock), or
-  // destructured or keyed ({ clock }, { clock: { runFor } }, { a, clock }). A boot's install, pauseAt
-  // and setFixedTime are the one exception, called on the spot.
-  const BOOT = /\.\s*clock\s*\.\s*(?:install|pauseAt|setFixedTime)\s*\(/y;
-  for (const m of code.matchAll(/\.\s*clock\b|[{,]\s*clock\s*[,}:]/g)) {
-    BOOT.lastIndex = m.index;
-    if (BOOT.test(code)) continue;
-    found.push(`${at(m.index)}: ${m[0].trim()}`);
-  }
+  // destructured or keyed ({ clock }, { clock: { runFor } }, { a, clock }).
+  for (const m of code.matchAll(/\.\s*clock\b|[{,]\s*clock\s*[,}:]/g)) found.push(`${at(m.index)}: ${m[0].trim()}`);
   // The two moves anywhere but in the allowed form, and rawClock anywhere but there or in a list
   // of names (the require that brings it in): an alias, a .call, a second call through a saved
   // rawClock(...).
@@ -341,6 +333,42 @@ test("de-flake: clock.js's step is below the app's fetch deadline (the coupling)
 test("de-flake: no spec moves the clock except through clock.js or its allowlist", () => {
   const bad = files.flatMap(({ name, text }) => violations(text).map((v) => `${name}:${v}`));
   assert.deepEqual(bad, [], "use advance()/jump() from tests/e2e/clock.js, or rawClock(page, id) with an allowlisted id");
+});
+
+test("de-flake: every boot goes through clock.js, and clock.js boots one second early", async () => {
+  // The scan above already fails any clock call outside clock.js; this pins what the two boots in it
+  // DO, on a page whose clock records every call, so a call added, dropped or reordered fails here.
+  // (Its first draft matched two lines of freeze()'s source, and a call slipped between them, the
+  // backward pause this exists to prevent, passed.)
+  // Each call takes a turn of the event loop to finish, as a protocol call does, and the recorder
+  // notes a call that starts while another is still running, so a dropped await or a Promise.all
+  // records ["overlapping", ...] or leaves a call unfinished when freeze() returns (the second
+  // round found a first draft's recorder recording both of those as the right two calls).
+  const recorder = () => {
+    const calls = [];
+    let running = 0;
+    const plain = (arg) => (arg instanceof Date ? arg.getTime() : arg && arg.time instanceof Date ? { time: arg.time.getTime() } : arg);
+    const clock = new Proxy({}, {
+      get: (_, name) => (arg) => {
+        if (running) calls.push(["overlapping", name]);
+        calls.push([name, plain(arg)]);
+        running += 1;
+        return new Promise((done) => setImmediate(() => { running -= 1; done(); }));
+      },
+    });
+    return { page: { clock }, calls, finished: () => running === 0 };
+  };
+  const at = 1_782_993_600_000;
+  const frozen = recorder();
+  await freeze(frozen.page, at);
+  assert.ok(frozen.finished(), "freeze() returned with a clock call still running: an await was dropped");
+  assert.deepEqual(frozen.calls, [["install", { time: at - 1000 }], ["pauseAt", at]], "freeze(): install a second early, then pause at the frozen time, and nothing else");
+  const fixed = recorder();
+  await fixTime(fixed.page, at);
+  assert.ok(fixed.finished(), "fixTime() returned with its clock call still running: an await was dropped");
+  assert.deepEqual(fixed.calls, [["setFixedTime", at]], "fixTime(): the fixed, unpaused clock, and nothing else");
+  const boots = files.reduce((n, { text }) => n + (text.match(/\bawait (?:freeze|fixTime)\(page, /g) || []).length, 0);
+  assert.ok(boots > 0, "the suite's boots are no longer found by name, so this test can no longer see them");
 });
 
 test("de-flake: the raw-clock allowlist is the size written here, and every entry is used", () => {
@@ -699,10 +727,9 @@ test("de-flake: the scan sees every spelling it is there to catch", () => {
     "await page.clock.runFor(15_000);": 2,
     "await page.clock.fastForward(310_000);": 2,
     "await p.clock.fastForward (2_000);": 2,
-    // A boot's own calls are allowed until every boot goes through one function; nothing else is.
-    "await page.clock.install({ time: new Date(fx.FROZEN_MS) });": 0,
-    "await page.clock.pauseAt(new Date(fx.FROZEN_MS));": 0,
-    "await page.clock.setFixedTime(new Date(fx.FROZEN_MS));": 0,
+    "await page.clock.install({ time: new Date(fx.FROZEN_MS) });": 1,
+    "await page.clock.pauseAt(new Date(fx.FROZEN_MS));": 1,
+    "await page.clock.setFixedTime(new Date(fx.FROZEN_MS));": 1,
     "await page.clock.resume();": 1,
     "const c = page.clock; await c.install({ time: new Date(0) });": 1,
     // Aliases, destructuring, binding.
@@ -766,7 +793,8 @@ test("de-flake: the scan sees every spelling it is there to catch", () => {
     'await rawClock(page, "x").runFor(1);': 0,
     'await rawClock(page, "x").fastForward(1);': 0,
     "await advance(page, 15_000); await jump(page, 310_000);": 0,
-    'const { advance, rawClock } = require("./clock");': 0,
+    "await freeze(page, fx.FROZEN_MS); await fixTime(page, fx.FROZEN_MS);": 0,
+    'const { advance, rawClock, freeze } = require("./clock");': 0,
     "// Tests move time forward explicitly with page.clock.runFor.": 0,
     "/* boot pauses the clock (page.clock.pauseAt), so a setTimeout inside the page never fires */": 0,
     'await expect(page.locator("#clock-time")).not.toHaveText("");': 0,

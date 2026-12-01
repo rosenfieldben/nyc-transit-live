@@ -237,6 +237,32 @@ async function jump(page, ms) {
   await settle(page);
 }
 
+/* THE FROZEN-CLOCK BOOT, AND IT IS THE ONLY ONE.
+
+   Every spec that pins ages boots with the clock installed and then paused at a frozen instant. It
+   used to install AT that instant and pause at it, and an installed clock runs: one millisecond
+   between the two calls made the pause a step backwards, and Playwright's pauseAt threw "Cannot
+   fast-forward to the past" before page.goto, so no app code had run when the spec failed. It
+   followed load and not code (the flake list's frozen-clock row: 6 of 42 in a families.spec.js
+   repeat at load averages near 50). So the clock is installed one second early, as Playwright's
+   own documentation for pauseAt recommends and D7's boot already did, and paused at the frozen
+   time: a pause forward by up to a second, never backward unless a whole second passes between two
+   consecutive protocol calls. The page has not navigated yet, so nothing of the app's runs in it.
+
+   ONE FUNCTION, so the next boot cannot be written the old way: tests/clockdiscipline.test.js fails
+   on any page.clock call outside this file. `at` is epoch milliseconds (the fixtures' FROZEN_MS). */
+async function freeze(page, at) {
+  await page.clock.install({ time: new Date(at - 1000) });
+  await page.clock.pauseAt(new Date(at));
+}
+
+/* THE ONE BOOT THAT IS FIXED AND NOT PAUSED, a11y.spec.js's, and its comment there says why: axe
+   drives its own rule queue through setTimeout, so under a paused clock analyze() never resolves.
+   setFixedTime pins Date and leaves the timers running in real time; nothing advances this clock. */
+async function fixTime(page, at) {
+  await page.clock.setFixedTime(new Date(at));
+}
+
 /* THE ALLOWLIST. A raw clock call is written rawClock(page, "<id>").runFor(...), and the id must be
    a key here. The reason is the sentence a reviewer needs: why this call must run the clock while
    something is in flight, or let a deadline arrive. */
@@ -298,4 +324,4 @@ function rawClock(page, id) {
   return { runFor: once("runFor"), fastForward: once("fastForward") };
 }
 
-module.exports = { STEP_MS, RAW_CLOCK, BODY_READS, instrument, settle, settleHolding, advance, jump, rawClock, trackFetches, quiet };
+module.exports = { STEP_MS, RAW_CLOCK, BODY_READS, instrument, settle, settleHolding, advance, jump, rawClock, freeze, fixTime, trackFetches, quiet };

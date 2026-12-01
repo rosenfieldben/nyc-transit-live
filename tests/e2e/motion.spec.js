@@ -18,15 +18,14 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { expectState } = require("./state");
 
 const POLL_MS = 15_000;
 
 async function open(page, { reduce = false } = {}) {
   if (reduce) await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* THE VEHICLE REGISTRIES THEMSELVES, NOT A COUNT OF ICONS (the de-flake branch's second round).
      This counted vehicle icons past five, and every spec that calls it then reads ONE registry once

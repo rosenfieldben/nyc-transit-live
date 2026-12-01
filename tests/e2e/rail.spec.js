@@ -22,7 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 
 const DESKTOP = { width: 1280, height: 720 };
 
@@ -87,8 +87,7 @@ async function open(page, before, { rail = ROWS.length, stations = 14 } = {}) {
   const ctx = await installMocks(page);
   ctx.overrides.railroads = (route) => json(route, railWorld());
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(
     (want) => railroads.size === want.rail && stationRegistry.length === want.stations,

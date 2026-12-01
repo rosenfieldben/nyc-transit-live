@@ -30,7 +30,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { pressView } = require("./views");
 
 const DESKTOP = { width: 1280, height: 720 };
@@ -48,8 +48,7 @@ async function open(page, before, { stations = 14 } = {}) {
   await page.setViewportSize(DESKTOP);
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(
     (want) =>

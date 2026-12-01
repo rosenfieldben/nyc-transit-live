@@ -22,7 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { pressView, placeView } = require("./views");
 
 /* The frozen-clock boot the rest of the suite uses, so a poll happens only when a spec runs the
@@ -35,12 +35,12 @@ const { pressView, placeView } = require("./views");
    load averages of 28 to 56, it failed D7b and D7d in one run of this file and six specs across
    stations.spec.js and subway.spec.js in one full run. Installing earlier makes the pause always
    a step forward, which is the order Playwright's own clock examples use; the page loads after
-   the pause either way, so it sees exactly the frozen time. The other boots are recorded in the
-   ledger's flake list rather than edited here. */
+   the pause either way, so it sees exactly the frozen time. Since the de-flake branch every paused
+   boot in the suite does the same, through clock.js's freeze(), and this one is no longer the only
+   one (a11y.spec.js's fixed, running clock is fixTime(), which has no pause to step backwards). */
 async function boot(page) {
   const ctx = await installMocks(page);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS - 1000) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(() => buses.size === 2 && trains.size === 2 && pathTrainRecords.size === 2, null, {
     timeout: 15_000,
@@ -441,8 +441,7 @@ const REAL_SUBWAY_STOPS = require("./fixtures/subway_stops_real.json");
 test("D7j. the landing view draws every bus and #122's 48 complex names together", async ({ page }) => {
   const ctx = await installMocks(page);
   ctx.overrides.subwayStops = (route) => json(route, REAL_SUBWAY_STOPS);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS - 1000) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(
     (want) => buses.size === 2 && stationRegistry.filter((entry) => entry.kind === "subway").length === want,

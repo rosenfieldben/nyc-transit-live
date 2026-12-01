@@ -11,7 +11,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, jump } = require("./clock");
+const { advance, jump, freeze } = require("./clock");
 
 // The dock breakpoint from style.css / stations.js. Desktop Chrome (1280) sits
 // above it, which is why the legacy specs now run with the panel open.
@@ -38,8 +38,7 @@ async function awaitRegistry(page, atLeast = 6) {
 // timestamp a spec invents must therefore be expressed in FIXTURE time too.
 async function open(page, { install = true } = {}) {
   const ctx = install ? await installMocks(page) : null;
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   return ctx;
@@ -387,8 +386,7 @@ test("A1p. switching to a feedless station stops the tick, so no tick can speak"
   const ctx = await installMocks(page);
   ctx.overrides.airtrain = (route, fixtures) => json(route, fixtures.airtrain());
   const BAND_EDGE = Date.UTC(2026, 6, 2, 14, 59, 30); // 10:59:30 America/New_York
-  await page.clock.install({ time: new Date(BAND_EDGE) });
-  await page.clock.pauseAt(new Date(BAND_EDGE));
+  await freeze(page, BAND_EDGE);
   await page.goto("/");
   await awaitRegistry(page);
 
@@ -745,8 +743,7 @@ test("A1u. a superseded station's error body never overwrites the station on scr
 async function openWithAlerts(page, body) {
   const ctx = await installMocks(page);
   ctx.overrides.alerts = (route) => json(route, body);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -813,8 +810,7 @@ test("A1w. the panel shows the alert when the arrivals FAIL (F11)", async ({
   ctx.overrides.alerts = (route) => json(route, { ...fx.alerts(), alerts: fx.stationAlertList() });
   ctx.overrides.subwayArrivals = (route) =>
     json(route, { detail: "Feed cache is warming up; try again in a few seconds." }, 503);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -847,8 +843,7 @@ test("A1z2. the panel shows the alert while the arrivals are still IN FLIGHT (F1
     await held;
     return json(route, fx.subwayArrivals());
   };
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -882,8 +877,7 @@ test("A1x. an NJ Transit station shows its alert in both surfaces, through a FLA
   const ctx = await installMocks(page);
   ctx.overrides.alerts = (route) => json(route, { ...fx.alerts(), alerts: fx.stationAlertList() });
   ctx.overrides.njtArrivals = (route) => json(route, fx.njtArrivalsHoboken());
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(

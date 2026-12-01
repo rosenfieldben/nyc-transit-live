@@ -13,7 +13,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance } = require("./clock");
+const { advance, freeze } = require("./clock");
 const { expectState } = require("./state");
 
 // The poll cadence from map.js. Advancing the frozen clock by more than this drives
@@ -21,8 +21,7 @@ const { expectState } = require("./state");
 const POLL_MS = 15_000;
 
 async function open(page, ctx) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // The STATE these specs need, not a marker count that any fast feed can satisfy;
   // see the witness's own comment in state.js for what the count cost.

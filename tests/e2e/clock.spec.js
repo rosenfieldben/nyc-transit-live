@@ -28,14 +28,13 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, jump, settle, settleHolding, rawClock } = require("./clock");
+const { advance, jump, settle, settleHolding, rawClock, freeze } = require("./clock");
 const { expectState } = require("./state");
 
 async function open(page, before) {
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS - 1000) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await expectState(page, "every vehicle system loaded");
   await settle(page);

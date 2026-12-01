@@ -8,7 +8,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test, expect } = require("@playwright/test");
 const fx = require("./fixtures/api");
-const { advance, jump, rawClock, settle, settleHolding } = require("./clock");
+const { advance, jump, rawClock, freeze, settle, settleHolding } = require("./clock");
 const { installMocks, json, emptyFeedAt, latch } = require("./mock");
 // MR5: a mark is one token when this file pins a popup's markup (popup.js says why).
 const { withoutMarks } = require("./popup");
@@ -38,8 +38,7 @@ async function boot(page, beforeGoto) {
   // install() alone lets fake time keep flowing; pauseAt() freezes it at FROZEN so
   // the first poll, the clock-skew baseline, and the countdowns are all computed at
   // exactly FROZEN. Tests move time forward explicitly, with advance() and jump() (clock.js).
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   return ctx;
 }

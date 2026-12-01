@@ -26,7 +26,7 @@ const AxeBuilder = require("@axe-core/playwright").default;
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
 const { danglingCitations, citedPairs } = require("../specids");
-const { expectState } = require("./state");
+const { expectState, crossLinkedRailroadKey } = require("./state");
 const { placeView } = require("./views");
 
 /* THE GATE'S SCAN, IN ONE PLACE, because A1l's whole job is to prove THIS scan has teeth.
@@ -706,11 +706,15 @@ const STATES = [
       // than re-deriving it means the state cannot drift from what the app links. The
       // throw below fails loudly if the fixture ever stops carrying one, rather than
       // silently scanning a different popup, which is how this got past review the once.
-      await page.evaluate(() => {
-        const placed = [...railroads.values()].find((r) => railroadAtItsStation(r.latest));
-        if (!placed) throw new Error("the fixture no longer has a railroad train drawn on its station to cross-link");
-        placed.marker.openPopup();
-      });
+      // open() waited for the station registry, not the first railroad poll (the A1z5 family), and
+      // a train on its station links only once that station is registered (the second round), so
+      // the wait and the pick are the cross-link's whole gate, through state.js's one function.
+      await expectState(page, "a railroad whose popup links its station", "the cross-link state opens that train");
+      const linked = await page.evaluate(crossLinkedRailroadKey);
+      await page.evaluate((key) => {
+        if (key === null) throw new Error("the fixture no longer has a railroad train drawn on its station to cross-link");
+        railroads.get(key).marker.openPopup();
+      }, linked);
       /* AND WAIT FOR IT TO FINISH OPENING, which round 4 found by watching CI fail on a
          state that is green on this machine every time. Leaflet fades a popup in from
          opacity 0 over 200ms, and a contrast scan taken during the fade measures the
@@ -753,6 +757,7 @@ const STATES = [
       if (await page.evaluate(() => !document.getElementById("stations-panel").hidden)) {
         await page.evaluate(() => closeStationsPanel());
       }
+      await expectState(page, "the subway stations registered", "the never-decoded board opens Times Sq");
       await page.evaluate(() => {
         const row = stationRegistry.find((r) => r.key === "subway|127");
         if (!row) throw new Error("the fixture no longer has Times Sq in the station registry");
@@ -780,6 +785,7 @@ const STATES = [
       if (await page.evaluate(() => !document.getElementById("stations-panel").hidden)) {
         await page.evaluate(() => closeStationsPanel());
       }
+      await expectState(page, "the subway stations registered", "the F8 board opens Times Sq");
       await page.evaluate(() => {
         const row = stationRegistry.find((r) => r.key === "subway|127");
         if (!row) throw new Error("the fixture no longer has Times Sq in the station registry");
@@ -1230,6 +1236,7 @@ test("A1z. the deciders: every named undecidable is answered by measurement", as
      the shape list excuses that incomplete, and the spec named as its decider was not looking.
      Degrading the OTHER glyph the same sentence names was caught, which is what made this a
      half-covered exception rather than an uncovered one. */
+  await expectState(page, "a railroad drawn on its station", "A1z opens that train's popup");
   await page.evaluate(() => {
     const placed = [...railroads.values()].find((r) => railroadAtItsStation(r.latest));
     if (!placed) throw new Error("the fixture no longer has a railroad train drawn on its station to open");
@@ -1721,6 +1728,9 @@ test("A1z5. Leaflet's zoom and popup-close controls: a named button whose only v
      exists only while a popup does. */
   await page.setViewportSize(DESKTOP);
   await open(page, { alerts: 0 });
+  // THE READ THAT FAILED IN CI (run 46163104571): open() waits for the station registry, and the
+  // first railroad poll can still be in flight when it returns.
+  await expectState(page, "a railroad drawn on its station", "A1z5 opens that train's popup");
   await page.evaluate(() => {
     const placed = [...railroads.values()].find((r) => railroadAtItsStation(r.latest));
     if (!placed) throw new Error("the fixture no longer has a railroad train drawn on its station to open");
@@ -2019,6 +2029,9 @@ for (const viewport of [DESKTOP, PHONE]) {
          line on their map until reload.
          Opened through the marker rather than clicked, which is the keyboard path A7a pins:
          the popup, the line, the banner and this button all arrive together. */
+      // The bus registry is read once, so it is waited for first: open() waited for stations, and
+      // the first bus poll can land after them (the A1z5 family's shape, in a read of buses).
+      await expectState(page, "every vehicle system loaded", "A1y opens a bus popup");
       await page.evaluate(() => {
         const [id] = [...buses.keys()];
         buses.get(id).marker.openPopup();

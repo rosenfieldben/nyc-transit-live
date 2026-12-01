@@ -516,6 +516,106 @@ test("de-flake: every body the app reads, it reads through a reader the fetch tr
   assert.deepEqual(seen.filter((s) => !counted.has(s.split(": ")[1])), [], "the app reads a body in a way the fetch tracker (tests/e2e/clock.js BODY_READS) does not count");
 });
 
+/* EVERY REGISTRATION OF A STATION, as the app's source can be read for one. Each code occurrence of
+   registerStation but its own declaration must be a direct call, registerStation( or
+   registerStation?.(, whose argument is an object literal with exactly one top-level kind: "<literal>".
+   Anything else (through .call, .apply or .bind, parenthesised, passed as a callback, a member of
+   something else, named by a string or a regex, spelled with an escape, a kind that is not a literal
+   or is not there, a spread that could override it) is returned as unreadable, so the pin fails on
+   it rather than leaving its kind out: the clock scan's way, every reach and not only the calls it
+   can parse (the fifth round, which found the call-form pattern blind to registerStation?.call(;
+   the sixth, the escape, the spread, and a kind read from inside a string). */
+function stationCalls(text) {
+  const { bare, code, strings, regexes } = lex(text);
+  const kinds = [];
+  const unreadable = [];
+  for (const s of [...strings.map(cook), ...regexes]) if (s === "registerStation") unreadable.push("named by a string");
+  for (const m of code.matchAll(/\\u/g)) unreadable.push("an escaped identifier");
+  for (const m of code.matchAll(/\bregisterStation\b/g)) {
+    const before = code.slice(0, m.index);
+    if (/\bfunction\s*$/.test(before)) continue; // its own declaration
+    if (/\.\s*$/.test(before)) {
+      unreadable.push("a member of something else");
+      continue;
+    }
+    const call = code.slice(m.index + m[0].length).match(/^\s*(?:\?\.\s*)?\(\s*\{/);
+    if (!call) {
+      unreadable.push("not a direct call with an object literal");
+      continue;
+    }
+    const open = m.index + m[0].length + call[0].length - 1;
+    // The object's own level only, from `bare` (strings kept) where `code` (strings blanked) says the
+    // depth is one: a nested object's kind is not this call's.
+    let depth = 0;
+    let top = "";
+    let topCode = "";
+    for (let i = open; i < code.length; i += 1) {
+      if ("{[(".includes(code[i])) depth += 1;
+      if ("}])".includes(code[i])) depth -= 1;
+      if (depth === 0) break;
+      top += depth === 1 ? bare[i] : " ";
+      topCode += depth === 1 ? code[i] : " ";
+    }
+    // One kind, standing in code (not inside a string), whose value is a literal, and no spread.
+    const inCode = [...topCode.matchAll(/\bkind\b/g)];
+    const literal = inCode.length === 1 ? top.slice(inCode[0].index).match(/^kind\s*:\s*"([^"\\]*)"\s*(?=,|$)/) : null;
+    if (literal && !topCode.includes("...")) kinds.push(literal[1]);
+    else unreadable.push("its kind is not one literal in its object");
+  }
+  return { kinds, unreadable };
+}
+
+test("de-flake: the station witness names every kind of station the app registers, and no other", () => {
+  // tests/e2e/state.js's "every station system registered" is a list of kinds written by hand, and
+  // the read after it (layout A4b's sample of every station square) trusts it to mean "every loader
+  // has run". A seventh kind would leave it true
+  // while that loader was still out (the second round), so the list is held to the app's own
+  // registerStation calls, each of which names its kind as a literal.
+  const witness = readFileSync(join(E2E, "state.js"), "utf8").match(/"every station system registered":[\s\S]*?\[([^\]]*)\]\.every/);
+  assert.ok(witness, "state.js no longer has the station witness in the shape this test reads");
+  const listed = [...witness[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort();
+  // Every registration, and the kind each names, read by stationCalls() above; anything it cannot
+  // read fails here rather than leaving its kind out of the comparison below.
+  const stations = {
+    'registerStation({\n  key: k,\n  kind: "path",\n});': { kinds: ["path"], unreadable: 0 },
+    'registerStation?.({ key: k, kind: "ferry" });': { kinds: ["ferry"], unreadable: 0 },
+    'registerStation({ key: k, extra: { kind: "x" }, kind: "njt" });': { kinds: ["njt"], unreadable: 0 },
+    "function registerStation(entry) {}": { kinds: [], unreadable: 0 },
+    'registerStation?.call(null, { kind: "pathx" });': { kinds: [], unreadable: 1 },
+    'registerStation.call(null, { kind: "pathx" });': { kinds: [], unreadable: 1 },
+    '(registerStation)({ kind: "pathx" });': { kinds: [], unreadable: 1 },
+    '[{ kind: "pathx" }].forEach(registerStation);': { kinds: [], unreadable: 1 },
+    'registerStation.bind(null)({ kind: "pathx" });': { kinds: [], unreadable: 1 },
+    'loader.registerStation({ kind: "pathx" });': { kinds: [], unreadable: 1 },
+    'window["registerStation"]({ kind: "pathx" });': { kinds: [], unreadable: 1 },
+    "registerStation({ key: k, kind: KIND });": { kinds: [], unreadable: 1 },
+    "registerStation({ key: k, kind });": { kinds: [], unreadable: 1 },
+    'registerStation({ kind: "a", kind: "b" });': { kinds: [], unreadable: 1 },
+    // The sixth round's: an escaped name, a regex naming it, a literal beside a second kind, a kind
+    // read from inside a string, and a spread after the literal.
+    'registerStatio\\u006E({ kind: "pathx" });': { kinds: [], unreadable: 1 },
+    "const f = window[/registerStation/.source];": { kinds: [], unreadable: 1 },
+    'registerStation({ kind: "path", kind });': { kinds: [], unreadable: 1 },
+    "registerStation({ note: ', kind: \"x\",', kind: K });": { kinds: [], unreadable: 1 },
+    'registerStation({ kind: "path", ...entry });': { kinds: [], unreadable: 1 },
+    "registerStation(entry);": { kinds: [], unreadable: 1 },
+  };
+  for (const [text, want] of Object.entries(stations)) {
+    const got = stationCalls(text);
+    assert.deepEqual({ kinds: got.kinds, unreadable: got.unreadable.length }, want, `the station pin reads "${text}" wrong`);
+  }
+  const registered = [];
+  const unreadable = [];
+  for (const path of APP_FILES) {
+    const got = stationCalls(readFileSync(path, "utf8"));
+    registered.push(...got.kinds);
+    unreadable.push(...got.unreadable.map((why) => `${relative(ROOT, path)}: ${why}`));
+  }
+  assert.deepEqual(unreadable, [], "a registerStation this test cannot read as a direct call with one literal kind");
+  assert.deepEqual(registered.sort(), ["airtrain", "ferry", "njt", "path", "railroad", "subway"], "the app registers a different set of station kinds; update state.js's witness with it");
+  assert.deepEqual(listed, registered, "state.js's station witness and the app's registerStation calls name different kinds");
+});
+
 test("de-flake: the scan reads the whole tree, and every file lexes", () => {
   const names = files.map(({ name }) => name);
   assert.ok(names.includes(join("tests", "e2e", "fixtures", "api.js")), "the walk no longer reaches tests/e2e/fixtures/, so a helper there is unscanned");

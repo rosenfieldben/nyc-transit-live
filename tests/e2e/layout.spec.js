@@ -31,23 +31,14 @@ async function open(page, ctx) {
   await page.clock.install({ time: new Date(fx.FROZEN_MS) });
   await page.clock.pauseAt(new Date(fx.FROZEN_MS));
   await page.goto("/");
-  /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
-     every spec that calls it then reads a VEHICLE registry, so the count is standing in for
-     "the vehicles have landed". MR3 broke that stand-in: it turned the LIRR, Metro-North and
-     NJ Transit STATIONS into markers, so five station icons now exist before any vehicle poll
-     has answered and `> 5` can be satisfied with a single vehicle of any kind on the page.
-     crosslink.spec.js A3a went red in CI on exactly that, with "the fixture must contain a
-     placed railroad train" over an empty `railroads`. `:not(.rail-stn-marker)` is the class
-     every rail station icon carries and no vehicle does, so the sentinel means again what it
-     was written to mean, and slightly more than it did: three NJ Transit station squares had
-     been counted as vehicles since 15c. */
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(() => document.querySelectorAll(".leaflet-marker-icon:not(.rail-stn-marker)").length),
-      { timeout: 15_000 },
-    )
-    .toBeGreaterThan(5);
+  /* THE VEHICLE REGISTRIES THEMSELVES, NOT A COUNT OF ICONS (the de-flake branch's second round).
+     This counted vehicle icons past five, and every spec that calls it then reads ONE registry once
+     (a bus, a subway train). MR3 round 4 had already narrowed the count to vehicles, after
+     crosslink.spec.js A3a went red in CI over an empty `railroads`; but the stock fixture draws
+     fifteen vehicles, so six of any kind met it with the registry a spec reads still empty, which is
+     a11y A1y's race in this file. escape, markers and vanish already wait on state.js's witness;
+     this does too, with the fifteen seconds the count had. */
+  await expectState(page, "every vehicle system loaded", "opening the map", { timeout: 15_000 });
   return ctx;
 }
 
@@ -154,6 +145,9 @@ test(`A4b. every interactive thing on the map surface meets the 24px floor at ${
      because nothing here is about the presets and at 320 the stack shares the screen with the
      banner this spec raises. */
   await placeView(page, "view-city");
+  // Every family on the list below is present before it is sampled: the rail and AirTrain station
+  // squares come from static loaders the vehicle witness says nothing about.
+  await expectState(page, "every station system registered", "A4b samples every marker family");
 
   // Markers are sampled by system rather than exhaustively: they share one rule, and
   // naming them individually says which system regressed.
@@ -166,23 +160,44 @@ test(`A4b. every interactive thing on the map surface meets the 24px floor at ${
        box, so it is the one most dependent on the shared halo and the one this gate most needs
        to name. A review round proved the omission mattered: shrinking both NJT halos to 10px
        passed the entire suite. */
+    /* EVERY ELEMENT OF EACH CLASS, NOT THE FIRST (the third round). Two of these classes span
+       agencies (rail-tag-marker and rail-stn-marker carry LIRR, Metro-North and NJ Transit, and the
+       AirTrain squares joined rail-stn-marker on purpose), and the first in document order is
+       whichever poll or loader landed first, so an NJ Transit halo shrunk on its own was measured
+       only when an NJ Transit mark happened to come first. Each claim below is now about every
+       element: the smallest is drawn, the smallest hit area meets the floor, and the largest
+       drawing is still under it. */
     for (const cls of ["bus-marker", "train-marker", "rail-tag-marker", "path-marker", "ferry-marker", "rail-airtrain-stn", "rail-stn-marker"]) {
-      const el = document.querySelector(`.${cls}`);
-      if (!el) continue;
-      const style = getComputedStyle(el, "::before");
+      const els = [...document.querySelectorAll(`.${cls}`)];
+      // Absent is recorded, not skipped: a family that skipped here passed every claim below.
+      if (!els.length) {
+        out[cls] = null;
+        continue;
+      }
+      const each = els.map((el) => {
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el, "::before");
+        return { short: Math.min(Math.round(box.width), Math.round(box.height)), hit: [parseFloat(style.width), parseFloat(style.height)] };
+      });
       out[cls] = {
-        icon: [Math.round(el.getBoundingClientRect().width), Math.round(el.getBoundingClientRect().height)],
-        hit: [parseFloat(style.width), parseFloat(style.height)],
+        count: els.length,
+        drawnSmallest: Math.min(...each.map((e) => e.short)),
+        drawnLargest: Math.max(...each.map((e) => e.short)),
+        hit: [Math.min(...each.map((e) => e.hit[0])), Math.min(...each.map((e) => e.hit[1]))],
       };
     }
     out.__floor = floor;
     return out;
   }, HIT_FLOOR);
 
+  expect(
+    Object.entries(markers).filter(([cls, sizes]) => !cls.startsWith("__") && sizes === null).map(([cls]) => cls),
+    "every family on the list is on the page at City, so each is measured rather than skipped",
+  ).toEqual([]);
   for (const [cls, sizes] of Object.entries(markers)) {
     if (cls.startsWith("__")) continue;
     // Drawn, so the size claims below are about a box a rider can see (follow-up 1).
-    expect(Math.min(...sizes.icon), `${cls} is not drawn here, so nothing below measures it`).toBeGreaterThan(0);
+    expect(sizes.drawnSmallest, `a ${cls} is not drawn here, so nothing below measures it`).toBeGreaterThan(0);
     expect(sizes.hit[0], `${cls} hit width`).toBeGreaterThanOrEqual(HIT_FLOOR);
     expect(sizes.hit[1], `${cls} hit height`).toBeGreaterThanOrEqual(HIT_FLOOR);
     /* AND THE VISUAL SIZE IS UNCHANGED. The floor is met with transparent hit area, not by
@@ -201,25 +216,34 @@ test(`A4b. every interactive thing on the map surface meets the 24px floor at ${
        The SQUARE is not a special case: a 10px rect in a 20px box, so its own box is under the
        floor and the shared halo does the reaching, exactly as the comment above describes. */
     if (cls === "rail-tag-marker") {
-      const parts = await page.evaluate(() => {
-        const svg = document.querySelector(".rail-tag-marker svg.rail-tag");
-        const tag = [...svg.querySelectorAll("rect")].find((r) => Number(r.getAttribute("height")) >= 10);
-        const head = svg.querySelector("path, circle");
-        return {
-          tagHeight: Number(tag.getAttribute("height")),
-          headHeight: Math.round(head.getBBox().height),
-          boxHeight: Math.round(svg.getBoundingClientRect().height),
-        };
-      });
+      // Every rail tag on the map, each agency's included, for the same reason as the sample above.
+      const all = await page.evaluate(() =>
+        [...document.querySelectorAll(".rail-tag-marker svg.rail-tag")].map((svg) => {
+          const tag = [...svg.querySelectorAll("rect")].find((r) => Number(r.getAttribute("height")) >= 10);
+          const head = svg.querySelector("path, circle");
+          return {
+            tagHeight: Number(tag.getAttribute("height")),
+            headHeight: Math.round(head.getBBox().height),
+            boxHeight: Math.round(svg.getBoundingClientRect().height),
+          };
+        }),
+      );
+      // The stock fixtures' six: two railroad trains (Metro-North's and the LIRR's) and four NJ Transit.
+      // Both counts, so a seventh rail tag on the page without the drawing the parts are read from is
+      // not left unmeasured (the fifth round).
+      expect(sizes.count, "the stock fixtures' six rail tags are on the page").toBe(6);
+      expect(all.length, "every rail tag is measured").toBe(6);
+      const parts = {
+        tagHeight: Math.max(...all.map((a) => a.tagHeight)),
+        headHeight: Math.max(...all.map((a) => a.headHeight)),
+        boxHeights: [...new Set(all.map((a) => a.boxHeight))],
+      };
       expect(parts.tagHeight, "the tag block is the design's 13px and was not grown").toBeLessThan(HIT_FLOOR);
       expect(parts.headHeight, "the head was not grown").toBeLessThan(HIT_FLOOR);
-      expect(parts.boxHeight, "and the box is the glyph's 30px extent, not a 24px pad").toBe(30);
+      expect(parts.boxHeights, "and every box is the glyph's 30px extent, not a 24px pad").toEqual([30]);
       continue;
     }
-    expect(
-      Math.min(sizes.icon[0], sizes.icon[1]),
-      `${cls} must not have been visually inflated to meet the floor`,
-    ).toBeLessThan(HIT_FLOOR);
+    expect(sizes.drawnLargest, `no ${cls} may have been visually inflated to meet the floor`).toBeLessThan(HIT_FLOOR);
   }
 
   /* The controls, which meet the floor by padding rather than by pseudo-element.
@@ -576,6 +600,12 @@ test("A4g. every rendered route colour meets AA where it carries or is text", as
 
   // A station popup as well as the vehicle popups, because the chips and the arrival
   // badges live there and they are half the sites under test.
+  // The two kinds of station it reads, and no others: the spec opens an N train if one is drawn (the
+  // override above makes sure) or else a subway station, searches "times" (in the fixtures only the
+  // subway's Times Sq-42 St matches), and always opens an NJ Transit station's popup, below. Waiting
+  // on all six kinds made a slow loader the spec never reads a reason to fail it (the fifth round, as
+  // crosslink A3c's and A3h's waits were narrowed by the fourth).
+  await expectState(page, ["the subway stations registered", "the NJ Transit stations registered"], "the spec opens station popups");
   await page.evaluate(() => {
     for (const [, record] of trains) {
       if (record.latest && record.latest.route_id === "N") { record.marker.openPopup(); return; }

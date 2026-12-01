@@ -891,16 +891,23 @@ test("21. Ferry boats: a boat moves between polls without remove/add churn (id-k
   ctx.overrides.ferry = (route, fixtures) => json(route, fixtures.ferryMoved());
   await advance(page, 15_000);
 
+  // H1's SAME marker moved to the reported position (railroad GPS precedent). WAITED FOR, then
+  // read, and first: the read was once straight after the clock call, and the clock call returned
+  // before the poll it fired was applied (the flake list's smoke 21 row, C2c2's shape). First,
+  // because the reuse count below reads 3 whether or not the poll has landed, so it only means
+  // something once the move has been seen.
+  const h1 = () =>
+    page.evaluate(() => {
+      const p = ferryBoatRecords.get("H1").marker.getLatLng();
+      return [p.lat, p.lng];
+    });
+  await expect.poll(h1).toEqual([40.708, -73.985]);
   // No add/remove churn: same count, every original DOM node still present.
   await expect(ferryMarkers(page)).toHaveCount(3);
   expect(
     await page.evaluate(() => document.querySelectorAll('.ferry-marker[data-original="1"]').length),
   ).toBe(3);
-  // H1's SAME marker moved to the reported position (railroad GPS precedent).
-  const after = await page.evaluate(() => {
-    const p = ferryBoatRecords.get("H1").marker.getLatLng();
-    return [p.lat, p.lng];
-  });
+  const after = await h1();
   expect(after).toEqual([40.708, -73.985]);
   expect(after[0]).not.toEqual(before[0]);
 });

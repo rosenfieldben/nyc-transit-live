@@ -53,6 +53,19 @@ jobs:
       # and the config's webServer serves frontend/, so this needs no network or
       # Python backend at test time.
       - run: npx playwright test --config tests/e2e/playwright.config.js
+      # WHAT THE PAGE HELD WHEN A SPEC FAILED, KEPT. A1z5 failed here once (run 46163104571) and
+      # its run kept no artifact, so the one record of the page at the failure was gone with the
+      # runner. test-results/ holds each failed spec's error-context.md: the error, the source
+      # line, and the page's accessibility snapshot at the moment it failed (nothing is written
+      # for a spec that passes, so a green run uploads nothing and this step does not run).
+      # NOT TRACES: tracing stays on-first-retry, which with retries: 0 is never, because recording
+      # every step would change the timing the flake list measures. Like contract-e2e's below.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: frontend-e2e-results
+          path: test-results/
+          retention-days: 7
 
   # The contract tier (C6): the REAL backend polling a simulator the tests drive.
   # Two jobs rather than one, and separate from the three above, because this tier

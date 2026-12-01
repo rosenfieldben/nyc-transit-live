@@ -22,6 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 
 const DESKTOP = { width: 1280, height: 720 };
 
@@ -94,7 +95,7 @@ async function open(page, before, { rail = ROWS.length, stations = 14 } = {}) {
     { rail, stations },
     { timeout: 15_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -227,7 +228,7 @@ test("D3b. a retained train is drawn as the state it was in, dimmed, and MR3 did
     return json(route, world);
   };
   await page.evaluate(() => refreshAll && refreshAll());
-  await page.clock.runFor(2000);
+  await advance(page, 2000);
 
   const after = byTrip(await tags(page), "row3-estimated");
   // AS THE ESTIMATE IT WAS: outlined body, filled head. A retained estimate that lost its head

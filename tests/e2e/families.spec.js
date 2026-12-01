@@ -30,6 +30,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 const { pressView } = require("./views");
 
 const DESKTOP = { width: 1280, height: 720 };
@@ -62,7 +63,7 @@ async function open(page, before, { stations = 14 } = {}) {
     { stations },
     { timeout: 15_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 

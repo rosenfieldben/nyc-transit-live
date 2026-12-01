@@ -22,6 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 const { inPage, closeAllPopups, STOCK_SURFACES } = require("./popup");
 const { expectState } = require("./state");
 
@@ -49,7 +50,7 @@ async function boot(page, { viewport = DESKTOP, before } = {}) {
     null,
     { timeout: 15_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -84,7 +85,7 @@ async function openSettled(page, which) {
     const key = now && JSON.stringify(now);
     if (key && key === previous && !/Loading arrivals/.test(now.text)) return now;
     previous = key;
-    await page.clock.runFor(100);
+    await advance(page, 100);
   }
   throw new Error(`${which}: the popup never settled (last seen: ${previous})`);
 }
@@ -764,7 +765,7 @@ test("D6f. the padding stands down the moment the rider owns the view, and stays
       return [c.lat, c.lng];
     });
   const before = await centre();
-  await page.clock.runFor(20_000);
+  await advance(page, 20_000);
   const after = await centre();
   const still = await padOf(page, "subway train");
   expect(still.topLeft, "a poll re-armed the padding").toBeNull();

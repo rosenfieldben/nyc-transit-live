@@ -9,8 +9,9 @@
 // and the basemap tiles, so nothing leaves the machine.
 
 const { test, expect } = require("@playwright/test");
-const { installMocks, json } = require("./mock");
+const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, jump } = require("./clock");
 
 // The dock breakpoint from style.css / stations.js. Desktop Chrome (1280) sits
 // above it, which is why the legacy specs now run with the panel open.
@@ -344,7 +345,7 @@ test("A1m. reopening the panel never presents the old arrivals as current", asyn
   await expect(page.locator("#stations-panel")).toBeHidden();
   // Ten minutes pass with the panel closed. The arrivals fixture is fixed, so on
   // reopen the SAME payload is now ten minutes old: that is the point.
-  await page.clock.fastForward(600_000);
+  await jump(page, 600_000);
   await page.locator("#stations-toggle").click();
   await expect(page.locator("#stations-panel")).toBeVisible();
 
@@ -409,7 +410,7 @@ test("A1p. switching to a feedless station stops the tick, so no tick can speak"
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   });
   const spokenBefore = await page.locator("#stations-announce").innerText();
-  await page.clock.runFor(45_000);
+  await advance(page, 45_000);
   expect(await page.locator("#stations-announce").innerText(), "no tick may write the live region").toBe(
     spokenBefore,
   );
@@ -484,7 +485,7 @@ test("A1r. two refresh cycles of unchanged data produce not one extra announceme
   // 31 seconds covers two full 15s background refresh cycles AND 31 countdown ticks,
   // so both repeat paths are on trial at once: the tick that must never speak, and the
   // refresh whose payload is byte-identical every time (the mock serves one fixture).
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
 
   // The countdowns MUST have moved, or this spec proves nothing: a page where nothing
   // repainted would trivially report zero announcements.
@@ -839,10 +840,7 @@ test("A1z2. the panel shows the alert while the arrivals are still IN FLIGHT (F1
   // The arrivals response is HELD rather than delayed by a timer: the page clock is
   // paused, so a timer-based delay would never fire and the spec would hang instead of
   // measuring anything.
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
-  });
+  const { held, release } = latch();
   const ctx = await installMocks(page);
   ctx.overrides.alerts = (route) => json(route, { ...fx.alerts(), alerts: fx.stationAlertList() });
   ctx.overrides.subwayArrivals = async (route) => {
@@ -959,7 +957,7 @@ test("A1z. a station with no matched alert still gets the hedge when its source 
       frozenAt: fx.FROZEN_S,
       retainedSince: null,
     }));
-  await page.clock.fastForward(310_000);
+  await jump(page, 310_000);
   await page.evaluate(() => loadAlerts());
   await page.evaluate(() => renderStationDetail({ tick: true }));
   await expect(panelAlerts(page)).toHaveCount(0); // still nothing matched here
@@ -1020,12 +1018,12 @@ test("A1v2. an alert appearing for the selected station announces ONCE, and tick
   await watchPanelAnnouncements(page);
   // Thirty-one seconds of ticks and two background refreshes with NO alert: the
   // silence half, on trial first.
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   expect(await panelSpeech(page), "quiet while nothing changed").toEqual([]);
 
   // The suspension appears on the next alerts poll (60s cadence).
   suspended = true;
-  await page.clock.runFor(60_000 + 2_000);
+  await advance(page, 60_000 + 2_000);
 
   await expect(panelAlerts(page)).toHaveCount(2);
   // TWO alerts land in the same poll (a stop suspension and a route suspension), and
@@ -1042,7 +1040,7 @@ test("A1v2. an alert appearing for the selected station announces ONCE, and tick
 
   // And it does not repeat: another half minute of ticks over the SAME alert set.
   const before = (await alertSpeechLines(page)).length;
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   expect(
     (await alertSpeechLines(page)).length - before,
     "an unchanged alert set never speaks again",
@@ -1093,12 +1091,12 @@ test("A1v3. a lagging contributor's qualifier is announced ONCE, and its words m
   await expect(nTrain).toHaveCount(1);
 
   await watchPanelAnnouncements(page);
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   expect(await panelSpeech(page), "quiet while nothing changed").toEqual([]);
 
   // The next background refresh brings the lagging group.
   lagging = true;
-  await page.clock.runFor(16_000);
+  await advance(page, 16_000);
   await expect(nTrain).toContainText(/, as of 10m ago$/);
   for (const route of ["1", "2"]) {
     await expect(rows.filter({ hasText: new RegExp(`^${route} train`) }).first()).not.toContainText("as of");
@@ -1113,7 +1111,7 @@ test("A1v3. a lagging contributor's qualifier is announced ONCE, and its words m
 
   // Thirty more seconds: thirty ticks and two refreshes over the same lagging row, its
   // words moving from 10m to 11m. Not one more write.
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   await expect(nTrain).toContainText(/, as of 11m ago$/);
   expect(await panelSpeech(page), "its age counting up is not news").toHaveLength(1);
 });
@@ -1141,10 +1139,10 @@ test("A1v4. a qualifier that appears because time passed is spoken exactly once,
   await expect(page.locator("#stations-announce")).toContainText("Times Sq");
   await watchPanelAnnouncements(page);
 
-  await page.clock.runFor(60_000);
+  await advance(page, 60_000);
   expect(await panelSpeech(page), "quiet while every row is current").toEqual([]);
 
-  await page.clock.runFor(62_000);
+  await advance(page, 62_000);
   const first = page.locator("#stations-detail ul.station-arrivals li").first();
   await expect(first).toContainText(/, as of 2m ago$/);
   await expect
@@ -1156,7 +1154,7 @@ test("A1v4. a qualifier that appears because time passed is spoken exactly once,
   expect(speech[0]).toMatch(/as of \d+(s|m) ago/);
 
   // And a further refresh and fifteen ticks over the same qualifier say nothing more.
-  await page.clock.runFor(16_000);
+  await advance(page, 16_000);
   expect(await panelSpeech(page), "its age counting up is not news").toHaveLength(1);
 });
 
@@ -1185,11 +1183,11 @@ test("A1v5. a qualifier that appears while every refresh FAILS is spoken once, a
   // Every refresh from here on fails. A minute of it over rows that are still current:
   // each failure repaints, the guard finds nothing new, and nothing is said.
   failing = true;
-  await page.clock.runFor(60_000);
+  await advance(page, 60_000);
   expect(await panelSpeech(page), "a failed refresh over current rows says nothing").toEqual([]);
 
   // The rows cross 90 s about 85 s in, on a tick; the next failed refresh speaks it.
-  await page.clock.runFor(32_000);
+  await advance(page, 32_000);
   const rows = page.locator("#stations-detail ul.station-arrivals li");
   await expect(rows.first()).toContainText(/, as of \d+(s|m) ago$/);
   await expect
@@ -1203,7 +1201,7 @@ test("A1v5. a qualifier that appears while every refresh FAILS is spoken once, a
 
   // The failures go on and the words move from seconds to minutes; nothing more is said,
   // and the last-known rows are still there, never blanked.
-  await page.clock.runFor(46_000);
+  await advance(page, 46_000);
   expect(await panelSpeech(page), "its age counting up is not news").toHaveLength(1);
   await expect(rows).toHaveCount(3);
   await expect(page.locator("#stations-detail")).not.toContainText("warming");
@@ -1227,7 +1225,7 @@ test("A1w2. an alert CLEARING for the selected station is announced too (F11)", 
   await watchPanelAnnouncements(page);
 
   suspended = false;
-  await page.clock.runFor(60_000 + 2_000);
+  await advance(page, 60_000 + 2_000);
 
   await expect(panelAlerts(page)).toHaveCount(0);
   expect(await alertSpeechLines(page)).toEqual([

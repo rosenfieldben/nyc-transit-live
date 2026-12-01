@@ -8,7 +8,8 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test, expect } = require("@playwright/test");
 const fx = require("./fixtures/api");
-const { installMocks, json, emptyFeedAt } = require("./mock");
+const { advance, jump, rawClock, settle, settleHolding } = require("./clock");
+const { installMocks, json, emptyFeedAt, latch } = require("./mock");
 // MR5: a mark is one token when this file pins a popup's markup (popup.js says why).
 const { withoutMarks } = require("./popup");
 const { pressView } = require("./views");
@@ -36,7 +37,7 @@ async function boot(page, beforeGoto) {
   });
   // install() alone lets fake time keep flowing; pauseAt() freezes it at FROZEN so
   // the first poll, the clock-skew baseline, and the countdowns are all computed at
-  // exactly FROZEN. Tests move time forward explicitly with page.clock.runFor.
+  // exactly FROZEN. Tests move time forward explicitly, with advance() and jump() (clock.js).
   await page.clock.install({ time: new Date(fx.FROZEN_MS) });
   await page.clock.pauseAt(new Date(fx.FROZEN_MS));
   await page.goto("/");
@@ -143,7 +144,7 @@ test("2. empty-feed grace: last-known kept, then cleared past the stale window",
   // and the status says so. fetched_at drives the frontend's stale window, not the
   // page clock, so we advance the clock only to fire the 15s poll.
   for (const feed of ["buses", "subways", "railroads"]) ctx.overrides[feed] = emptyFeedAt(fx.FROZEN_S + 15);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(status).toContainText("showing last known");
   await expect(busMarkers(page)).toHaveCount(2);
   await expect(trainMarkers(page)).toHaveCount(2);
@@ -152,7 +153,7 @@ test("2. empty-feed grace: last-known kept, then cleared past the stale window",
   // Later empty poll, fetched_at now well past the run start + FEED_STALE_AFTER_S:
   // the empty set is applied, markers clear, counts read 0.
   for (const feed of ["buses", "subways", "railroads"]) ctx.overrides[feed] = emptyFeedAt(fx.FROZEN_S + 200);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(busMarkers(page)).toHaveCount(0);
   await expect(trainMarkers(page)).toHaveCount(0);
   await expect(railroadMarkers(page)).toHaveCount(0);
@@ -167,7 +168,7 @@ test("3. failed poll: a 502 keeps last-known markers and surfaces the error", as
   const status = page.locator("#status");
 
   ctx.overrides.buses = (route) => json(route, { detail: "Upstream MTA bus feed error (HTTP 502)" }, 502);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
 
   // The error is surfaced in the status line (error styling), and the last-known
   // bus markers stay on the map rather than vanishing on a transient failure. As the
@@ -194,7 +195,7 @@ test("4. station popup: arrivals render and a countdown ticks without refetching
 
   // Advance 1s: the 1s render timer repaints the countdown from the cached body
   // (+90s -> +89s crosses the 90s rounding boundary, 2 min -> 1 min). No new fetch.
-  await page.clock.runFor(1_000);
+  await advance(page, 1_000);
   await expect(popup(page)).toContainText("1 min");
   expect(ctx.counts.subwayArrivals).toBe(1);
 });
@@ -203,25 +204,29 @@ test("5. popup supersession: a later railroad click wins the in-flight race", as
   const ctx = await boot(page);
   await waitForReady(page);
 
-  // Delay the subway arrivals so the railroad click lands first. The handler bumps
-  // its hit count immediately, then holds the response.
-  ctx.overrides.subwayArrivals = (route, fixtures) =>
-    new Promise((resolve) => setTimeout(() => resolve(json(route, fixtures.subwayArrivals())), 600));
+  // HOLD the subway arrivals so the railroad click lands first. The handler bumps its hit
+  // count immediately, then waits on a latch this spec releases: the order is the spec's, not
+  // whichever answer 600 ms of real time let through first, which is what it used to be.
+  const subway = latch();
+  ctx.overrides.subwayArrivals = async (route, fixtures) => {
+    await subway.held;
+    return json(route, fixtures.subwayArrivals());
+  };
 
-  // Start listening for the (delayed) subway response before triggering it, then
-  // open the subway station and immediately the MNR station (index 1: LIRR, MNR).
-  const subwayResponse = page.waitForResponse((r) => r.url().includes("/api/subway-arrivals/"));
+  // Open the subway station and immediately the MNR station (index 1: LIRR, MNR).
   await page.evaluate(() => {
-    stationLayer.getLayers()[0].openPopup(); // subway: fetch delayed
+    stationLayer.getLayers()[0].openPopup(); // subway: its fetch is held
     // MR1 SPLIT THE RAILROAD STATION LAYER PER AGENCY, so "index 1 of the pair" is now
     // Metro-North's own group's only station. Same station, named rather than counted.
     mnrStationLayer.getLayers()[0].openPopup(); // railroad: supersedes it
   });
 
   // Opening the railroad popup closes the subway one, but Leaflet removes a faded
-  // popup on a 200ms timer, which the frozen clock holds; advance past it so only
-  // the railroad popup remains in the DOM.
-  await page.clock.runFor(250);
+  // popup on a 200ms timer, which the frozen clock holds; move past it so only the
+  // railroad popup remains in the DOM. Raw, because the subway fetch is held on
+  // purpose: advance() settles before it moves, and with the fetch held on a latch that
+  // settle would wait until the test's budget ran out.
+  await rawClock(page, "5").runFor(250);
   await expect(page.locator(".leaflet-popup")).toHaveCount(1);
 
   // Only the railroad popup content renders (Grand Central, inferred buckets, a
@@ -229,9 +234,24 @@ test("5. popup supersession: a later railroad click wins the in-flight race", as
   await expect(popup(page)).toContainText("Grand Central");
   await expect(popup(page)).toContainText("Inbound");
   await expect(popup(page)).toContainText("#795");
+  // THE PREMISE, waited for on the page, and placed where it can only mean one fetch: the railroad
+  // answer has been applied (its train number is on screen), so the one fetch still out is the
+  // superseded subway fetch, held. Without the hold that fetch has landed too, nothing is out, and
+  // the spec fails here rather than passing a first half that had nothing in flight (the review
+  // rounds found a first cut of this spec, with a 600 ms delay that advance() waited out, doing
+  // exactly that, and then this wait placed before the railroad answer, where either fetch met it).
+  await settleHolding(page, { fetches: 1 });
 
   // Even after the superseded subway fetch resolves, no subway content bleeds in.
-  await subwayResponse;
+  // Released, then waited for on the page: settle() returns once the fetch is answered and
+  // the continuation that would draw it has run (which, with the supersession guard in
+  // place, returns before it reads the body at all).
+  subway.release();
+  await settle(page);
+  // And the subway station's arrivals were asked for exactly once, read after the page consumed the
+  // answer so the mock's handler has run: a second request would be a second fetch the premise did
+  // not see.
+  expect(ctx.counts.subwayArrivals, "the subway station's arrivals were asked for, once").toBe(1);
   await expect(popup(page)).not.toContainText("Times Sq");
   await expect(popup(page)).not.toContainText("Northbound");
   await expect(popup(page)).toContainText("Grand Central");
@@ -410,7 +430,7 @@ test("10. alerts: a bus alert shows in the bus popup and not on a subway train",
   await page.evaluate(() => {
     [...trains.values()].find((r) => r.latest.route_id === "1").marker.openPopup();
   });
-  await page.clock.runFor(250); // flush Leaflet's faded-popup removal timer (frozen clock holds it)
+  await advance(page, 250); // flush Leaflet's faded-popup removal timer (frozen clock holds it)
   await expect(page.locator(".leaflet-popup")).toHaveCount(1);
   await expect(popup(page)).toContainText("1 train");
   await expect(popup(page)).not.toContainText("M15 detour");
@@ -475,11 +495,11 @@ test("12. cold start: station markers appear without a reload once 503s heal", a
   // hardcoding the backoff. Attempt 2 fires after baseMs (503 again), attempt 3
   // after 2x baseMs (200): the dots appear with NO reload.
   const baseMs = await page.evaluate(() => STATIC_RETRY_BASE_MS);
-  await page.clock.runFor(baseMs); // attempt 2: still 503
+  await advance(page, baseMs); // attempt 2: still 503
   await expect
     .poll(() => page.evaluate(() => stationLayer.getLayers().length))
     .toBe(0);
-  await page.clock.runFor(baseMs * 2); // attempt 3: fixture lands
+  await advance(page, baseMs * 2); // attempt 3: fixture lands
   await expect
     .poll(() => page.evaluate(() => stationLayer.getLayers().length))
     .toBe(2);
@@ -582,7 +602,7 @@ test("14. PATH station popup: bucketed arrivals in order, ticking without refetc
 
   // The shared 1s tick repaints from the cached body: +90s -> +89s crosses the
   // rounding boundary (2 min -> 1 min) with no new fetch.
-  await page.clock.runFor(1_000);
+  await advance(page, 1_000);
   await expect(popup(page)).toContainText("1 min");
   expect(ctx.counts.pathArrivals).toBe(1);
 });
@@ -612,9 +632,9 @@ test("15. PATH cold start: dots and lines appear without a reload once 503s heal
   await expect.poll(layerCounts).toEqual({ stations: 0, lines: 0 });
 
   const baseMs = await page.evaluate(() => STATIC_RETRY_BASE_MS);
-  await page.clock.runFor(baseMs); // attempt 2: still 503
+  await advance(page, baseMs); // attempt 2: still 503
   await expect.poll(layerCounts).toEqual({ stations: 0, lines: 0 });
-  await page.clock.runFor(baseMs * 2); // attempt 3: fixtures land
+  await advance(page, baseMs * 2); // attempt 3: fixtures land
   await expect.poll(layerCounts).toEqual({ stations: 2, lines: 4 });
   expect(warmed).toEqual({ pathStops: 3, pathRoutes: 3 }); // one request per attempt, then stopped
 });
@@ -643,7 +663,7 @@ test("16. PATH identity: markers persist across polls, an advance glides, popups
   // Next poll: p-2 advanced Newark -> WTC with the matcher's anchor pair;
   // p-1 unchanged (still anchorless).
   ctx.overrides.path = (route, fixtures) => json(route, fixtures.pathAdvanced());
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
 
   // No add/remove churn: same count, every original DOM node still present.
   await expect(pathMarkers(page)).toHaveCount(2);
@@ -672,7 +692,7 @@ test("16. PATH identity: markers persist across polls, an advance glides, popups
   // while the straight chord's midpoint would be at lat ~40.723: asserting
   // lat stays high proves the marker follows the route geometry admitted by
   // the PATH slice cap, not the chord.
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   const mid = await latLng("p-2");
   expect(between(mid)).toBe(true);
   expect(mid[1]).toBeGreaterThan(before[1]); // progressing east toward WTC
@@ -726,7 +746,7 @@ test("17. PATH click targets: the station dot opens arrivals, the diamond above 
   await page.evaluate(() => {
     map.closePopup();
   });
-  await page.clock.runFor(250); // flush Leaflet's faded-popup removal + autoPan animation
+  await advance(page, 250); // flush Leaflet's faded-popup removal + autoPan animation
 
   // A click on the diamond hovering above the dot (icon box spans 4..20px
   // above the anchor) opens the train popup instead.
@@ -803,7 +823,7 @@ test("19. Ferry dock popup: route buckets, a dwelling boat shown departing, whee
 
   // The shared 1s tick repaints from the cached body with no new fetch: the
   // arriving row crosses +90s -> +89s (2 min -> 1 min).
-  await page.clock.runFor(1_000);
+  await advance(page, 1_000);
   await expect(popup(page)).toContainText("1 min");
   expect(ctx.counts.ferryArrivals).toBe(1);
 });
@@ -869,7 +889,7 @@ test("21. Ferry boats: a boat moves between polls without remove/add churn (id-k
 
   // Next poll: H1 moved to a new GPS position; H2/H3 unchanged.
   ctx.overrides.ferry = (route, fixtures) => json(route, fixtures.ferryMoved());
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
 
   // No add/remove churn: same count, every original DOM node still present.
   await expect(ferryMarkers(page)).toHaveCount(3);
@@ -894,7 +914,7 @@ test("22. Ferry poll split: an empty 200 clears boats, a 502 keeps last-known", 
   // exactly like the other feeds.
   ctx.overrides.ferry = (route) =>
     json(route, { detail: "Upstream NYC Ferry feed error (HTTP 502)" }, 502);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(ferryMarkers(page)).toHaveCount(3); // failure retains last-known
   // The source and the status, never the 502's detail (H6's residue; test 37).
   await expect(status).toContainText("ferries: feed unavailable (HTTP 502)");
@@ -904,7 +924,7 @@ test("22. Ferry poll split: an empty 200 clears boats, a 502 keeps last-known", 
   // deliberate divergence from the other feeds' transient-blip grace, mirroring
   // 14b's server-side empty-replaces / failure-retains split. No stale window walk.
   ctx.overrides.ferry = (route, fixtures) => json(route, fixtures.ferryEnvelope([], fx.FROZEN_S + 60));
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(ferryMarkers(page)).toHaveCount(0); // empty-success replaces
   await expect(feedCount(page, "ferry")).toHaveText("0");
 });
@@ -934,9 +954,9 @@ test("23. Ferry cold start: docks and lines appear without a reload once 503s he
   await expect.poll(layerCounts).toEqual({ docks: 0, lines: 0 });
 
   const baseMs = await page.evaluate(() => STATIC_RETRY_BASE_MS);
-  await page.clock.runFor(baseMs); // attempt 2: still 503
+  await advance(page, baseMs); // attempt 2: still 503
   await expect.poll(layerCounts).toEqual({ docks: 0, lines: 0 });
-  await page.clock.runFor(baseMs * 2); // attempt 3: fixtures land
+  await advance(page, baseMs * 2); // attempt 3: fixtures land
   await expect.poll(layerCounts).toEqual({ docks: 2, lines: 2 });
   expect(warmed).toEqual({ ferryStops: 3, ferryRoutes: 3 }); // one request per attempt, then stopped
 });
@@ -959,7 +979,7 @@ test("24. Ferry boat that docks mid-session re-icons and refreshes its held-open
 
   // Next poll: H1 has docked (IN_TRANSIT_TO -> STOPPED_AT), H2/H3 unchanged.
   ctx.overrides.ferry = (route, fixtures) => json(route, fixtures.ferryDocked());
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
 
   // The SAME marker re-iconed to the docked state...
   await page.waitForFunction(() =>
@@ -1008,12 +1028,13 @@ test("25. Ferry boat color self-heals once routes load after the boat is first s
 
   // Let the ferry-routes retry backoff heal exactly as the cold-start spec (test 23)
   // does: attempt 2 at +base (still 503), attempt 3 at +2*base serves the fixture.
-  // Separate runFor calls let each attempt's fetch settle before the next is scheduled.
+  // Separate advance calls, each settled on the page (clock.js), so each attempt's 503 has been
+  // handled, and the next attempt armed, before the clock moves on.
   const baseMs = await page.evaluate(() => STATIC_RETRY_BASE_MS);
-  await page.clock.runFor(baseMs); // attempt 2: still 503
-  await page.clock.runFor(baseMs * 2); // attempt 3: routes fixture lands
+  await advance(page, baseMs); // attempt 2: still 503
+  await advance(page, baseMs * 2); // attempt 3: routes fixture lands
   await page.waitForFunction(() => ferryRouteColors.has("ER"));
-  await page.clock.runFor(15_000); // next ferry poll re-icons H1 with the now-known color
+  await advance(page, 15_000); // next ferry poll re-icons H1 with the now-known color
 
   // Same boat, same route_id "ER" the whole time, but it recolored to the real ER
   // color: the guard keyed on the resolved color, not the unchanged id.
@@ -1059,7 +1080,7 @@ test("26. Ferry alerts: a dock joins stop AND its served-route alerts; a boat jo
   // this both popups stay open and the popup locator would match two elements. The
   // clock flush clears Leaflet's fade-out removal so the closed popup leaves the DOM.
   await page.evaluate(() => map.closePopup());
-  await page.clock.runFor(250);
+  await advance(page, 250);
 
   // Boat H1 is on route ER: its popup renders the ROUTE-scoped alert...
   await page.evaluate(() => ferryBoatRecords.get("H1").marker.openPopup());
@@ -1074,7 +1095,7 @@ test("26. Ferry alerts: a dock joins stop AND its served-route alerts; a boat jo
 
   // A null-route boat (H3) matches no route alert, so no block at all.
   await page.evaluate(() => map.closePopup());
-  await page.clock.runFor(250);
+  await advance(page, 250);
   await page.evaluate(() => ferryBoatRecords.get("H3").marker.openPopup());
   await expect(page.locator(".leaflet-popup")).toHaveCount(1);
   const nullBoatHtml = await popup(page).innerHTML();
@@ -1186,7 +1207,7 @@ test("29. honest freshness: /api/alerts keeps 200ing a FROZEN fetched_at and the
   // The alert feeds go down. The endpoint still answers 200 and still says the index
   // is fine; only fetched_at gives it away by not moving. served_at ADVANCES with the
   // clock here, which is what defeated the old signal.
-  await page.clock.fastForward(310_000);
+  await jump(page, 310_000);
   ctx.overrides.alerts = (route) =>
     json(route, { fetched_at: polledAt, served_at: polledAt + 310, alerts: [] });
   await page.evaluate(() => loadAlerts()); // a SUCCESSFUL 200 carrying stale data
@@ -1220,7 +1241,7 @@ test("29a. a FAILING alerts poll is swallowed and tickAlertBanner still paints t
   // Now the endpoint fails outright rather than serving a stale 200.
   ctx.overrides.alerts = (route) =>
     json(route, { detail: "Alerts upstream error (HTTP 502)" }, 502);
-  await page.clock.fastForward(310_000);
+  await jump(page, 310_000);
   await page.evaluate(() => loadAlerts()); // swallowed: keeps the last-known timestamp
   // The swallow must not have reset the timestamp forward, and must not have thrown:
   // the recorded fetched_at is still the last SUCCESSFUL poll's.
@@ -1274,7 +1295,7 @@ test("29b. an agency-wide alert reworded under the same id updates the banner te
   // poll and not an outage: the text must change and the marker must NOT appear. With
   // a frozen fetched_at the same elapsed time would trip the marker (spec 29), so the
   // negative assertion is now discriminating rather than decorative.
-  await page.clock.fastForward(310_000);
+  await jump(page, 310_000);
   ctx.overrides.alerts = respond("Systemwide: reduced service on 4 lines", fx.FROZEN_S + 310);
   await page.evaluate(() => loadAlerts());
   await expect(banner).toContainText("Systemwide: reduced service on 4 lines");
@@ -1340,7 +1361,7 @@ test("30. a wedged feed no longer freezes the loop: healthy feeds keep polling, 
   // Tick 1: buses hangs; the subway feed drops to a single train (a visible change).
   ctx.overrides.subways = (route, fixtures) =>
     json(route, fixtures.envelope(fixtures.subways().data.slice(0, 1), fx.FROZEN_S + 15));
-  await page.clock.runFor(15_000);
+  await rawClock(page, "30a").runFor(15_000);
   // The healthy subway feed updated (2 -> 1) even though buses is wedged: the loop
   // did NOT freeze. The bus markers stay last-known (their fetch never resolved).
   await expect(trainMarkers(page)).toHaveCount(1);
@@ -1351,7 +1372,7 @@ test("30. a wedged feed no longer freezes the loop: healthy feeds keep polling, 
   // tick 1 now hits FETCH_DEADLINE_MS (15s) and aborts, surfacing the hung feed's
   // error (its R1 error state) in the status line while last-known markers stay put.
   ctx.overrides.subways = (route, fixtures) => json(route, fixtures.subways());
-  await page.clock.runFor(15_000);
+  await rawClock(page, "30b").runFor(15_000);
   await expect(trainMarkers(page)).toHaveCount(2); // a later tick still polled the healthy feed
   await expect(status).toContainText("timed out"); // the wedged feed timed out and surfaced it
   await expect(status).toHaveClass(/error/);
@@ -1374,7 +1395,7 @@ test("31. a station popup whose endpoint is wedged bounds the fetch instead of h
   await page.evaluate(() => stationLayer.getLayers()[0].openPopup());
   await expect(popup(page)).toContainText("Loading arrivals"); // pending: the fresh-open loading state
 
-  await page.clock.runFor(15_000); // the AbortSignal.timeout fires
+  await rawClock(page, "31").runFor(15_000); // the AbortSignal.timeout fires
   await expect(popup(page)).toContainText("Arrivals unavailable"); // bounded to an error, not wedged
   await expect(popup(page)).not.toContainText("Loading arrivals");
 });
@@ -1394,8 +1415,8 @@ test("32. a hung BACKGROUND popup refresh is swallowed and keeps the last-known 
   // reverting to Loading, or showing an error. (If the refresh catch dropped its
   // `if (!refresh)` guard and surfaced the timeout, the "unavailable" assertion fails.)
   ctx.overrides.subwayArrivals = () => new Promise(() => {}); // never fulfills
-  await page.clock.runFor(15_000); // fire the background refresh (it hangs)
-  await page.clock.runFor(15_000); // its fetch hits the deadline and aborts
+  await rawClock(page, "32a").runFor(15_000); // fire the background refresh (it hangs)
+  await rawClock(page, "32b").runFor(15_000); // its fetch hits the deadline and aborts
 
   await expect(popup(page)).toContainText("Times Sq-42 St"); // still the same station
   await expect(popup(page)).toContainText("Northbound"); // arrivals kept, not blanked
@@ -1439,7 +1460,7 @@ test("C2a. railroad partial outage: MNR dims and ages while LIRR stays live (C2)
         : t,
     );
   ctx.overrides.railroads = (route, fixtures) => json(route, fixtures.railroadsWithSystems({ data: gliding(fixtures) }));
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   expect(await markerOpacities(page, ".rail-lirr, .rail-mnr")).toEqual(["1", "1"]);
   await expect(status).not.toHaveClass(/error/);
   // The healthy system's PLACED train still glides on the live clock, so the freeze
@@ -1450,7 +1471,7 @@ test("C2a. railroad partial outage: MNR dims and ages while LIRR stays live (C2)
   // hidden layer.)
   const lirrAt = () => page.evaluate(() => railroads.get("LIRR|lirr-placed-1").marker.getLatLng().lat);
   const lirrStart = await lirrAt();
-  await page.clock.runFor(30_000);
+  await advance(page, 30_000);
   expect(await lirrAt()).not.toBe(lirrStart);
 
   // MNR goes down. Its block freezes at FROZEN_S while the envelope advances 400s.
@@ -1461,7 +1482,7 @@ test("C2a. railroad partial outage: MNR dims and ages while LIRR stays live (C2)
       mnrOk: false,
       mnrRetainedSince: fx.FROZEN_S + 15,
     }));
-  await page.clock.fastForward(400_000);
+  await jump(page, 400_000);
   // Asserted by train identity, not by DOM order: which marker is which matters here,
   // and marker order is Leaflet's business.
   await expect
@@ -1516,7 +1537,7 @@ test("C2a. railroad partial outage: MNR dims and ages while LIRR stays live (C2)
       mnrOk: false,
       mnrRetainedSince: null, // the cap fired: nothing retained any more
     }));
-  await page.clock.fastForward(600_000);
+  await jump(page, 600_000);
   await expect(railroadMarkers(page)).toHaveCount(1); // MNR's marker is gone
   // Still explained, and since Amendment 1's Q11 in the word a board gives the same state:
   // nothing of MNR is drawn, so "as of {age} ago" would date nothing on the map.
@@ -1535,7 +1556,7 @@ test("C2a. railroad partial outage: MNR dims and ages while LIRR stays live (C2)
       served_at: fx.FROZEN_S + 1000,
       data: fixtures.railroads().data,
     });
-  await page.clock.fastForward(15_000);
+  await jump(page, 15_000);
   await expect.poll(() => markerOpacities(page, ".rail-lirr, .rail-mnr")).toEqual(["0.45", "0.45"]);
   await expect(status).toContainText("railroad: as of"); // whole-source wording
 });
@@ -1620,7 +1641,7 @@ test("C2c. subway group outage: the failed group's routes flag, the others stay 
   const status = page.locator("#status");
 
   ctx.overrides.subways = (route) => json(route, outage());
-  await page.clock.fastForward(240_000);
+  await jump(page, 240_000);
 
   await expect
     .poll(async () =>
@@ -1646,7 +1667,7 @@ test("C2c. subway group outage: the failed group's routes flag, the others stay 
   // over a further 30s, AND it must differ from where the LIVE clock would have put
   // it, which is what fails if the freeze is deleted.
   const before = await page.evaluate(() => trains.get("sub-2").marker.getLatLng().lat);
-  await page.clock.fastForward(30_000);
+  await jump(page, 30_000);
   const after = await page.evaluate(() => trains.get("sub-2").marker.getLatLng().lat);
   expect(after).toBe(before);
   const live = await page.evaluate(
@@ -1667,7 +1688,7 @@ test("C2c. subway group outage: the failed group's routes flag, the others stay 
       },
     });
   };
-  await page.clock.fastForward(15_000);
+  await jump(page, 15_000);
   await expect
     .poll(() => page.evaluate(() => subwayGroupsByRoute.get("A")))
     .toEqual(["ACE", "BDFM"]);
@@ -1693,7 +1714,7 @@ test("C2c. subway group outage: the failed group's routes flag, the others stay 
     );
     return json(route, { ...body, systems: bare });
   };
-  await page.clock.fastForward(15_000);
+  await jump(page, 15_000);
   await expect
     .poll(async () =>
       page.evaluate(() =>
@@ -1722,13 +1743,15 @@ test("C2c2. a healthy group covering NO routes still counts as coverage (C2)", a
         G: fixtures.systemBlock(fx.FROZEN_S + 15, { routes: [] }),
       },
     });
-  await page.clock.fastForward(15_000);
+  await jump(page, 15_000);
 
-  // A WAIT, NOT A READ. fastForward returns when the clock has moved, not when the poll it
-  // fired has been answered and applied, and until it has the page still holds the first
-  // poll's coverage, which had no route list at all (false). Read once, this raced the
-  // mocked response: about one run in ten under two workers since the A4 freeze, and once
-  // in CI on Playwright 1.65.0, whose clock gives the response less real time to land.
+  // A WAIT, NOT A READ, and since the de-flake branch a second guard. A raw fastForward
+  // returned when the clock had moved, not when the poll it fired had been answered and
+  // applied, and until then the page still held the first poll's coverage, which had no
+  // route list at all (false). Read once, this raced the mocked response: about one run in
+  // ten under two workers since the A4 freeze, and once in CI on Playwright 1.65.0, whose
+  // clock gives the response less real time to land. jump() now returns only after that
+  // poll has been applied, and the poll stays as a wait on the page.
   await expect.poll(() => page.evaluate(() => subwayRouteCoverage)).toBe(true);
   expect(await page.evaluate(() => subwayGroupsByRoute.has("G"))).toBe(false);
   await expect
@@ -1763,7 +1786,7 @@ test("C2d. alerts partial outage: one frozen system trips the marker at threshol
       frozen: "ferry",
       frozenAt,
     }));
-  await page.clock.fastForward(310_000);
+  await jump(page, 310_000);
   await page.evaluate(() => loadAlerts());
   await page.evaluate(() => tickAlertBanner());
   await expect(banner).toContainText("alerts may be out of date");
@@ -1809,16 +1832,16 @@ test("C2e. PATH staleness: gliding halts and markers dim, then recovery resumes 
     };
   };
   ctx.overrides.path = (route) => json(route, longGlide());
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await page.waitForFunction(() => pathTrainRecords.get("p-2")?.latest.prev_lat != null);
-  await page.clock.runFor(1_000); // let the animation tick place it mid-glide
+  await advance(page, 1_000); // let the animation tick place it mid-glide
   const gliding = await page.evaluate(() => pathTrainRecords.get("p-2").marker.getLatLng().lat);
 
   // The feed wedges: the backend keeps serving, but its fetched_at stops moving.
   // served_at advances with each response, which is exactly the shape that used to
   // hide a dead feed (R1's finding) and now cannot.
   ctx.overrides.path = (route) => json(route, { ...longGlide(), served_at: fx.FROZEN_S + 200 });
-  await page.clock.fastForward(200_000);
+  await jump(page, 200_000);
 
   // Dimmed, and the glide is FROZEN: no dead reckoning on a dead feed. Two further
   // seconds of animation ticks must not move it at all.
@@ -1826,7 +1849,7 @@ test("C2e. PATH staleness: gliding halts and markers dim, then recovery resumes 
   // PATH has exactly one system, so every PATH marker shares its freshness.
   await expect.poll(() => markerOpacities(page, ".path-marker")).toEqual(["0.45", "0.45"]);
   const frozen = await page.evaluate(() => pathTrainRecords.get("p-2").marker.getLatLng().lat);
-  await page.clock.fastForward(2_000);
+  await jump(page, 2_000);
   expect(await page.evaluate(() => pathTrainRecords.get("p-2").marker.getLatLng().lat)).toBe(frozen);
   expect(frozen).not.toBe(gliding); // it did keep gliding while the feed was healthy
   // Where the LIVE clock would have put it, which is what a deleted freeze produces.
@@ -1875,9 +1898,9 @@ test("C2e. PATH staleness: gliding halts and markers dim, then recovery resumes 
       ),
     });
   };
-  await page.clock.fastForward(15_000);
+  await jump(page, 15_000);
   await expect.poll(() => markerOpacities(page, ".path-marker")).toEqual(["1", "1"]);
-  await page.clock.runFor(1_000);
+  await advance(page, 1_000);
   expect(await page.evaluate(() => pathTrainRecords.get("p-2").marker.getLatLng().lat)).not.toBe(frozen);
 });
 
@@ -1997,7 +2020,7 @@ test("33. NJ Transit: lines, station squares, and two ADDED trips that share an 
   // faked; under a paused clock the closed popup lingers forever and the next
   // assertion still sees two.
   await page.evaluate(() => njtTrainRecords.get("njt:9001").marker.closePopup());
-  await page.clock.runFor(300);
+  await advance(page, 300);
   await expect(popup(page)).toHaveCount(0);
 
   // A train dwelling at a station covers the station square it is drawn on, so its
@@ -2011,7 +2034,7 @@ test("33. NJ Transit: lines, station squares, and two ADDED trips that share an 
   await expect(popup(page)).toContainText("Also here: Hoboken");
   expect(await popup(page).textContent()).not.toContain("Jamaica");
   await page.evaluate(() => njtTrainRecords.get("NJ_6633").marker.closePopup());
-  await page.clock.runFor(300);
+  await advance(page, 300);
 
   // AND AN IN-TRANSIT TRAIN DOES NOT GET ONE, which is the other half and the half a
   // review round found missing. models.NjtTrain's stop_id is "where it is, OR the
@@ -2023,7 +2046,7 @@ test("33. NJ Transit: lines, station squares, and two ADDED trips that share an 
   await expect(popup(page)).toContainText("Next stop New York Penn Station");
   expect(await popup(page).textContent()).not.toContain("Also here");
   await page.evaluate(() => njtTrainRecords.get("NJ_3800").marker.closePopup());
-  await page.clock.runFor(300);
+  await advance(page, 300);
 
   /* THE IN-TRANSIT TRAIN IS DRAWN WHERE THE SERVER PUT IT, which is the assertion
      the f-squared defect needed and the old fixture could not make. This feed serves
@@ -2062,7 +2085,7 @@ test("33. NJ Transit: lines, station squares, and two ADDED trips that share an 
   expect(await popup(page).textContent()).toMatch(/\d+ min/);
   expect(await popup(page).textContent()).not.toContain("null");
   await page.evaluate(() => njtStations.getLayers()[0].closePopup());
-  await page.clock.runFor(300);
+  await advance(page, 300);
 
   // The status line counts NJ Transit alongside everything else.
   await expect(feedCount(page, "njt")).toHaveText("4");
@@ -2123,7 +2146,7 @@ test("C2f. NJ Transit dims and ages on its own while the railroads stay live (C2
   // state the page happened to load in.
   expect((await njtOpacities()).every((o) => o === 1)).toBe(true);
   await expect(status).not.toHaveClass(/error/);
-  await page.clock.runFor(1_000); // let the animation tick place it mid-glide
+  await advance(page, 1_000); // let the animation tick place it mid-glide
   const gliding = await page.evaluate(() => njtTrainRecords.get("NJ_3800").marker.getLatLng().lat);
 
   // NJ Transit goes dark: its own block freezes at FROZEN_S while the envelope's
@@ -2136,8 +2159,8 @@ test("C2f. NJ Transit dims and ages on its own while the railroads stay live (C2
   ctx.overrides.njt = (route) => json(route, longGlide({ fetchedAt: OUTAGE_AT, at: fx.FROZEN_S, ok: false }));
   ctx.overrides.railroads = (route, fixtures) =>
     json(route, fixtures.railroadsWithSystems({ fetchedAt: OUTAGE_AT }));
-  await page.clock.fastForward(400_000);
-  await page.clock.runFor(15_000); // one more poll, so the railroads' fresh stamp has landed
+  await jump(page, 400_000);
+  await advance(page, 15_000); // one more poll, so the railroads' fresh stamp has landed
 
   // The length check is load-bearing: [].every(...) is true, so without it this
   // would pass the moment the layer emptied.
@@ -2161,7 +2184,7 @@ test("C2f. NJ Transit dims and ages on its own while the railroads stay live (C2
   // previous reading alone would also be satisfied by a train that had simply run
   // out of segment.
   const frozen = await page.evaluate(() => njtTrainRecords.get("NJ_3800").marker.getLatLng().lat);
-  await page.clock.fastForward(2_000);
+  await jump(page, 2_000);
   expect(await page.evaluate(() => njtTrainRecords.get("NJ_3800").marker.getLatLng().lat)).toBe(frozen);
   expect(frozen).not.toBe(gliding); // it did keep gliding while the feed was healthy
   const live = await page.evaluate(
@@ -2215,7 +2238,7 @@ test("C2g. NJ Transit dims with no poll landing at all, which is the sweep's own
     failed++;
     return json(route, { detail: "upstream unavailable" }, 502);
   };
-  await page.clock.fastForward(200_000);
+  await jump(page, 200_000);
 
   await expect
     .poll(async () => {
@@ -2272,7 +2295,7 @@ test("34. an NJT train leaving the feed leaves the map, and no lines is a served
   await expect(popup(page)).toContainText("NJ Transit route 9");
   expect(await popup(page).textContent()).not.toContain("undefined");
   await page.evaluate(() => njtTrainRecords.get("NJ_3800").marker.closePopup());
-  await page.clock.runFor(300);
+  await advance(page, 300);
 
   // AND THE LOADER KEEPS ASKING, which is the guard rather than the rendering.
   // /api/njt-routes serves [] for three different states (a failed load, an
@@ -2285,7 +2308,7 @@ test("34. an NJT train leaving the feed leaves the map, and no lines is a served
   // 40s of faked clock, which is past the retry's 30s cap and so guarantees at least
   // one more attempt without walking the page through two minutes of animation
   // frames (which times the spec out on this runner).
-  await page.clock.runFor(40_000);
+  await advance(page, 40_000);
   expect(ctx.counts.njtRoutes).toBeGreaterThan(asked);
 
   // The sweep: one train stops being served and its marker goes with it, while the
@@ -2295,7 +2318,7 @@ test("34. an NJT train leaving the feed leaves the map, and no lines is a served
     const body = fixtures.njt();
     return json(route, { ...body, trains: body.trains.filter((t) => t.id !== "njt:9002") });
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect
     .poll(async () => page.evaluate(() => [...njtTrainRecords.keys()].sort()))
     .toEqual(["NJ_3800", "NJ_6633", "njt:9001"]);
@@ -2331,7 +2354,7 @@ test("35. two NJT states with nothing to draw: an empty feed clears, an absent o
   // which is what an overnight NJ Transit really serves.
   ctx.overrides.njt = (route, fixtures) =>
     json(route, fixtures.njtWithSystems({ trains: [], fetchedAt: fx.FROZEN_S + 15 }));
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(njtMarkers(page)).toHaveCount(0);
   expect(await page.evaluate(() => njtTrainRecords.size)).toBe(0);
   // IMMEDIATELY, not after the stale window: no clock advance beyond the one poll.
@@ -2354,8 +2377,8 @@ test("35. two NJT states with nothing to draw: an empty feed clears, an absent o
       },
       503,
     );
-  await page.clock.runFor(15_000);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
+  await advance(page, 15_000);
   await expect(feedCount(page, "njt")).toHaveText("0");
   await expect(status).not.toHaveClass(/error/);
   expect(await status.textContent()).not.toContain("NJT_USERNAME");
@@ -2369,7 +2392,7 @@ test("35. two NJT states with nothing to draw: an empty feed clears, an absent o
       { detail: "Upstream NJ Transit feed error: NJ Transit returned HTTP 503: Endpoint is not configured" },
       502,
     );
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(status).toHaveClass(/error/);
   await expect(status).toContainText("NJ Transit: feed unavailable (HTTP 502)");
   expect(await status.textContent()).not.toContain("is not configured");
@@ -2377,7 +2400,7 @@ test("35. two NJT states with nothing to draw: an empty feed clears, an absent o
   // quiet arm matches the words rather than the status.
   ctx.overrides.njt = (route) =>
     json(route, { detail: "Feed cache is warming up; try again in a few seconds." }, 503);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(status).toHaveClass(/error/);
   await expect(status).toContainText("NJ Transit: Feed cache is warming up");
 });
@@ -2428,7 +2451,7 @@ test("36. an NJT marker born from retained data is dim on its first frame, and a
   };
   await page.evaluate(() => njtTrainRecords.get("NJ_3800").marker.openPopup());
   await expect(popup(page)).toContainText("4 min late");
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(popup(page)).toContainText("3 min early");
   expect(await popup(page).textContent()).not.toContain("late");
 });
@@ -2495,13 +2518,13 @@ test("37. H6's residue: a vehicle envelope's 502 reaches the status line as its 
   await expect(status).toHaveClass(/error/);
   await expect(status).toHaveText(LINE);
   // And on the next poll, the same: the line is the source and the status every time it is built.
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(status).toHaveText(LINE);
 
   // A 200 whose body is not JSON, its first bytes a marker: the same words, with its status.
   ctx.overrides.subways = (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: "Q10-RESPONSE-BODY-MARKER <html>portal</html>" });
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(status).toHaveText(LINE.replace("trains: feed unavailable (HTTP 502)", "trains: feed unavailable (HTTP 200)"));
 
   const everywhere = await page.evaluate(() => ({
@@ -2541,7 +2564,7 @@ test("C2h. subway content ten minutes old behind a fresh poll: ACE alone dims an
     pollAt += 15;
     return json(route, polled({ aceContentAt: pollAt - 600 }));
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
 
   await expect
     .poll(async () =>
@@ -2569,7 +2592,7 @@ test("C2h. subway content ten minutes old behind a fresh poll: ACE alone dims an
     });
     return json(route, body);
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect(status).toContainText("trains: BDFM group as of 5m ago; ACE group as of 10m ago");
 });
 
@@ -2686,10 +2709,10 @@ test("C2i. F03's acceptance, board half: at Prospect Av a lagging group's rows s
   // current group's rows stay silent, row for row, on both surfaces.
   repolled = true;
   const polled = ctx.counts.subwayArrivals;
-  await page.clock.runFor(16_000);
-  await expect
-    .poll(() => ctx.counts.subwayArrivals, { message: "the board was polled again" })
-    .toBeGreaterThan(polled);
+  await advance(page, 16_000);
+  // advance() returns once the page has consumed every response its move asked for, so the mock's
+  // count is final here, and read once rather than polled (a wait on the mock, the third round).
+  expect(ctx.counts.subwayArrivals, "the board was polled again").toBeGreaterThan(polled);
   await expect(rows).toHaveText(
     expected.map((line) => (line.endsWith(", as of 10m ago") ? /, as of 10m ago$/ : /arrival$/)),
   );
@@ -2970,16 +2993,16 @@ test("C2k. an estimate stops gliding when its own prediction passes 90 s, in a r
   await bootF01(page, (route) => json(route, nextF01Poll(F01_BODY(), 15 * polls++)));
   const lat = () => page.evaluate((key) => railroads.get(key).marker.getLatLng().lat, TRIP);
   const start = await lat();
-  await page.clock.runFor(20_000);
+  await advance(page, 20_000);
   const gliding = await lat();
   expect(gliding, "it glides while its prediction is fresh").not.toBe(start);
   // Its prediction was taken 4 s before FROZEN, so it crosses 90 s at FROZEN + 86. Jump
   // past that (the poll that lands on the way still dates the railroad well inside its
   // 90 s), let the tick run, and it must hold still from then on.
-  await page.clock.fastForward(75_000);
-  await page.clock.runFor(1_000);
+  await jump(page, 75_000);
+  await advance(page, 1_000);
   const frozen = await lat();
-  await page.clock.runFor(10_000);
+  await advance(page, 10_000);
   expect(await lat(), "and holds still once it is not").toBe(frozen);
   // Where the SYSTEM's deadline alone would put it, which is the dead reckoning.
   const reckoned = await page.evaluate((key) => {
@@ -3030,7 +3053,7 @@ test("C2l. a fix that crosses 90 s between polls is dimmed by the animation tick
   const opacity = () => page.evaluate((key) => railroads.get(key).marker.options.opacity ?? 1, edge.key);
   expect(await opacity()).toBe(1);
   const polls = await page.evaluate(() => sources.railroads.fetchedAt);
-  await page.clock.runFor(6_000); // past its crossing, and nine seconds before the next poll
+  await advance(page, 6_000); // past its crossing, and nine seconds before the next poll
   expect(await page.evaluate(() => sources.railroads.fetchedAt), "no poll landed").toBe(polls);
   expect(await opacity(), "dimmed on the tick, not at the next poll").toBe(0.45);
   // AND ITS NAME SAYS WHY ON THE SAME TICK: the sweep that dimmed it re-derived its
@@ -3145,7 +3168,7 @@ test("C2m. every other system dims, words and freezes one old observation in a h
 
   // (c) THE GLIDE FROZEN AT THE OBSERVATION'S DEADLINE: ten seconds of animation ticks,
   // and the gliding systems' old vehicles have not moved while their fresh siblings have...
-  await page.clock.runFor(10_000);
+  await advance(page, 10_000);
   const after = await read();
   for (const key of ["subway", "path", "njt"]) expect(after[key].at, `${key} holds still`).toEqual(before[key].at);
   for (const key of ["subwayFresh", "pathFresh"]) expect(after[key].at, `${key} glides`).not.toEqual(before[key].at);
@@ -3214,7 +3237,7 @@ test("C2n. a retained train is drawn as it was before: an LIRR placement stays h
         name: record.marker._a11yName,
       };
     }, KEY);
-  await page.clock.runFor(5_000);
+  await advance(page, 5_000);
   const healthy = await read();
   expect(healthy.provenance).toBe("placed");
   expect(healthy.hollow).toBe(true);
@@ -3236,7 +3259,7 @@ test("C2n. a retained train is drawn as it was before: an LIRR placement stays h
     );
     return json(route, body);
   };
-  await page.clock.runFor(11_000);
+  await advance(page, 11_000);
   await expect.poll(async () => (await read()).provenance).toBe("retained");
   const held = await read();
   expect(held.hollow, "still the glyph that says no GPS").toBe(true);
@@ -3251,7 +3274,7 @@ test("C2n. a retained train is drawn as it was before: an LIRR placement stays h
   expect(held.popup).toContain("showing last known");
   expect(held.name).toMatch(/, showing last known, as of \d+s ago$/);
   // And it holds still from there: its system's freeze is retained_since.
-  await page.clock.runFor(10_000);
+  await advance(page, 10_000);
   const later = await read();
   expect(later.at, "frozen where retention found it").toEqual(held.at);
   expect(later.hollow).toBe(true);

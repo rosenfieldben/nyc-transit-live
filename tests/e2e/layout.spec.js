@@ -17,6 +17,7 @@ const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const { placeView } = require("./views");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 const { expectState } = require("./state");
 
 const HIT_FLOOR = 24;
@@ -126,7 +127,7 @@ for (const [label, viewport] of [
     // Clicking it actually zooms, which is the thing the rider could not do.
     const before = await page.evaluate(() => map.getZoom());
     await page.locator(".leaflet-control-zoom-in").click();
-    await page.clock.runFor(1000); // the zoom is animated and the clock is paused
+    await advance(page, 1000); // the zoom is animated and the clock is paused
     expect(await page.evaluate(() => map.getZoom()), "the map must actually zoom").toBeGreaterThan(before);
   });
 }
@@ -404,7 +405,7 @@ test("A4d. focus parked on the banner's dismiss survives the banner being rebuil
 
   // Same id, new wording: the alerts poll is 60s.
   header = "All subway service suspended while crews clear a disabled train";
-  await page.clock.runFor(65_000);
+  await advance(page, 65_000);
   await expect(page.locator("#alert-banner")).toContainText("All subway service suspended");
 
   await expect(page.locator("#alert-banner-dismiss"), "a rebuilt control must keep focus").toBeFocused();
@@ -446,7 +447,7 @@ test("A4e. a banner rebuild does not GRAB focus from somewhere else", async ({ p
   await page.locator("#stations-search").focus();
   await expect(page.locator("#stations-search")).toBeFocused();
   header = "All subway service suspended while crews clear a disabled train";
-  await page.clock.runFor(65_000);
+  await advance(page, 65_000);
   await expect(page.locator("#alert-banner")).toContainText("All subway service suspended");
   await expect(page.locator("#stations-search"), "the rider was not in the banner").toBeFocused();
 });

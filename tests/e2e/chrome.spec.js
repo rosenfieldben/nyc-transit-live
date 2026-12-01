@@ -16,6 +16,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 
 async function open(page, before) {
   const ctx = await installMocks(page);
@@ -24,7 +25,7 @@ async function open(page, before) {
   await page.clock.pauseAt(new Date(fx.FROZEN_MS));
   await page.goto("/");
   await page.waitForFunction(() => typeof trains !== "undefined" && trains.size === 2 && stationRegistry.length === 14);
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -198,7 +199,7 @@ test("D1e. a healthy day's note is empty, and stays empty across polls", async (
   const note = page.locator("#status");
   await expect(note).toHaveText("");
   await expect(note).not.toHaveClass(/error/);
-  await page.clock.runFor(15_000 * 2 + 1000);
+  await advance(page, 15_000 * 2 + 1000);
   await expect(note).toHaveText("");
   await expect(note).not.toHaveClass(/error/);
   // The clock is what repaints on a healthy page, so the page was alive for those two polls.
@@ -422,13 +423,13 @@ test("D1j. the view presets fly the map and stand down when the rider takes over
      keeps the animation itself in the test: a preset that jumped instead of flying would be
      a design change nobody asked for. */
   await page.locator("#view-region").click();
-  await page.clock.runFor(1200);
+  await advance(page, 1200);
   await expect.poll(async () => (await view()).zoom, { timeout: 5_000 }).toBe(10);
   expect(await view()).toEqual({ lat: 40.79, lng: -73.9, zoom: 10 });
   expect(await pressed()).toEqual(["view-city:false", "view-rail:false", "view-region:true", "names-toggle:true"]);
 
   await page.locator("#view-city").click();
-  await page.clock.runFor(1200);
+  await advance(page, 1200);
   await expect.poll(async () => (await view()).zoom, { timeout: 5_000 }).toBe(13);
   expect(await view()).toEqual({ lat: 40.729, lng: -73.99, zoom: 13 });
   expect(await pressed()).toEqual(["view-city:true", "view-rail:false", "view-region:false", "names-toggle:true"]);

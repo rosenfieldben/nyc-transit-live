@@ -18,6 +18,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 
 const POLL_MS = 15_000;
 
@@ -62,14 +63,14 @@ test.describe("with reduced motion requested", () => {
     // Advance well inside one poll interval. The glide would have moved the train
     // several times over by now: the animation tick runs every TRAIN_TICK_MS and
     // interpolates toward the next stop on every one of them.
-    await page.clock.runFor(POLL_MS - 3000);
+    await advance(page, POLL_MS - 3000);
     const midInterval = await trainAt(page);
     expect(midInterval, "no interpolation between polls under reduced motion").toEqual(start);
 
     // AND THE DATA STILL ARRIVES. This is the half that matters: the gate must not have
     // frozen anything, so when the next poll lands the train is where the feed says.
     // Without this assertion a completely broken map would pass the spec above.
-    await page.clock.runFor(POLL_MS + 2000);
+    await advance(page, POLL_MS + 2000);
     await expect
       .poll(async () => (await trainAt(page)).lat !== start.lat || (await trainAt(page)).lng !== start.lng)
       .toBe(true);
@@ -157,7 +158,7 @@ test("A5d. without the preference, the map still glides, and the clock blinks", 
   expect(await page.evaluate(() => map.options.zoomAnimation)).toBe(true);
 
   const start = await trainAt(page);
-  await page.clock.runFor(3000); // well inside one poll interval
+  await advance(page, 3000); // well inside one poll interval
   const moved = await trainAt(page);
   expect(
     moved.lat !== start.lat || moved.lng !== start.lng,

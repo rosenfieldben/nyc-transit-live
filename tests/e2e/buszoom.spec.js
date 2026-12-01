@@ -22,6 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 const { pressView, placeView } = require("./views");
 
 /* The frozen-clock boot the rest of the suite uses, so a poll happens only when a spec runs the
@@ -44,7 +45,7 @@ async function boot(page) {
   await page.waitForFunction(() => buses.size === 2 && trains.size === 2 && pathTrainRecords.size === 2, null, {
     timeout: 15_000,
   });
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -207,7 +208,7 @@ test("D7c. the band holds through everything that builds a bus's element again",
     });
     return json(route, body);
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await page.waitForFunction(() => buses.size === 3 && buses.get("MTA NYCT_101").latest.route_id === "M14A");
   const probes = await page.evaluate(() =>
     Object.fromEntries([...buses.entries()].map(([id, r]) => [id, r.marker.getElement().dataset.probe ?? null])),
@@ -374,7 +375,7 @@ test("D7h. a fly cut short leaves the band on the zoom the map actually rests at
   const cutShort = async (from, to, ms) => {
     await placeView(page, from);
     await page.locator(`#${to}`).click();
-    await page.clock.runFor(ms);
+    await advance(page, ms);
     return page.evaluate(() => {
       map.stop();
       map.panBy([60, 0], { animate: false });
@@ -448,7 +449,7 @@ test("D7j. the landing view draws every bus and #122's 48 complex names together
     REAL_SUBWAY_STOPS.length,
     { timeout: 20_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
 
   // The landing, untouched: the City preset, pressed, in the hubs band.
   await expect(page.locator("#view-city")).toHaveAttribute("aria-pressed", "true");

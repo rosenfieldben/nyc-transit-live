@@ -13,6 +13,7 @@
 // 502, or a delayed response. Handlers read ctx.overrides at REQUEST time, so a
 // test can mutate it after navigation and have the next poll pick it up.
 const fx = require("./fixtures/api");
+const { instrument } = require("./clock");
 
 // A 1x1 transparent PNG. The basemap tile layer would otherwise reach out to
 // tile.openstreetmap.org; the tiles are decorative and never asserted on, so we
@@ -30,6 +31,10 @@ const json = (route, obj, status = 200) =>
 
 async function installMocks(page) {
   const ctx = { counts: {}, overrides: {}, leaks: [] };
+  // The fetch tracker clock.js settles on (see its header). Here because every hermetic page in
+  // the suite comes through here before its first navigation, and an init script registered
+  // after page.goto would not see the boot's own fetches.
+  await instrument(page);
   const bump = (key) => {
     ctx.counts[key] = (ctx.counts[key] || 0) + 1;
   };
@@ -119,4 +124,17 @@ async function installMocks(page) {
 // used by the empty-feed grace test to walk the clock past FEED_STALE_AFTER_S.
 const emptyFeedAt = (fetchedAt) => (route, fixtures) => json(route, fixtures.envelope([], fetchedAt));
 
-module.exports = { installMocks, json, emptyFeedAt };
+/* A RESPONSE HELD UNTIL THE SPEC LETS IT GO. A spec that needs a fetch still in flight at a moment it
+   chooses awaits `held` in its override and calls `release()` there; a real delay in the mock is real
+   time racing the spec, which under load loses (the flake list's A7g row). One implementation, for
+   every spec that holds a route response (announce A2l's gate and stations A1z2's were each written
+   by hand before it). */
+function latch() {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
+
+module.exports = { installMocks, json, emptyFeedAt, latch };

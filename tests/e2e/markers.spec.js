@@ -13,6 +13,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 const { expectState } = require("./state");
 
 // The poll cadence from map.js. Advancing the frozen clock by more than this drives
@@ -80,7 +81,7 @@ test("A2a. a subway trip whose route changes under the same id is relabeled", as
   expect(first.role).toBe("img");
   expect(first.tabindex).toBeNull();
 
-  await page.clock.runFor(POLL_MS + 1000);
+  await advance(page, POLL_MS + 1000);
   await expect.poll(async () => (await labelOf(page, "subway", "sub-1")).aria).toBe(
     "2 train, next stop Wall St, Southbound, scheduled position, no GPS",
   );
@@ -115,7 +116,7 @@ test("A2b. a bus that turns, and a boat that docks, say so", async ({ page }) =>
   const boatId = await page.evaluate(() => [...ferryBoatRecords.keys()][0]);
   expect((await labelOf(page, "ferry", boatId)).aria).toContain("under way");
 
-  await page.clock.runFor(POLL_MS + 1000);
+  await advance(page, POLL_MS + 1000);
   await expect.poll(async () => (await labelOf(page, "bus", "MTA NYCT_101")).aria).toBe(
     "M15 bus, heading west",
   );
@@ -147,7 +148,7 @@ test("A2c. a PATH train gets its real route name once the route table loads late
   await expect.poll(async () => (await labelOf(page, "path", id)).aria).toContain("PATH route");
 
   // The retry lands the table, and the next poll must pick the name up.
-  await page.clock.runFor(POLL_MS * 3);
+  await advance(page, POLL_MS * 3);
   await expect
     .poll(async () => (await labelOf(page, "path", id)).aria, { timeout: 15_000 })
     .toContain("Newark - World Trade Center");
@@ -212,7 +213,7 @@ test("A2e. no marker is reachable by Tab, and the map container still is", async
   // Leaflet pans with an animation, and the clock is PAUSED for determinism, so the
   // animation has to be driven forward explicitly. Without this the centre is
   // unchanged and the spec would report a missing affordance that is actually there.
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   await expect.poll(async () => page.evaluate(() => map.getCenter().lng)).toBeGreaterThan(before);
 });
 
@@ -260,7 +261,7 @@ test("A2j. an NJT train's label picks up its route name late, and its delay ever
 
   // The retry lands the table: the name must follow, even though route_id never
   // changed, which is the gate A2c's trap is about.
-  await page.clock.runFor(POLL_MS * 2);
+  await advance(page, POLL_MS * 2);
   await expect
     .poll(async () => (await labelOf(page, "njt", "NJ_3800")).aria, { timeout: 15_000 })
     .toContain("Northeast Corridor");
@@ -269,7 +270,7 @@ test("A2j. an NJT train's label picks up its route name late, and its delay ever
   // NOW the delay flips, on a poll where nothing else about the train moves and the
   // icon is not rebuilt. The direction must not be rounded away into "late": NJ
   // Transit does publish early trains.
-  await page.clock.runFor(POLL_MS * 3);
+  await advance(page, POLL_MS * 3);
   await expect
     .poll(async () => (await labelOf(page, "njt", "NJ_3800")).aria, { timeout: 15_000 })
     .toContain("3 min early");

@@ -18,6 +18,7 @@ const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const { expectPopupState } = require("./popup");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 
 async function open(page) {
   await page.clock.install({ time: new Date(fx.FROZEN_MS) });
@@ -222,7 +223,7 @@ test("A3e. focus parked on the cross-link survives a background refresh", async 
   await expect(page.locator(".xlink")).toBeFocused();
 
   // One full poll, which re-renders the popup.
-  await page.clock.runFor(15_000 + 1000);
+  await advance(page, 15_000 + 1000);
 
   const after = await page.evaluate(() => {
     const el = document.activeElement;
@@ -280,7 +281,7 @@ test("A3g. the restored cross-link is the live one, even when the train has move
 
   // The train reaches its next stop, and one poll re-renders the popup around it.
   advanced = true;
-  await page.clock.runFor(15_000 + 1000);
+  await advance(page, 15_000 + 1000);
   await expect(page.locator(".xlink")).toHaveAttribute("data-station-key", "LIRR|13");
 
   const after = await page.evaluate(() => {
@@ -321,7 +322,7 @@ test("A3f. a refresh leaves alone the controls it did not destroy", async ({ pag
   await page.locator(".leaflet-popup-close-button").focus();
   await expect(page.locator(".leaflet-popup-close-button")).toBeFocused();
 
-  await page.clock.runFor(15_000 + 1000);
+  await advance(page, 15_000 + 1000);
 
   const after = await page.evaluate(() => {
     const el = document.activeElement;
@@ -380,7 +381,7 @@ test("A3h. a train drawn between stations gets no link, and gets one once it has
 
   // Thirty seconds on it has glided onto its stop, and the poll that re-renders the
   // popup gives it the link, naming the station it is now drawn on.
-  await page.clock.runFor(30_000 + 1000);
+  await advance(page, 30_000 + 1000);
   await expect(page.locator(".xlink")).toHaveCount(1);
   await expect(page.locator(".xlink")).toHaveAttribute("data-station-key", "LIRR|12");
   const there = await page.evaluate((k) => railroads.get(k).marker.getLatLng(), key);

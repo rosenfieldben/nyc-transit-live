@@ -25,6 +25,7 @@ const { installMocks } = require("./mock");
 const { measureMarkContrast, bestPerFamily } = require("./contrast");
 const { placeView } = require("./views");
 const fx = require("./fixtures/api");
+const { advance } = require("./clock");
 
 const DESKTOP = { width: 1280, height: 720 };
 
@@ -50,7 +51,7 @@ async function open(page) {
     null,
     { timeout: 15_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   /* AT CITY, BECAUSE THAT IS WHERE EVERY FAMILY IS DRAWN (follow-up 1). Bus markers are
      display:none below 13 and the map opens at 12, so every bus reading in this file (the swap's
      fill, the route line against its own bus, D5c's paints, D5d's contrast) was reading a mark no

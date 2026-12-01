@@ -8,7 +8,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test, expect } = require("@playwright/test");
 const fx = require("./fixtures/api");
-const { advance, jump, rawClock, freeze, settle, settleHolding } = require("./clock");
+const { advance, jump, settle, settleHolding, rawClock, freeze } = require("./clock");
 const { installMocks, json, emptyFeedAt, latch } = require("./mock");
 // MR5: a mark is one token when this file pins a popup's markup (popup.js says why).
 const { withoutMarks } = require("./popup");
@@ -90,6 +90,12 @@ async function waitForReady(page) {
       njtStations.getLayers().length === 3 &&
       njtRouteNames.size === 2,
   );
+  // AND EVERY BOOT POLL LANDED, the PATH and ferry ones the counts above do not name included, with
+  // the poll's tail run (the second round). That tail refreshes whatever station popup is open, so a
+  // spec that opened one before it ran (smoke 4, 31 and 32) got a second arrivals fetch it never
+  // asked for: smoke 4 counted two, smoke 31 sat on "Loading arrivals" and smoke 32 waited for ever
+  // on two hung refreshes. settle() waits on the page for every flag and every tracked fetch.
+  await settle(page);
 }
 
 test("1. map boot: every layer populates and the status line shows counts", async ({ page }) => {
@@ -517,6 +523,9 @@ async function waitForPathReady(page) {
       pathRouteLines.getLayers().length === 4 && // 2 routes x 2 direction polylines
       pathRouteNames.size === 2,
   );
+  // And every boot poll landed, the tail that refreshes an open station popup included, as
+  // waitForReady ends: smoke 14 counts its PATH station's arrivals fetches after this.
+  await settle(page);
 }
 
 test("13. PATH boot: lines, stations and trains render; the toggle hides all three layers", async ({ page }) => {
@@ -768,6 +777,8 @@ async function waitForFerryReady(page) {
       ferryRouteLines.getLayers().length === 2 && // 2 routes x 1 modal polyline
       ferryRouteNames.size === 2,
   );
+  // As waitForPathReady: smoke 19 counts its ferry dock's arrivals fetches after this.
+  await settle(page);
 }
 
 test("18. Ferry boot: lines, docks and boats render; the toggle hides all three layers", async ({ page }) => {
@@ -1378,9 +1389,13 @@ test("30. a wedged feed no longer freezes the loop: healthy feeds keep polling, 
   // tick 1 now hits FETCH_DEADLINE_MS (15s) and aborts, surfacing the hung feed's
   // error (its R1 error state) in the status line while last-known markers stay put.
   ctx.overrides.subways = (route, fixtures) => json(route, fixtures.subways());
+  // Every healthy +15 s poll landed before the clock moves on, waited for on the page: a healthy
+  // feed still out when 30b starts would reach its own +30 s deadline inside it, and its
+  // "timed out" would satisfy the assertion below on the wrong feed's behalf.
+  await settleHolding(page, { sources: ["buses"], fetches: 1 });
   await rawClock(page, "30b").runFor(15_000);
   await expect(trainMarkers(page)).toHaveCount(2); // a later tick still polled the healthy feed
-  await expect(status).toContainText("timed out"); // the wedged feed timed out and surfaced it
+  await expect(status).toContainText("buses: timed out"); // the wedged feed timed out and surfaced it
   await expect(status).toHaveClass(/error/);
   await expect(busMarkers(page)).toHaveCount(2); // last-known kept, never blanked
   expect(ctx.counts.subways).toBeGreaterThan(subwayPolls); // the healthy feed kept being polled
@@ -1421,13 +1436,29 @@ test("32. a hung BACKGROUND popup refresh is swallowed and keeps the last-known 
   // reverting to Loading, or showing an error. (If the refresh catch dropped its
   // `if (!refresh)` guard and surfaced the timeout, the "unavailable" assertion fails.)
   ctx.overrides.subwayArrivals = () => new Promise(() => {}); // never fulfills
-  await rawClock(page, "32a").runFor(15_000); // fire the background refresh (it hangs)
+  await rawClock(page, "32a").runFor(15_000); // fire the +15 s poll, whose tail starts the background refresh
+  // THE REFRESH STARTS WHEN THE +15 s POLLS HAVE LANDED, in real time: refreshAll's tail runs after
+  // all six. So wait on the page until it is the one fetch out, started at +15 s, its deadline +30 s.
+  // Without this the polls could land while 32b was already moving the clock, the refresh would
+  // start late, its deadline would fall after +30 s, and the swallow below would never be reached.
+  await settleHolding(page, { fetches: 1 });
+  // AND THE +30 s POLL IS HELD, so its tail (another refresh, a newer request) cannot run before the
+  // abort is handled: if it did, the aborted refresh would return as superseded before the
+  // `if (!refresh)` guard this spec exists for.
+  const nextPoll = latch();
+  ctx.overrides.buses = async (route, fixtures) => {
+    await nextPoll.held;
+    return json(route, fixtures.buses());
+  };
   await rawClock(page, "32b").runFor(15_000); // its fetch hits the deadline and aborts
+  // The abort answered and handled, on the page: the held bus poll is the one fetch left.
+  await settleHolding(page, { sources: ["buses"], fetches: 1 });
 
   await expect(popup(page)).toContainText("Times Sq-42 St"); // still the same station
   await expect(popup(page)).toContainText("Northbound"); // arrivals kept, not blanked
   await expect(popup(page)).not.toContainText("Loading"); // never reverted to the loading state
   await expect(popup(page)).not.toContainText("unavailable"); // a timed-out background refresh stays quiet
+  nextPoll.release();
 });
 
 /* ---- C2 partial-outage contract specs ----------------------------------------

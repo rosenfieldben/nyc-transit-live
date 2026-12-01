@@ -11,7 +11,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, jump, freeze } = require("./clock");
+const { advance, jump, freeze, settle } = require("./clock");
 
 // The dock breakpoint from style.css / stations.js. Desktop Chrome (1280) sits
 // above it, which is why the legacy specs now run with the panel open.
@@ -628,17 +628,31 @@ async function installArrivalsDeck(page) {
       const body = new Promise((resolve) => {
         sendBody = resolve;
       });
-      deck.calls.push({
-        url,
-        headers: (ok, status) => sendHeaders({ ok, status, json: () => body }),
-        body: (payload) => sendBody(payload),
-      });
+      // `read` and `delivered` say the app asked for this body and the spec handed it over, which is
+      // what A1u's read right after deckBody() relies on (the fifth round).
+      const call = { url, read: false, delivered: false };
+      call.headers = (ok, status) =>
+        sendHeaders({
+          ok,
+          status,
+          json: () => {
+            call.read = true;
+            return body;
+          },
+        });
+      call.body = (payload) => {
+        call.delivered = true;
+        sendBody(payload);
+      };
+      deck.calls.push(call);
       return headers;
     };
   });
 }
 
 const deckCallCount = (page) => page.evaluate(() => window.__deck.calls.length);
+const deckState = (page, i) =>
+  page.evaluate((n) => ({ read: window.__deck.calls[n].read, delivered: window.__deck.calls[n].delivered }), i);
 const holdNextArrivals = (page) => page.evaluate(() => {
   window.__deck.holdNext = true;
 });
@@ -692,11 +706,38 @@ test("A1u. a superseded station's error body never overwrites the station on scr
   // AND NOW A's DELAYED 503 BODY LANDS, two selections stale.
   await deckBody(page, 0, { detail: WARMING_DETAIL });
 
-  // SAMPLED, NOT POLLED ONCE. There is no timer between the body resolving and the
-  // render that used to follow it, only a microtask chain, and a single assertion
-  // would pass before the body had been read at all. Each round trip below gives the
-  // page room to run it; under the reverted guard the warming text appears in the
-  // first few. A7g records the same trap in the bus specs.
+  // READ ONCE BEFORE ANY PAGE TIME, THEN SAMPLED AFTER 100 ms OF IT. There is no timer between the
+  // body resolving and the render that used to follow it, only a microtask chain. settle() cannot
+  // see a deck call, so it is not what makes the first read a read of the page after A's
+  // continuation. This is: the app asked for A's body and deckBody() delivered it inside its own
+  // evaluate (checked here), and that microtask chain drains before the evaluate returns (the fifth
+  // round). The first read checks every fact the end of the spec checks, the live region included,
+  // because once a screen reader has spoken a line, rewriting the region does not take it back; so a
+  // render the app would undo on a later frame or timer is seen there. The samples after the 100 ms
+  // see one deferred to a frame or a timer; one made and undone inside the 100 ms is out of reach of
+  // both. Under the reverted guard the warming text is there at the first read. A7g records the same
+  // trap in the bus specs. Both deck calls have landed by now.
+  expect(await deckState(page, 0), "the app read A's body, and the deck delivered it").toEqual({
+    read: true,
+    delivered: true,
+  });
+  await settle(page);
+  expect(
+    await page.evaluate(() => {
+      const panel = document.getElementById("stations-detail");
+      const rows = [...panel.querySelectorAll("ul.station-arrivals li")];
+      return {
+        rows: rows.length,
+        firstRow: rows.length ? rows[0].innerText : null,
+        canal: panel.textContent.includes("Canal St"),
+        warming: panel.textContent.includes("warming up"),
+        panelError,
+        spoken: document.getElementById("stations-announce").innerText,
+      };
+    }),
+    "B's arrivals, B's name and B's announcement must survive A's stale error body (before any page time)",
+  ).toEqual({ rows: 1, firstRow: rowsBefore, canal: true, warming: false, panelError: null, spoken: spokenBefore });
+  await advance(page, 100);
   for (let i = 0; i < 10; i++) {
     expect(
       await detail.locator("ul.station-arrivals li").count(),

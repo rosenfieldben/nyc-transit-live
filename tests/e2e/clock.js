@@ -52,8 +52,9 @@
    A FETCH A TEST HOLDS ON PURPOSE is either a latch (tests/e2e/mock.js), which the tracker counts,
    so settle() would wait on it for ever; or a deck, a spec's own wrapper of window.fetch that answers
    a call without passing it on (stations.spec.js A1u's, busroute.spec.js A7i's), which the tracker
-   never sees, so settle() would return over it and advance() would move the clock past it. Neither
-   spec moves the clock while its deck holds. A test that NEEDS a fetch to stay in flight across a
+   never sees, so settle() would return over it and advance() would move the clock past it. Only A7i
+   moves the clock while its deck holds a call (100 ms), which the call survives: a deck ignores the
+   abort signal, and no deadline is that near. A test that NEEDS a fetch to stay in flight across a
    clock move, or to reach its deadline, is exactly the case this helper exists to forbid by default.
    Those calls use rawClock(page, id), and RAW_CLOCK below is the allowlist: one entry per id, each with
    the reason the call must bypass the helper. tests/clockdiscipline.test.js fails on any other
@@ -272,16 +273,19 @@ const RAW_CLOCK = {
     "settle after it and wait on the wedged fetch for ever.",
   "30b":
     "smoke 30's subject is the wedged bus fetch reaching its fifteen-second deadline while the healthy " +
-    "feeds keep polling; this is the call that carries it there.",
+    "feeds keep polling; this is the call that carries it there, once the spec has seen every healthy " +
+    "+15 s poll land, so the only deadline inside it is the wedged one.",
   "31":
     "smoke 31 wedges a station's arrivals fetch on open and needs it to reach FETCH_DEADLINE_MS, so the " +
     "popup resolves to an error instead of sitting on Loading.",
   "32a":
-    "smoke 32 wedges the arrivals endpoint behind an open popup, and this call fires the background " +
-    "refresh that hangs: advance() would wait on it for ever.",
+    "smoke 32 wedges the arrivals endpoint behind an open popup, and this call fires the +15 s poll whose " +
+    "tail starts the background refresh that hangs: advance() would wait on it for ever. The spec then " +
+    "waits on the page until that refresh is the one fetch out.",
   "32b":
-    "smoke 32's subject is the hung background refresh reaching its deadline and being swallowed; this " +
-    "is the call that carries it there.",
+    "smoke 32's subject is the hung background refresh reaching its +30 s deadline and being swallowed; " +
+    "this call carries it there, with the +30 s bus poll held on a latch so that poll's tail cannot " +
+    "supersede the refresh before its abort is handled.",
   5:
     "smoke 5 holds the superseded subway arrivals on a latch and moves Leaflet's 200 ms popup fade with " +
     "them out: its first half asserts the railroad popup while that fetch is still in flight, and " +

@@ -285,7 +285,6 @@ test("D6c. every system's popup opens, reads and closes in both themes, at deskt
      What this catches is a popup that throws on open, opens with no box, or opens with a box the
      restyle never reached, on a surface nobody thought to check. Fourteen surfaces times two
      themes times two widths. */
-  test.slow();
   await boot(page);
   for (const viewport of [DESKTOP, PHONE]) {
     await page.setViewportSize(viewport);
@@ -471,7 +470,6 @@ test("D6i. every route colour a popup prints as TEXT clears AA on the popup's ow
      would mean re-deriving six different route-colour resolvers here and would break the moment one
      of them legitimately changed. What a rider is owed is 4.5 against the surface the text is
      actually on, so that is what is asserted, and it is what M66 fails. */
-  test.slow();
   await boot(page);
   const measured = [];
   for (const theme of ["light", "dark"]) {

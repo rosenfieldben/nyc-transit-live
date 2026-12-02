@@ -133,10 +133,6 @@ test("A2g. two unchanged refreshes of a healthy page say nothing at all", async 
 });
 
 test("A2h. a new agency-wide alert announces once, as a summary", async ({ page }) => {
-  // The alerts loop runs on its own 60s cadence, so this spec has to drive more
-  // virtual time than the others, and every virtual second also drives animation
-  // frames. The default 30s of real time is not enough headroom for that.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let withAlert = false;
   ctx.overrides.alerts = (route, fixtures) => {

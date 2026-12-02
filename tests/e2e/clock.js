@@ -241,19 +241,31 @@ async function jump(page, ms) {
 /* THE FROZEN-CLOCK BOOT, AND IT IS THE ONLY ONE.
 
    Every spec that pins ages boots with the clock installed and then paused at a frozen instant. It
-   used to install AT that instant and pause at it, and an installed clock runs: one millisecond
-   between the two calls made the pause a step backwards, and Playwright's pauseAt threw "Cannot
-   fast-forward to the past" before page.goto, so no app code had run when the spec failed. It
-   followed load and not code (the flake list's frozen-clock row: 6 of 42 in a families.spec.js
-   repeat at load averages near 50). So the clock is installed one second early, as Playwright's
-   own documentation for pauseAt recommends and D7's boot already did, and paused at the frozen
-   time: a pause forward by up to a second, never backward unless a whole second passes between two
-   consecutive protocol calls. The page has not navigated yet, so nothing of the app's runs in it.
+   used to install AT that instant and pause at it. An installed clock runs, but it catches up
+   with real time only when the page reads it or its own real-time timer fires (a real timer armed
+   at most 100 ms ahead); nothing reads it before page.goto, and pauseAt does not catch up first,
+   so when that timer fired between the two calls the pause was a step backwards and Playwright's
+   pauseAt threw "Cannot fast-forward to the past" before page.goto, so no app code had run when
+   the spec failed (on 1.64.1, with 50 ms between the calls, the old boot threw in 0 of 20 repeats
+   at ordinary load and 2 of 20 at load averages of 16 to 19). It followed load and not code (the flake list's frozen-clock row: 6 of 42 in a
+   families.spec.js repeat at load averages near 50). So the clock is installed early, which is
+   what Playwright's documentation for pauseAt says to do (install at a time slightly before the
+   test time; its own example installs two hours before the pause), and then paused at the frozen
+   time.
+
+   AN HOUR EARLY, NOT A SECOND (the de-flake PR's ruling). The margin is longer than any test's
+   budget, so a gap between the two calls long enough to step the pause backwards has already ended
+   the test on its own budget; with one second, 1300 ms of real time between the calls failed every
+   run (the PR has the witness). It costs the page nothing: the page has not navigated yet, and the
+   pause that reaches a loaded page is replayed as a set-time (playwright-core 1.65.1,
+   lib/coreBundle.js, _replayLogOnce: a pauseAt entry calls _innerSetTime), so the page starts at
+   the frozen time whatever the margin.
 
    ONE FUNCTION, so the next boot cannot be written the old way: tests/clockdiscipline.test.js fails
    on any page.clock call outside this file. `at` is epoch milliseconds (the fixtures' FROZEN_MS). */
+const FREEZE_MARGIN_MS = 3_600_000;
 async function freeze(page, at) {
-  await page.clock.install({ time: new Date(at - 1000) });
+  await page.clock.install({ time: new Date(at - FREEZE_MARGIN_MS) });
   await page.clock.pauseAt(new Date(at));
 }
 

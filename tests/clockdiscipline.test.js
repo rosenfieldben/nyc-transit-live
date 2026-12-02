@@ -335,7 +335,7 @@ test("de-flake: no spec moves the clock except through clock.js or its allowlist
   assert.deepEqual(bad, [], "use advance()/jump() from tests/e2e/clock.js, or rawClock(page, id) with an allowlisted id");
 });
 
-test("de-flake: every boot goes through clock.js, and clock.js boots one second early", async () => {
+test("de-flake: every boot goes through clock.js, and clock.js boots an hour early", async () => {
   // The scan above already fails any clock call outside clock.js; this pins what the two boots in it
   // DO, on a page whose clock records every call, so a call added, dropped or reordered fails here.
   // (Its first draft matched two lines of freeze()'s source, and a call slipped between them, the
@@ -362,7 +362,7 @@ test("de-flake: every boot goes through clock.js, and clock.js boots one second 
   const frozen = recorder();
   await freeze(frozen.page, at);
   assert.ok(frozen.finished(), "freeze() returned with a clock call still running: an await was dropped");
-  assert.deepEqual(frozen.calls, [["install", { time: at - 1000 }], ["pauseAt", at]], "freeze(): install a second early, then pause at the frozen time, and nothing else");
+  assert.deepEqual(frozen.calls, [["install", { time: at - 3_600_000 }], ["pauseAt", at]], "freeze(): install an hour early, then pause at the frozen time, and nothing else");
   const fixed = recorder();
   await fixTime(fixed.page, at);
   assert.ok(fixed.finished(), "fixTime() returned with its clock call still running: an await was dropped");

@@ -1038,7 +1038,6 @@ test("A1v2. an alert appearing for the selected station announces ONCE, and tick
   // announcement would therefore never fire at all. What stands in front of this
   // write instead is a change guard on the alert identities, which is strictly
   // stronger: it cannot fire twice for one change however many ticks carry it.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let suspended = false;
   ctx.overrides.alerts = (route, fixtures) =>
@@ -1168,7 +1167,6 @@ test("A1v4. a qualifier that appears because time passed is spoken exactly once,
   // refreshes and a hundred-odd ticks while the words move from seconds ("as of 95s
   // ago") to minutes ("as of 2m ago"): a guard that compared words would speak again, a
   // tick allowed to speak would speak dozens of times, and either fails this.
-  test.setTimeout(90_000);
   await open(page);
   await selectStation(page, "times");
   await expect(page.locator("#stations-announce")).toContainText("Times Sq");
@@ -1203,7 +1201,6 @@ test("A1v5. a qualifier that appears while every refresh FAILS is spoken once, a
   // they were hearing had gone stale, and never heard the board clear either. A failed
   // background refresh now repaints once, as a non-tick render, and the announcement
   // guard decides: the crossing is spoken once, and the failure itself never.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let failing = false;
   ctx.overrides.subwayArrivals = (route, fixtures) =>
@@ -1248,7 +1245,6 @@ test("A1w2. an alert CLEARING for the selected station is announced too (F11)", 
   // inside a subtree that is replaced every second, so there is no disappearance to
   // perceive, and at 375 the inert map makes this the only surface saying anything.
   // A rider who changed their plan on "this station is closed" is owed the retraction.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let suspended = true;
   ctx.overrides.alerts = (route, fixtures) =>

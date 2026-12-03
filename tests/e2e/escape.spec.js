@@ -26,12 +26,12 @@ const { installMocks, json } = require("./mock");
 const { expectPopupState } = require("./popup");
 const { expectState } = require("./state");
 const fx = require("./fixtures/api");
+const { freeze } = require("./clock");
 
 const PHONE = { width: 375, height: 667 };
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // The STATE these specs need, not a marker count that any fast feed can satisfy;
   // see the witness's own comment in state.js for what the count cost.

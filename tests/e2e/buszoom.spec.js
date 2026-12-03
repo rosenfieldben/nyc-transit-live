@@ -22,29 +22,33 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, freeze } = require("./clock");
 const { pressView, placeView } = require("./views");
 
 /* The frozen-clock boot the rest of the suite uses, so a poll happens only when a spec runs the
    clock to one. That is what lets D7d say a zoom drew the buses WITHOUT a poll.
 
-   INSTALLED ONE SECOND EARLY, AND THAT IS A RACE FIXED RATHER THAN A STYLE. The suite's boots
-   install the clock AT the frozen time and then pause at that same time, and an installed clock
-   runs: if a millisecond passes between the two calls, pauseAt is asked to go backwards and throws
-   "Cannot fast-forward to the past" before the page has even loaded. Measured on this machine at
+   INSTALLED EARLY, AND THAT IS A RACE FIXED RATHER THAN A STYLE. The suite's boots
+   used to install the clock AT the frozen time and then pause at that same time, and an installed
+   clock runs: when its real-time timer (a real timer armed at most 100 ms ahead) fired between the
+   two calls, pauseAt was asked to go backwards and threw "Cannot fast-forward to the past" before the
+   page had even loaded. Measured on this machine at
    load averages of 28 to 56, it failed D7b and D7d in one run of this file and six specs across
-   stations.spec.js and subway.spec.js in one full run. Installing earlier makes the pause always
-   a step forward, which is the order Playwright's own clock examples use; the page loads after
-   the pause either way, so it sees exactly the frozen time. The other boots are recorded in the
-   ledger's flake list rather than edited here. */
+   stations.spec.js and subway.spec.js in one full run. Installing earlier makes the pause a step
+   forward as long as less real time than the margin passes between the two calls, which is the
+   order Playwright's own clock examples use; the page loads after
+   the pause either way, so it sees exactly the frozen time. This boot installed one second early;
+   since the de-flake branch every paused boot in the suite goes through clock.js's freeze(), which
+   installs an hour early (its comment says why an hour), and this one is no longer the only one
+   (a11y.spec.js's fixed, running clock is fixTime(), which has no pause to step backwards). */
 async function boot(page) {
   const ctx = await installMocks(page);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS - 1000) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(() => buses.size === 2 && trains.size === 2 && pathTrainRecords.size === 2, null, {
     timeout: 15_000,
   });
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -207,7 +211,7 @@ test("D7c. the band holds through everything that builds a bus's element again",
     });
     return json(route, body);
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await page.waitForFunction(() => buses.size === 3 && buses.get("MTA NYCT_101").latest.route_id === "M14A");
   const probes = await page.evaluate(() =>
     Object.fromEntries([...buses.entries()].map(([id, r]) => [id, r.marker.getElement().dataset.probe ?? null])),
@@ -374,7 +378,7 @@ test("D7h. a fly cut short leaves the band on the zoom the map actually rests at
   const cutShort = async (from, to, ms) => {
     await placeView(page, from);
     await page.locator(`#${to}`).click();
-    await page.clock.runFor(ms);
+    await advance(page, ms);
     return page.evaluate(() => {
       map.stop();
       map.panBy([60, 0], { animate: false });
@@ -440,15 +444,14 @@ const REAL_SUBWAY_STOPS = require("./fixtures/subway_stops_real.json");
 test("D7j. the landing view draws every bus and #122's 48 complex names together", async ({ page }) => {
   const ctx = await installMocks(page);
   ctx.overrides.subwayStops = (route) => json(route, REAL_SUBWAY_STOPS);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS - 1000) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(
     (want) => buses.size === 2 && stationRegistry.filter((entry) => entry.kind === "subway").length === want,
     REAL_SUBWAY_STOPS.length,
     { timeout: 20_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
 
   // The landing, untouched: the City preset, pressed, in the hubs band.
   await expect(page.locator("#view-city")).toHaveAttribute("aria-pressed", "true");

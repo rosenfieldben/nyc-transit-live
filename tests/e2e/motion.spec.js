@@ -18,31 +18,23 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, freeze } = require("./clock");
+const { expectState } = require("./state");
 
 const POLL_MS = 15_000;
 
 async function open(page, { reduce = false } = {}) {
   if (reduce) await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
-  /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
-     every spec that calls it then reads a VEHICLE registry, so the count is standing in for
-     "the vehicles have landed". MR3 broke that stand-in: it turned the LIRR, Metro-North and
-     NJ Transit STATIONS into markers, so five station icons now exist before any vehicle poll
-     has answered and `> 5` can be satisfied with a single vehicle of any kind on the page.
-     crosslink.spec.js A3a went red in CI on exactly that, with "the fixture must contain a
-     placed railroad train" over an empty `railroads`. `:not(.rail-stn-marker)` is the class
-     every rail station icon carries and no vehicle does, so the sentinel means again what it
-     was written to mean, and slightly more than it did: three NJ Transit station squares had
-     been counted as vehicles since 15c. */
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(() => document.querySelectorAll(".leaflet-marker-icon:not(.rail-stn-marker)").length),
-      { timeout: 15_000 },
-    )
-    .toBeGreaterThan(5);
+  /* THE VEHICLE REGISTRIES THEMSELVES, NOT A COUNT OF ICONS (the de-flake branch's second round).
+     This counted vehicle icons past five, and every spec that calls it then reads ONE registry once
+     (a bus, a subway train). MR3 round 4 had already narrowed the count to vehicles, after
+     crosslink.spec.js A3a went red in CI over an empty `railroads`; but the stock fixture draws
+     fifteen vehicles, so six of any kind met it with the registry a spec reads still empty, which is
+     a11y A1y's race in this file. escape, markers and vanish already wait on state.js's witness;
+     this does too, with the fifteen seconds the count had. */
+  await expectState(page, "every vehicle system loaded", "opening the map", { timeout: 15_000 });
 }
 
 // One subway train's screen position, which is what the glide moves between polls.
@@ -62,14 +54,14 @@ test.describe("with reduced motion requested", () => {
     // Advance well inside one poll interval. The glide would have moved the train
     // several times over by now: the animation tick runs every TRAIN_TICK_MS and
     // interpolates toward the next stop on every one of them.
-    await page.clock.runFor(POLL_MS - 3000);
+    await advance(page, POLL_MS - 3000);
     const midInterval = await trainAt(page);
     expect(midInterval, "no interpolation between polls under reduced motion").toEqual(start);
 
     // AND THE DATA STILL ARRIVES. This is the half that matters: the gate must not have
     // frozen anything, so when the next poll lands the train is where the feed says.
     // Without this assertion a completely broken map would pass the spec above.
-    await page.clock.runFor(POLL_MS + 2000);
+    await advance(page, POLL_MS + 2000);
     await expect
       .poll(async () => (await trainAt(page)).lat !== start.lat || (await trainAt(page)).lng !== start.lng)
       .toBe(true);
@@ -86,10 +78,12 @@ test.describe("with reduced motion requested", () => {
       const out = {};
       for (const cls of ["bus-marker", "ferry-marker"]) {
         const el = document.querySelector(`.${cls} svg`);
-        if (el) out[cls] = getComputedStyle(el).transitionDuration;
+        // Absent is recorded, not skipped, as layout A4b's sample (the third round).
+        out[cls] = el ? getComputedStyle(el).transitionDuration : null;
       }
       return out;
     });
+    expect(Object.keys(transitions).filter((cls) => transitions[cls] === null), "each family is drawn, so it is measured").toEqual([]);
     for (const [cls, duration] of Object.entries(transitions)) {
       expect(parseFloat(duration), `${cls} must not transition`).toBe(0);
     }
@@ -157,7 +151,7 @@ test("A5d. without the preference, the map still glides, and the clock blinks", 
   expect(await page.evaluate(() => map.options.zoomAnimation)).toBe(true);
 
   const start = await trainAt(page);
-  await page.clock.runFor(3000); // well inside one poll interval
+  await advance(page, 3000); // well inside one poll interval
   const moved = await trainAt(page);
   expect(
     moved.lat !== start.lat || moved.lng !== start.lng,
@@ -184,6 +178,7 @@ test.describe("with reduced motion requested, the map itself", () => {
     await installMocks(page);
     await open(page, { reduce: true });
 
+    await expectState(page, "the subway stations registered", "the spec looks a subway station up");
     const result = await page.evaluate(() => {
       // A station dot close enough to the top edge that its popup must auto-pan.
       const entry = stationRegistry.find((row) => row.key.startsWith("subway|"));
@@ -253,6 +248,7 @@ test.describe("with reduced motion requested, the map itself", () => {
     await installMocks(page);
     await open(page);
 
+    await expectState(page, "the subway stations registered", "the spec looks a subway station up");
     const result = await page.evaluate(() => {
       const entry = stationRegistry.find((row) => row.key.startsWith("subway|"));
       map.setView([entry.lat, entry.lon], map.getZoom(), { animate: false });
@@ -293,6 +289,7 @@ test.describe("with reduced motion requested, the map itself", () => {
     await installMocks(page);
     await open(page, { reduce: true });
 
+    await expectState(page, "the subway stations registered", "the spec looks a subway station up");
     const result = await page.evaluate(() => {
       const entry = stationRegistry.find((row) => row.key.startsWith("subway|"));
       if (entry.layer && map.hasLayer(entry.layer)) map.removeLayer(entry.layer);
@@ -325,6 +322,7 @@ test("A5h. without the preference, that same panel pan is animated", async ({ pa
   // animation and has NOT arrived, A5g's has arrived and is not animating.
   await installMocks(page);
   await open(page);
+  await expectState(page, "the subway stations registered", "the spec looks a subway station up");
   const result = await page.evaluate(() => {
     const entry = stationRegistry.find((row) => row.key.startsWith("subway|"));
     if (entry.layer && map.hasLayer(entry.layer)) map.removeLayer(entry.layer);

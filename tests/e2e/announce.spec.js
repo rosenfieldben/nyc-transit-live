@@ -13,15 +13,15 @@
 // Same hermetic harness as the rest of the suite.
 
 const { test, expect } = require("@playwright/test");
-const { installMocks, json } = require("./mock");
+const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, rawClock, freeze } = require("./clock");
 
 const POLL_MS = 15_000;
 const ALERT_POLL_MS = 60_000;
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
      every spec that calls it then reads a VEHICLE registry, so the count is standing in for
@@ -87,7 +87,7 @@ test("A2f. a feed going stale announces once, and then stays quiet", async ({ pa
   expect(await announcements(page)).toEqual([]);
 
   stale = true;
-  await page.clock.runFor(POLL_MS + 2000);
+  await advance(page, POLL_MS + 2000);
 
   await expect.poll(async () => (await announcements(page)).length).toBeGreaterThan(0);
   const spoken = await announcements(page);
@@ -97,7 +97,7 @@ test("A2f. a feed going stale announces once, and then stays quiet", async ({ pa
   // AND THEN SILENCE. The system is still degraded and getting older on every poll and
   // every animation tick; none of that is news.
   const afterFirst = spoken.length;
-  await page.clock.runFor(POLL_MS * 2 + 2000);
+  await advance(page, POLL_MS * 2 + 2000);
   expect(await announcements(page), "a degraded system getting older is not news").toHaveLength(afterFirst);
   expect(afterFirst, "one transition, one announcement").toBe(1);
 });
@@ -123,7 +123,7 @@ test("A2g. two unchanged refreshes of a healthy page say nothing at all", async 
   const note = () => page.locator("#status").textContent();
   const beforeClock = await clock();
   expect(await note(), "a healthy page's note starts empty").toBe("");
-  await page.clock.runFor(POLL_MS * 2 + 2000);
+  await advance(page, POLL_MS * 2 + 2000);
 
   // The visible chrome really did repaint, or this spec proves nothing.
   expect(await clock(), "the clock must actually have repainted").not.toBe(beforeClock);
@@ -133,10 +133,6 @@ test("A2g. two unchanged refreshes of a healthy page say nothing at all", async 
 });
 
 test("A2h. a new agency-wide alert announces once, as a summary", async ({ page }) => {
-  // The alerts loop runs on its own 60s cadence, so this spec has to drive more
-  // virtual time than the others, and every virtual second also drives animation
-  // frames. The default 30s of real time is not enough headroom for that.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let withAlert = false;
   ctx.overrides.alerts = (route, fixtures) => {
@@ -166,7 +162,7 @@ test("A2h. a new agency-wide alert announces once, as a summary", async ({ page 
   expect(await announcements(page)).toEqual([]);
 
   withAlert = true;
-  await page.clock.runFor(ALERT_POLL_MS + 2000);
+  await advance(page, ALERT_POLL_MS + 2000);
 
   await expect.poll(async () => (await announcements(page)).length).toBe(1);
   // A SUMMARY, NOT THE BODY. The strip carries the wording.
@@ -177,7 +173,7 @@ test("A2h. a new agency-wide alert announces once, as a summary", async ({ page 
   // the strip on every 15s map poll (that is how the freshness marker appears without
   // waiting for the alerts loop), so two map cycles exercise the repeat path without
   // paying for another full alerts poll.
-  await page.clock.runFor(POLL_MS * 2 + 2000);
+  await advance(page, POLL_MS * 2 + 2000);
   // Counted BY KIND, not in total. Driving this much virtual time against fixtures
   // whose fetched_at is fixed also carries every feed past the staleness threshold, so
   // the page legitimately says "Live data delayed" as well. That announcement is
@@ -304,7 +300,7 @@ test("A2l. a status change the animation tick finds mid-poll joins that poll's o
   const ctx = await installMocks(page);
   let subwayGate = null;
   ctx.overrides.subways = async (route, fixtures) => {
-    if (subwayGate) await subwayGate;
+    if (subwayGate) await subwayGate.held;
     return json(route, fixtures.subways());
   };
   const world = { withheld: false };
@@ -312,13 +308,10 @@ test("A2l. a status change the animation tick finds mid-poll joins that poll's o
   // The clock was paused at load, so no tick has run yet: run a few, so the animation loop
   // has recorded Metro-North in its stale set and can notice it leave. Saying nothing,
   // since the load already knew it.
-  await page.clock.runFor(200);
+  await advance(page, 200);
   await watchBatches(page);
 
-  let releaseSubway = null;
-  subwayGate = new Promise((resolve) => {
-    releaseSubway = resolve;
-  });
+  subwayGate = latch();
   world.withheld = true;
   await page.evaluate(() => {
     window.__poll = refreshAll();
@@ -327,9 +320,9 @@ test("A2l. a status change the animation tick finds mid-poll joins that poll's o
   await expect.poll(() => page.evaluate((key) => railroads.has(key), WITHHELD_KEY)).toBe(false);
   expect(await page.evaluate(() => document.activeElement.id), "the focus move is not held").toBe("map");
   // ...and the animation tick runs while the subway's is still out.
-  await page.clock.runFor(300);
+  await rawClock(page, "A2l").runFor(300);
   expect(await batches(page), "nothing is spoken while the poll is rendering").toEqual([]);
-  releaseSubway();
+  subwayGate.release();
   subwayGate = null;
   await page.evaluate(() => window.__poll);
   await expect.poll(() => batches(page)).not.toEqual([]);

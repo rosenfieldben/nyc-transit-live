@@ -24,11 +24,11 @@ const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const { expectPopupState } = require("./popup");
 const fx = require("./fixtures/api");
+const { freeze } = require("./clock");
 const { expectState } = require("./state");
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // The STATE these specs need, not a marker count. Four of them read
   // `[...railroads.keys()][0]` on the next line, and a count of five is satisfied by

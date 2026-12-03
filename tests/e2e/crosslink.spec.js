@@ -18,10 +18,20 @@ const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const { expectPopupState } = require("./popup");
 const fx = require("./fixtures/api");
+const { advance, freeze } = require("./clock");
+const { expectState, crossLinkedRailroadKey } = require("./state");
+
+/* THE TRAIN WITH THE LINK, through state.js's one function for the cross-link's whole gate: at its
+   station, AND its station in the registry. open() waits for the trains, not for the railroad stops,
+   and nothing redraws an open railroad popup when its station registers (the second round), so a
+   spec about the link waits for the gate first. */
+async function linkedTrain(page, note) {
+  await expectState(page, "a railroad whose popup links its station", note);
+  return page.evaluate(crossLinkedRailroadKey);
+}
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
      every spec that calls it then reads a VEHICLE registry, so the count is standing in for
@@ -73,19 +83,18 @@ test("A3a. a railroad train parked on its station links to that station's arriva
   // what the placement decode emits on a train's first poll: it is drawn at the station
   // its stop_id names, on top of the station dot. That stop_id is also the only station
   // identity in the payload, and it is what the link resolves through: no distance
-  // math, no nearest-station guess. Selected by the app's own predicate
-  // (railroadAtItsStation, 6.3), so this spec cannot drift from what the app links.
+  // math, no nearest-station guess. Selected by the app's own gate (railroadAtItsStation,
+  // 6.3, and the registry crossLinkHtml reads), so this spec cannot drift from what the app links.
   await installMocks(page);
   await open(page);
 
   // Open the placed train's popup by clicking its marker directly, which is what a
   // rider does when the train is covering the station.
-  const placed = await page.evaluate(() => {
-    for (const [key, record] of railroads) {
-      if (railroadAtItsStation(record.latest)) return { key, stop: record.latest.stop_id, system: record.latest.system };
-    }
-    return null;
-  });
+  const placed = await page.evaluate((key) => {
+    if (key === null) return null;
+    const t = railroads.get(key).latest;
+    return { key, stop: t.stop_id, system: t.system };
+  }, await linkedTrain(page, "A3a opens that train"));
   expect(placed, "the fixture must contain a placed railroad train").not.toBeNull();
   await page.evaluate((key) => railroads.get(key).marker.openPopup(), placed.key);
 
@@ -108,10 +117,7 @@ test("A3b. the cross-link works from the keyboard, and lands focus in the statio
   await installMocks(page);
   await open(page);
 
-  const placed = await page.evaluate(() => {
-    for (const [key, record] of railroads) if (railroadAtItsStation(record.latest)) return key;
-    return null;
-  });
+  const placed = await linkedTrain(page, "the spec opens that train");
   await page.evaluate((key) => railroads.get(key).marker.openPopup(), placed);
   const before = await popupText(page);
   expect(before).toContain("Train");
@@ -145,6 +151,9 @@ test("A3c. a vehicle that names no station gets no link at all", async ({ page }
   // arrivals with nothing on screen to contradict them.
   await installMocks(page);
   await open(page);
+  // The railroad stops registered first: until they are, crossLinkHtml draws no link for ANY train,
+  // so "no link" would hold for a reason that is not this spec's (the third round).
+  await expectState(page, "the railroad stations registered", "A3c's no-link has to be about the train");
 
   const gps = await page.evaluate(() => {
     for (const [key, record] of railroads) {
@@ -213,16 +222,13 @@ test("A3e. focus parked on the cross-link survives a background refresh", async 
   await installMocks(page);
   await open(page);
 
-  const placed = await page.evaluate(() => {
-    for (const [key, record] of railroads) if (railroadAtItsStation(record.latest)) return key;
-    return null;
-  });
+  const placed = await linkedTrain(page, "the spec opens that train");
   await page.evaluate((key) => railroads.get(key).marker.openPopup(), placed);
   await page.locator(".xlink").focus();
   await expect(page.locator(".xlink")).toBeFocused();
 
   // One full poll, which re-renders the popup.
-  await page.clock.runFor(15_000 + 1000);
+  await advance(page, 15_000 + 1000);
 
   const after = await page.evaluate(() => {
     const el = document.activeElement;
@@ -269,10 +275,7 @@ test("A3g. the restored cross-link is the live one, even when the train has move
   };
   await open(page);
 
-  const placed = await page.evaluate(() => {
-    for (const [key, record] of railroads) if (railroadAtItsStation(record.latest)) return key;
-    return null;
-  });
+  const placed = await linkedTrain(page, "the spec opens that train");
   await page.evaluate((key) => railroads.get(key).marker.openPopup(), placed);
   await expect(page.locator(".xlink")).toHaveAttribute("data-station-key", "LIRR|12");
   await page.locator(".xlink").focus();
@@ -280,7 +283,7 @@ test("A3g. the restored cross-link is the live one, even when the train has move
 
   // The train reaches its next stop, and one poll re-renders the popup around it.
   advanced = true;
-  await page.clock.runFor(15_000 + 1000);
+  await advance(page, 15_000 + 1000);
   await expect(page.locator(".xlink")).toHaveAttribute("data-station-key", "LIRR|13");
 
   const after = await page.evaluate(() => {
@@ -321,7 +324,7 @@ test("A3f. a refresh leaves alone the controls it did not destroy", async ({ pag
   await page.locator(".leaflet-popup-close-button").focus();
   await expect(page.locator(".leaflet-popup-close-button")).toBeFocused();
 
-  await page.clock.runFor(15_000 + 1000);
+  await advance(page, 15_000 + 1000);
 
   const after = await page.evaluate(() => {
     const el = document.activeElement;
@@ -369,6 +372,8 @@ test("A3h. a train drawn between stations gets no link, and gets one once it has
     return json(route, body);
   };
   await open(page);
+  // As A3c: the stops registered, so the missing link is the train's position and not the registry.
+  await expectState(page, "the railroad stations registered", "A3h's no-link has to be about the train");
   const key = "LIRR|lirr-placed-1";
   await page.evaluate((k) => railroads.get(k).marker.openPopup(), key);
   await expect.poll(() => popupText(page)).toContain("estimated from a prediction");
@@ -380,7 +385,7 @@ test("A3h. a train drawn between stations gets no link, and gets one once it has
 
   // Thirty seconds on it has glided onto its stop, and the poll that re-renders the
   // popup gives it the link, naming the station it is now drawn on.
-  await page.clock.runFor(30_000 + 1000);
+  await advance(page, 30_000 + 1000);
   await expect(page.locator(".xlink")).toHaveCount(1);
   await expect(page.locator(".xlink")).toHaveAttribute("data-station-key", "LIRR|12");
   const there = await page.evaluate((k) => railroads.get(k).marker.getLatLng(), key);

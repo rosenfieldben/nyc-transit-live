@@ -9,8 +9,9 @@
 // and the basemap tiles, so nothing leaves the machine.
 
 const { test, expect } = require("@playwright/test");
-const { installMocks, json } = require("./mock");
+const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, jump, freeze, settle } = require("./clock");
 
 // The dock breakpoint from style.css / stations.js. Desktop Chrome (1280) sits
 // above it, which is why the legacy specs now run with the panel open.
@@ -37,8 +38,7 @@ async function awaitRegistry(page, atLeast = 6) {
 // timestamp a spec invents must therefore be expressed in FIXTURE time too.
 async function open(page, { install = true } = {}) {
   const ctx = install ? await installMocks(page) : null;
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   return ctx;
@@ -344,7 +344,7 @@ test("A1m. reopening the panel never presents the old arrivals as current", asyn
   await expect(page.locator("#stations-panel")).toBeHidden();
   // Ten minutes pass with the panel closed. The arrivals fixture is fixed, so on
   // reopen the SAME payload is now ten minutes old: that is the point.
-  await page.clock.fastForward(600_000);
+  await jump(page, 600_000);
   await page.locator("#stations-toggle").click();
   await expect(page.locator("#stations-panel")).toBeVisible();
 
@@ -386,8 +386,7 @@ test("A1p. switching to a feedless station stops the tick, so no tick can speak"
   const ctx = await installMocks(page);
   ctx.overrides.airtrain = (route, fixtures) => json(route, fixtures.airtrain());
   const BAND_EDGE = Date.UTC(2026, 6, 2, 14, 59, 30); // 10:59:30 America/New_York
-  await page.clock.install({ time: new Date(BAND_EDGE) });
-  await page.clock.pauseAt(new Date(BAND_EDGE));
+  await freeze(page, BAND_EDGE);
   await page.goto("/");
   await awaitRegistry(page);
 
@@ -409,7 +408,7 @@ test("A1p. switching to a feedless station stops the tick, so no tick can speak"
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   });
   const spokenBefore = await page.locator("#stations-announce").innerText();
-  await page.clock.runFor(45_000);
+  await advance(page, 45_000);
   expect(await page.locator("#stations-announce").innerText(), "no tick may write the live region").toBe(
     spokenBefore,
   );
@@ -484,7 +483,7 @@ test("A1r. two refresh cycles of unchanged data produce not one extra announceme
   // 31 seconds covers two full 15s background refresh cycles AND 31 countdown ticks,
   // so both repeat paths are on trial at once: the tick that must never speak, and the
   // refresh whose payload is byte-identical every time (the mock serves one fixture).
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
 
   // The countdowns MUST have moved, or this spec proves nothing: a page where nothing
   // repainted would trivially report zero announcements.
@@ -629,17 +628,31 @@ async function installArrivalsDeck(page) {
       const body = new Promise((resolve) => {
         sendBody = resolve;
       });
-      deck.calls.push({
-        url,
-        headers: (ok, status) => sendHeaders({ ok, status, json: () => body }),
-        body: (payload) => sendBody(payload),
-      });
+      // `read` and `delivered` say the app asked for this body and the spec handed it over, which is
+      // what A1u's read right after deckBody() relies on (the fifth round).
+      const call = { url, read: false, delivered: false };
+      call.headers = (ok, status) =>
+        sendHeaders({
+          ok,
+          status,
+          json: () => {
+            call.read = true;
+            return body;
+          },
+        });
+      call.body = (payload) => {
+        call.delivered = true;
+        sendBody(payload);
+      };
+      deck.calls.push(call);
       return headers;
     };
   });
 }
 
 const deckCallCount = (page) => page.evaluate(() => window.__deck.calls.length);
+const deckState = (page, i) =>
+  page.evaluate((n) => ({ read: window.__deck.calls[n].read, delivered: window.__deck.calls[n].delivered }), i);
 const holdNextArrivals = (page) => page.evaluate(() => {
   window.__deck.holdNext = true;
 });
@@ -693,11 +706,38 @@ test("A1u. a superseded station's error body never overwrites the station on scr
   // AND NOW A's DELAYED 503 BODY LANDS, two selections stale.
   await deckBody(page, 0, { detail: WARMING_DETAIL });
 
-  // SAMPLED, NOT POLLED ONCE. There is no timer between the body resolving and the
-  // render that used to follow it, only a microtask chain, and a single assertion
-  // would pass before the body had been read at all. Each round trip below gives the
-  // page room to run it; under the reverted guard the warming text appears in the
-  // first few. A7g records the same trap in the bus specs.
+  // READ ONCE BEFORE ANY PAGE TIME, THEN SAMPLED AFTER 100 ms OF IT. There is no timer between the
+  // body resolving and the render that used to follow it, only a microtask chain. settle() cannot
+  // see a deck call, so it is not what makes the first read a read of the page after A's
+  // continuation. This is: the app asked for A's body and deckBody() delivered it inside its own
+  // evaluate (checked here), and that microtask chain drains before the evaluate returns (the fifth
+  // round). The first read checks every fact the end of the spec checks, the live region included,
+  // because once a screen reader has spoken a line, rewriting the region does not take it back; so a
+  // render the app would undo on a later frame or timer is seen there. The samples after the 100 ms
+  // see one deferred to a frame or a timer; one made and undone inside the 100 ms is out of reach of
+  // both. Under the reverted guard the warming text is there at the first read. A7g records the same
+  // trap in the bus specs. Both deck calls have landed by now.
+  expect(await deckState(page, 0), "the app read A's body, and the deck delivered it").toEqual({
+    read: true,
+    delivered: true,
+  });
+  await settle(page);
+  expect(
+    await page.evaluate(() => {
+      const panel = document.getElementById("stations-detail");
+      const rows = [...panel.querySelectorAll("ul.station-arrivals li")];
+      return {
+        rows: rows.length,
+        firstRow: rows.length ? rows[0].innerText : null,
+        canal: panel.textContent.includes("Canal St"),
+        warming: panel.textContent.includes("warming up"),
+        panelError,
+        spoken: document.getElementById("stations-announce").innerText,
+      };
+    }),
+    "B's arrivals, B's name and B's announcement must survive A's stale error body (before any page time)",
+  ).toEqual({ rows: 1, firstRow: rowsBefore, canal: true, warming: false, panelError: null, spoken: spokenBefore });
+  await advance(page, 100);
   for (let i = 0; i < 10; i++) {
     expect(
       await detail.locator("ul.station-arrivals li").count(),
@@ -744,8 +784,7 @@ test("A1u. a superseded station's error body never overwrites the station on scr
 async function openWithAlerts(page, body) {
   const ctx = await installMocks(page);
   ctx.overrides.alerts = (route) => json(route, body);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -812,8 +851,7 @@ test("A1w. the panel shows the alert when the arrivals FAIL (F11)", async ({
   ctx.overrides.alerts = (route) => json(route, { ...fx.alerts(), alerts: fx.stationAlertList() });
   ctx.overrides.subwayArrivals = (route) =>
     json(route, { detail: "Feed cache is warming up; try again in a few seconds." }, 503);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -839,18 +877,14 @@ test("A1z2. the panel shows the alert while the arrivals are still IN FLIGHT (F1
   // The arrivals response is HELD rather than delayed by a timer: the page clock is
   // paused, so a timer-based delay would never fire and the spec would hang instead of
   // measuring anything.
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
-  });
+  const { held, release } = latch();
   const ctx = await installMocks(page);
   ctx.overrides.alerts = (route) => json(route, { ...fx.alerts(), alerts: fx.stationAlertList() });
   ctx.overrides.subwayArrivals = async (route) => {
     await held;
     return json(route, fx.subwayArrivals());
   };
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -884,8 +918,7 @@ test("A1x. an NJ Transit station shows its alert in both surfaces, through a FLA
   const ctx = await installMocks(page);
   ctx.overrides.alerts = (route) => json(route, { ...fx.alerts(), alerts: fx.stationAlertList() });
   ctx.overrides.njtArrivals = (route) => json(route, fx.njtArrivalsHoboken());
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
   await page.waitForFunction(
@@ -959,7 +992,7 @@ test("A1z. a station with no matched alert still gets the hedge when its source 
       frozenAt: fx.FROZEN_S,
       retainedSince: null,
     }));
-  await page.clock.fastForward(310_000);
+  await jump(page, 310_000);
   await page.evaluate(() => loadAlerts());
   await page.evaluate(() => renderStationDetail({ tick: true }));
   await expect(panelAlerts(page)).toHaveCount(0); // still nothing matched here
@@ -1005,7 +1038,6 @@ test("A1v2. an alert appearing for the selected station announces ONCE, and tick
   // announcement would therefore never fire at all. What stands in front of this
   // write instead is a change guard on the alert identities, which is strictly
   // stronger: it cannot fire twice for one change however many ticks carry it.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let suspended = false;
   ctx.overrides.alerts = (route, fixtures) =>
@@ -1020,12 +1052,12 @@ test("A1v2. an alert appearing for the selected station announces ONCE, and tick
   await watchPanelAnnouncements(page);
   // Thirty-one seconds of ticks and two background refreshes with NO alert: the
   // silence half, on trial first.
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   expect(await panelSpeech(page), "quiet while nothing changed").toEqual([]);
 
   // The suspension appears on the next alerts poll (60s cadence).
   suspended = true;
-  await page.clock.runFor(60_000 + 2_000);
+  await advance(page, 60_000 + 2_000);
 
   await expect(panelAlerts(page)).toHaveCount(2);
   // TWO alerts land in the same poll (a stop suspension and a route suspension), and
@@ -1042,7 +1074,7 @@ test("A1v2. an alert appearing for the selected station announces ONCE, and tick
 
   // And it does not repeat: another half minute of ticks over the SAME alert set.
   const before = (await alertSpeechLines(page)).length;
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   expect(
     (await alertSpeechLines(page)).length - before,
     "an unchanged alert set never speaks again",
@@ -1093,12 +1125,12 @@ test("A1v3. a lagging contributor's qualifier is announced ONCE, and its words m
   await expect(nTrain).toHaveCount(1);
 
   await watchPanelAnnouncements(page);
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   expect(await panelSpeech(page), "quiet while nothing changed").toEqual([]);
 
   // The next background refresh brings the lagging group.
   lagging = true;
-  await page.clock.runFor(16_000);
+  await advance(page, 16_000);
   await expect(nTrain).toContainText(/, as of 10m ago$/);
   for (const route of ["1", "2"]) {
     await expect(rows.filter({ hasText: new RegExp(`^${route} train`) }).first()).not.toContainText("as of");
@@ -1113,7 +1145,7 @@ test("A1v3. a lagging contributor's qualifier is announced ONCE, and its words m
 
   // Thirty more seconds: thirty ticks and two refreshes over the same lagging row, its
   // words moving from 10m to 11m. Not one more write.
-  await page.clock.runFor(31_000);
+  await advance(page, 31_000);
   await expect(nTrain).toContainText(/, as of 11m ago$/);
   expect(await panelSpeech(page), "its age counting up is not news").toHaveLength(1);
 });
@@ -1135,16 +1167,15 @@ test("A1v4. a qualifier that appears because time passed is spoken exactly once,
   // refreshes and a hundred-odd ticks while the words move from seconds ("as of 95s
   // ago") to minutes ("as of 2m ago"): a guard that compared words would speak again, a
   // tick allowed to speak would speak dozens of times, and either fails this.
-  test.setTimeout(90_000);
   await open(page);
   await selectStation(page, "times");
   await expect(page.locator("#stations-announce")).toContainText("Times Sq");
   await watchPanelAnnouncements(page);
 
-  await page.clock.runFor(60_000);
+  await advance(page, 60_000);
   expect(await panelSpeech(page), "quiet while every row is current").toEqual([]);
 
-  await page.clock.runFor(62_000);
+  await advance(page, 62_000);
   const first = page.locator("#stations-detail ul.station-arrivals li").first();
   await expect(first).toContainText(/, as of 2m ago$/);
   await expect
@@ -1156,7 +1187,7 @@ test("A1v4. a qualifier that appears because time passed is spoken exactly once,
   expect(speech[0]).toMatch(/as of \d+(s|m) ago/);
 
   // And a further refresh and fifteen ticks over the same qualifier say nothing more.
-  await page.clock.runFor(16_000);
+  await advance(page, 16_000);
   expect(await panelSpeech(page), "its age counting up is not news").toHaveLength(1);
 });
 
@@ -1170,7 +1201,6 @@ test("A1v5. a qualifier that appears while every refresh FAILS is spoken once, a
   // they were hearing had gone stale, and never heard the board clear either. A failed
   // background refresh now repaints once, as a non-tick render, and the announcement
   // guard decides: the crossing is spoken once, and the failure itself never.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let failing = false;
   ctx.overrides.subwayArrivals = (route, fixtures) =>
@@ -1185,11 +1215,11 @@ test("A1v5. a qualifier that appears while every refresh FAILS is spoken once, a
   // Every refresh from here on fails. A minute of it over rows that are still current:
   // each failure repaints, the guard finds nothing new, and nothing is said.
   failing = true;
-  await page.clock.runFor(60_000);
+  await advance(page, 60_000);
   expect(await panelSpeech(page), "a failed refresh over current rows says nothing").toEqual([]);
 
   // The rows cross 90 s about 85 s in, on a tick; the next failed refresh speaks it.
-  await page.clock.runFor(32_000);
+  await advance(page, 32_000);
   const rows = page.locator("#stations-detail ul.station-arrivals li");
   await expect(rows.first()).toContainText(/, as of \d+(s|m) ago$/);
   await expect
@@ -1203,7 +1233,7 @@ test("A1v5. a qualifier that appears while every refresh FAILS is spoken once, a
 
   // The failures go on and the words move from seconds to minutes; nothing more is said,
   // and the last-known rows are still there, never blanked.
-  await page.clock.runFor(46_000);
+  await advance(page, 46_000);
   expect(await panelSpeech(page), "its age counting up is not news").toHaveLength(1);
   await expect(rows).toHaveCount(3);
   await expect(page.locator("#stations-detail")).not.toContainText("warming");
@@ -1215,7 +1245,6 @@ test("A1w2. an alert CLEARING for the selected station is announced too (F11)", 
   // inside a subtree that is replaced every second, so there is no disappearance to
   // perceive, and at 375 the inert map makes this the only surface saying anything.
   // A rider who changed their plan on "this station is closed" is owed the retraction.
-  test.setTimeout(90_000);
   const ctx = await installMocks(page);
   let suspended = true;
   ctx.overrides.alerts = (route, fixtures) =>
@@ -1227,7 +1256,7 @@ test("A1w2. an alert CLEARING for the selected station is announced too (F11)", 
   await watchPanelAnnouncements(page);
 
   suspended = false;
-  await page.clock.runFor(60_000 + 2_000);
+  await advance(page, 60_000 + 2_000);
 
   await expect(panelAlerts(page)).toHaveCount(0);
   expect(await alertSpeechLines(page)).toEqual([

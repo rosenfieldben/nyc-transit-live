@@ -18,6 +18,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, freeze } = require("./clock");
 
 const DESKTOP = { width: 1280, height: 720 };
 
@@ -113,8 +114,7 @@ async function open(page, before, { stations = 14, viewport = DESKTOP, ribbons =
   await page.setViewportSize(viewport);
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // The ribbon count is waited on rather than "more than zero", because the key is derived
   // from the route list and a spec that read it mid-load would see a shorter one.
@@ -124,7 +124,7 @@ async function open(page, before, { stations = 14, viewport = DESKTOP, ribbons =
     { stations, ribbons },
     { timeout: 15_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -288,7 +288,7 @@ test("D2e. a focused route survives the next poll, and the freshness contract st
     pollAt += 15;
     return json(route, fx.subwaysWithSystems({ fetchedAt: pollAt, aceContentAt: pollAt - 600 }));
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect.poll(() => trainOpacities(page)).toEqual({ "sub-1": 1, "sub-2": 0.45 });
 
   // Focus the route the STALE train is NOT on: it is now dimmed twice.
@@ -296,7 +296,7 @@ test("D2e. a focused route survives the next poll, and the freshness contract st
   expect(await trainOpacities(page)).toEqual({ "sub-1": 1, "sub-2": 0.45 * 0.15 });
 
   // A poll lands. Neither dimming is lost and neither is applied twice.
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect.poll(() => trainOpacities(page)).toEqual({ "sub-1": 1, "sub-2": 0.45 * 0.15 });
 
   // And focusing the stale train's OWN route does not restore it: being looked at is not
@@ -736,7 +736,7 @@ test("D2w. the reach survives a poll, and a train arriving mid-focus is out of r
     );
   expect(await hidden()).toEqual({ "sub-1": null, "sub-2": "true" });
 
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect.poll(hidden, { message: "a poll must not restore the reach" }).toEqual({
     "sub-1": null,
     "sub-2": "true",
@@ -748,7 +748,7 @@ test("D2w. the reach survives a poll, and a train arriving mid-focus is out of r
     body.data.push({ ...body.data[1], trip_id: "sub-3", vehicle_id: "sub-3", route_id: "L" });
     return json(route, body);
   };
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect
     .poll(hidden, { message: "a train arriving mid-focus is out of reach on its first frame" })
     .toEqual({ "sub-1": null, "sub-2": "true", "sub-3": "true" });
@@ -777,7 +777,7 @@ test("D2s. a focused bullet disappearing from the key takes the focus with it", 
   // The next poll carries no Z train, so Z stops being a route this map can draw anything for
   // and the bullet goes with it.
   ctx.overrides.subways = (route, fixtures) => json(route, fixtures.subwaysWithSystems({}));
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
   await expect
     .poll(() => page.evaluate(() => [...document.querySelectorAll("#subway-key .bul")].map((b) => b.textContent)))
     .not.toContain("Z");
@@ -816,8 +816,8 @@ test("D2t. the key does not rebuild under a rider's hand every fifteen seconds",
   expect(await stamp()).toEqual({ focused: "Focus route N", marked: "same-node" });
 
   // Two polls, same route ids both times.
-  await page.clock.runFor(15_000);
-  await page.clock.runFor(15_000);
+  await advance(page, 15_000);
+  await advance(page, 15_000);
   expect(await stamp(), "the same button, still focused, after two polls").toEqual({
     focused: "Focus route N",
     marked: "same-node",
@@ -1537,7 +1537,7 @@ test("D2m. focusing a route actually repaints the canvas, not just the options",
       return sum;
     });
   // The clock is paused in this suite, so the rAF the renderer schedules is advanced by hand.
-  const settle = () => page.clock.runFor(200);
+  const settle = () => advance(page, 200);
 
   await settle();
   const before = await inkWeight();

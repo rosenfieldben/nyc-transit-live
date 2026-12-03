@@ -22,6 +22,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, freeze } = require("./clock");
 const { inPage, closeAllPopups, STOCK_SURFACES } = require("./popup");
 const { expectState } = require("./state");
 
@@ -32,8 +33,7 @@ async function boot(page, { viewport = DESKTOP, before } = {}) {
   await page.setViewportSize(viewport);
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // Every system's marks, because this file opens every system's popup: a partially loaded page
   // would silently skip whichever surface had not arrived yet.
@@ -49,7 +49,7 @@ async function boot(page, { viewport = DESKTOP, before } = {}) {
     null,
     { timeout: 15_000 },
   );
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -84,7 +84,7 @@ async function openSettled(page, which) {
     const key = now && JSON.stringify(now);
     if (key && key === previous && !/Loading arrivals/.test(now.text)) return now;
     previous = key;
-    await page.clock.runFor(100);
+    await advance(page, 100);
   }
   throw new Error(`${which}: the popup never settled (last seen: ${previous})`);
 }
@@ -285,7 +285,6 @@ test("D6c. every system's popup opens, reads and closes in both themes, at deskt
      What this catches is a popup that throws on open, opens with no box, or opens with a box the
      restyle never reached, on a surface nobody thought to check. Fourteen surfaces times two
      themes times two widths. */
-  test.slow();
   await boot(page);
   for (const viewport of [DESKTOP, PHONE]) {
     await page.setViewportSize(viewport);
@@ -471,7 +470,6 @@ test("D6i. every route colour a popup prints as TEXT clears AA on the popup's ow
      would mean re-deriving six different route-colour resolvers here and would break the moment one
      of them legitimately changed. What a rider is owed is 4.5 against the surface the text is
      actually on, so that is what is asserted, and it is what M66 fails. */
-  test.slow();
   await boot(page);
   const measured = [];
   for (const theme of ["light", "dark"]) {
@@ -764,7 +762,7 @@ test("D6f. the padding stands down the moment the rider owns the view, and stays
       return [c.lat, c.lng];
     });
   const before = await centre();
-  await page.clock.runFor(20_000);
+  await advance(page, 20_000);
   const after = await centre();
   const still = await padOf(page, "subway train");
   expect(still.topLeft, "a poll re-armed the padding").toBeNull();

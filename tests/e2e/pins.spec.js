@@ -35,6 +35,7 @@ const path = require("node:path");
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { advance, freeze } = require("./clock");
 const { measureMarkContrast, bestPerFamily, alphaPaints } = require("./contrast");
 // MR5: the marker table, the popup-closing sweep and the fourteen stock surfaces moved into
 // popup.js when popups.spec.js needed the same three; their comments moved with them.
@@ -92,8 +93,7 @@ function pin(key, measured) {
 async function boot(page, before, { railroadCount = 2, stationCount = 14 } = {}) {
   const ctx = await installMocks(page);
   if (before) await before(ctx);
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   // Every system's marks, not "more than five of them": these pins read specific registry
   // keys, and a partially loaded page would quietly pin a shorter list. The counts are the
@@ -113,7 +113,7 @@ async function boot(page, before, { railroadCount = 2, stationCount = 14 } = {})
     { timeout: 15_000 },
   );
   // One tick, so the first poll's status write has landed.
-  await page.clock.runFor(1000);
+  await advance(page, 1000);
   return ctx;
 }
 
@@ -384,7 +384,7 @@ async function popupHtml(page, name) {
       break;
     }
     previous = now;
-    await page.clock.runFor(100);
+    await advance(page, 100);
   }
   expect(html, `${name}: the popup never stopped changing (last seen: ${previous})`).not.toBeNull();
   await closeAllPopups(page);
@@ -531,7 +531,7 @@ async function selectStation(page, query, rowText = null) {
   for (let i = 0; i < 80; i++) {
     const rows = await page.locator("#stations-detail ul.station-arrivals li").count();
     if (rows > 0) return;
-    await page.clock.runFor(100);
+    await advance(page, 100);
   }
 }
 
@@ -943,7 +943,7 @@ async function popupTextOf(page, name, { close = true } = {}) {
       break;
     }
     previous = key;
-    await page.clock.runFor(100);
+    await advance(page, 100);
   }
   expect(settled, `${name}: the popup never settled (last seen: ${previous})`).not.toBeNull();
   const roots = await popupRoots(page, name);
@@ -1087,7 +1087,7 @@ test("P5c. the F01 ladder's popups, one per position state", async ({ page }) =>
       const stamp = now && JSON.stringify(now);
       if (stamp && stamp === previous) { settled = now; break; }
       previous = stamp;
-      await page.clock.runFor(100);
+      await advance(page, 100);
     }
     expect(settled, `${kind}: the ladder popup never settled`).not.toBeNull();
     expect(settled.seen.length, `${kind}: nothing was read`).toBeGreaterThan(12);
@@ -1736,7 +1736,7 @@ test("P5e. a kicker with more routes than it can draw shows three, counts the re
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 667 });
     await closeAllPopups(page);
-    await page.clock.runFor(300);
+    await advance(page, 300);
     await page.evaluate(inPage("MARKERS[which]().openPopup();"), "subway station");
     await expect(page.locator(".leaflet-popup-content .pk .pmark")).toHaveCount(3);
     measured[width] = await page.evaluate(() => {
@@ -1918,7 +1918,7 @@ test("P4a. the census: every class a sentinel counts, and what it counts today",
        popup stays in the document until something advances it. Without this the second state
        counted both popups and `.leaflet-popup-content` stopped being unique. */
     await closeAllPopups(page);
-    await page.clock.runFor(300);
+    await advance(page, 300);
     await expect(page.locator(".leaflet-popup-content")).toHaveCount(0);
     await page.evaluate(inPage("MARKERS[which]().openPopup();"), which);
     await expect(page.locator(".leaflet-popup-content .pmark svg")).toHaveCount(1);

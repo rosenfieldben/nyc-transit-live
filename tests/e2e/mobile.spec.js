@@ -12,6 +12,8 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
+const { freeze } = require("./clock");
+const { expectState } = require("./state");
 
 const PHONE = { width: 375, height: 667 };
 const NARROW = { width: 320, height: 640 };
@@ -47,26 +49,16 @@ async function withBanner(page) {
 }
 
 async function open(page) {
-  await page.clock.install({ time: new Date(fx.FROZEN_MS) });
-  await page.clock.pauseAt(new Date(fx.FROZEN_MS));
+  await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
-  /* VEHICLES, NOT EVERY MARKER ICON (MR3 round 4). This counted `.leaflet-marker-icon` and
-     every spec that calls it then reads a VEHICLE registry, so the count is standing in for
-     "the vehicles have landed". MR3 broke that stand-in: it turned the LIRR, Metro-North and
-     NJ Transit STATIONS into markers, so five station icons now exist before any vehicle poll
-     has answered and `> 5` can be satisfied with a single vehicle of any kind on the page.
-     crosslink.spec.js A3a went red in CI on exactly that, with "the fixture must contain a
-     placed railroad train" over an empty `railroads`. `:not(.rail-stn-marker)` is the class
-     every rail station icon carries and no vehicle does, so the sentinel means again what it
-     was written to mean, and slightly more than it did: three NJ Transit station squares had
-     been counted as vehicles since 15c. */
-  await expect
-    .poll(
-      async () =>
-        page.evaluate(() => document.querySelectorAll(".leaflet-marker-icon:not(.rail-stn-marker)").length),
-      { timeout: 15_000 },
-    )
-    .toBeGreaterThan(5);
+  /* THE VEHICLE REGISTRIES THEMSELVES, NOT A COUNT OF ICONS (the de-flake branch's second round).
+     This counted vehicle icons past five, and every spec that calls it then reads ONE registry once
+     (a bus, a subway train). MR3 round 4 had already narrowed the count to vehicles, after
+     crosslink.spec.js A3a went red in CI over an empty `railroads`; but the stock fixture draws
+     fifteen vehicles, so six of any kind met it with the registry a spec reads still empty, which is
+     a11y A1y's race in this file. escape, markers and vanish already wait on state.js's witness;
+     this does too, with the fifteen seconds the count had. */
+  await expectState(page, "every vehicle system loaded", "opening the map", { timeout: 15_000 });
 }
 
 for (const [label, viewport] of [

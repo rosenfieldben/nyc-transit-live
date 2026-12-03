@@ -27,6 +27,7 @@
        progress through the fly stays at zero. Measured, the first draft of the axe states waited
        out every one of its twelve scans on a data-zoom that never changed. */
 const { expect } = require("@playwright/test");
+const { advance } = require("./clock");
 
 // The three presets, by the ids their buttons carry, in the order the view stack draws them.
 const PRESET_IDS = ["view-city", "view-rail", "view-region"];
@@ -48,7 +49,7 @@ async function atZoom(page, zoom) {
 async function pressView(page, id) {
   const zoom = await presetZoom(page, id);
   await page.locator(`#${id}`).click();
-  await page.clock.runFor(1200);
+  await advance(page, 1200);
   await expect(page.locator(`#${id}`)).toHaveAttribute("aria-pressed", "true");
   await atZoom(page, zoom);
   return zoom;

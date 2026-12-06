@@ -7,6 +7,9 @@
 #   uv pip freeze --python /tmp/lock312/bin/python | sort
 # Regenerate the same way (and re-add this header) after changing
 # requirements.txt.
+# Dependabot moves the pins this file already has and never adds one that a bumped
+# package newly requires, so backend/tests/test_requirements_lock.py is what catches
+# a lock left short.
 # NAMED requirements-lock.txt, not requirements.lock, so Dependabot's pip updater
 # fetches it: it reads .txt and .in requirement files and the -r files they name
 # with those suffixes, and every update job of its /backend entry, weekly from
@@ -24,6 +27,7 @@ httpcore==1.0.9
 httptools==0.9.0
 httpx==0.29.0
 idna==3.20
+opentelemetry-api==1.46.1
 protobuf==7.36.2
 pydantic-core==2.50.5
 pydantic==2.14.4

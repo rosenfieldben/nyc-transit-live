@@ -1168,6 +1168,35 @@ at night, zero active alerts is good news), so the monitor does not flap. It fet
 each source once with a single retry before declaring a failure, and sends the
 community-hosted PATH bridge and NYC Ferry feeds the app's courteous User-Agent.
 
+**Every static line ends with the archive it downloaded** (Step 0 of
+`docs/design/static-refresh.md`), on every verdict and after its reasons, so a `FAIL`'s
+reason leads and is what the push's 600-character cut keeps:
+
+```
+archive sha256=<hex> content=<hex> bytes=<n> etag=<text> last_modified=<text> trailing=<n>
+```
+
+- `sha256`: of the bytes as received, never of a copy of them.
+- `content`: the SHA-256 of the archive's members as its central directory lists them,
+  each member's name, CRC-32 and uncompressed size, sorted. Two zips of the same members
+  have equal `content` however they were written, so a new `sha256` with the same
+  `content` is the same publication packed again. `unreadable` when `zipfile` cannot open
+  the bytes.
+- `bytes`: the size of the download.
+- `etag`, `last_modified`: the response's `ETag` and `Last-Modified`, `none` when it sent
+  none. Each keeps only the characters its kind of header uses, anything else printed as
+  `?`, and at most 128 of them, so a header cannot break the job summary's table, forge a
+  field or flood the push.
+- `trailing`: how many bytes follow the archive's end, found where `zipfile` finds it, `0`
+  for none (`unreadable` when `content` is).
+
+The railroad line prints one for each system, `LIRR archive ...` and `MNR archive ...`.
+`njt-static` adds `members` (each member's uncompressed size, at most 20 named, with how
+many more) and `rows` (the data rows of `trips.txt`, `stop_times.txt` and
+`calendar_dates.txt`). All of it is read from the download the line already made, so it
+costs no request and, for NJ Transit, no mint: the archive comes once, on the run's one
+token. A line with no download (unreachable, a failed mint, a skip) prints none.
+
 The workflow is separate from CI and is triggered only by its schedule and manual
 dispatch, never on push or pull request, so it can never gate a merge. A `FAIL`
 exits non-zero, which fails the run; `WARN`s surface in the logs and the job

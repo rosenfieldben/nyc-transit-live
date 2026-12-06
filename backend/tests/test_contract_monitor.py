@@ -4592,6 +4592,212 @@ def test_the_monitor_workflow_asks_for_the_mint_as_an_unticked_dispatch_input():
     assert cm.NJT_MINT_VAR == "MONITOR_NJT_MINT"
 
 
+# ---------------------------------------------------------------------------
+# The workflow's push step (backend/scripts/monitor_push.py, the design's Q5 (a))
+# ---------------------------------------------------------------------------
+
+_WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github/workflows/contract-monitor.yml"
+
+
+def _workflow_steps() -> list[dict]:
+    import yaml
+
+    return yaml.safe_load(_WORKFLOW_PATH.read_text())["jobs"]["monitor"]["steps"]
+
+
+def test_the_push_step_is_last_and_can_never_change_the_runs_result():
+    """Last, so it sees every failure before it; `failure()`, so it runs only on a red
+    job and never on a green one; continue-on-error and a timeout, so a push that cannot
+    be sent never changes, hides or delays the result. Each is one line a later edit
+    could drop, so each is asserted as the file has it."""
+    push = _workflow_steps()[-1]
+    assert push["name"] == "Push the failure to ntfy"
+    assert push["if"] == "${{ failure() }}"
+    assert push["continue-on-error"] is True
+    assert push["timeout-minutes"] == 2
+    assert push["run"] == "python3 backend/scripts/monitor_push.py"
+    assert "working-directory" not in push
+
+
+def test_the_push_step_maps_the_topic_and_no_other_secret():
+    """The push step holds the one secret that is the push's whole lock. Mapping any
+    other (an NJ Transit credential, the bus key) into a step that posts to an outside
+    service would put it a typo away from leaving; the whole file names NTFY_TOPIC once."""
+    push = _workflow_steps()[-1]
+    assert push["env"] == {
+        "NTFY_TOPIC": "${{ secrets.NTFY_TOPIC }}",
+        "MONITOR_PUSH_FILE": "${{ runner.temp }}/monitor-push.json",
+        "MONITOR_PUSH_TEST": "${{ inputs.push_test }}",
+    }
+    text = _WORKFLOW_PATH.read_text()
+    assert text.count("secrets.NTFY_TOPIC") == 1
+    push_block = text[text.index("      - name: Push the failure to ntfy") :]
+    assert push_block.count("secrets.") == 1
+
+
+def test_the_monitor_hands_its_fails_to_the_push_on_one_path():
+    monitor = _monitor_step({"jobs": {"monitor": {"steps": _workflow_steps()}}})
+    push = _workflow_steps()[-1]
+    assert monitor["env"][cm.PUSH_FILE_VAR] == "${{ runner.temp }}/monitor-push.json"
+    assert monitor["env"][cm.PUSH_FILE_VAR] == push["env"][cm.PUSH_FILE_VAR]
+
+
+def test_a_push_test_runs_no_check_and_fails_on_purpose_before_any():
+    """push_test sends a test push without a real failure: the step straight after
+    checkout fails on purpose, and every step from setup-python to the monitor carries
+    `!inputs.push_test` itself, so no fetch and no mint happens whatever the order."""
+    import yaml
+
+    workflow = yaml.safe_load(_WORKFLOW_PATH.read_text())
+    push_test = workflow[True]["workflow_dispatch"]["inputs"]["push_test"]
+    assert push_test == {
+        "description": "Send a TEST push through ntfy and run NO checks: no upstream fetch "
+        "and no mint. The run ends red on purpose, so that the push step runs.",
+        "type": "boolean",
+        "default": False,
+    }
+    steps = workflow["jobs"]["monitor"]["steps"]
+    assert [s.get("name") or s.get("uses") or s.get("run") for s in steps] == [
+        "actions/checkout@v7",
+        "Fail on purpose for a push test",
+        "actions/setup-python@v7",
+        "pip install -r backend/requirements-lock.txt",
+        "Run contract monitor",
+        "Push the failure to ntfy",
+    ]
+    deliberate = steps[1]
+    assert deliberate["if"] == "${{ inputs.push_test }}"
+    assert deliberate["run"].rstrip().endswith("\nexit 1")
+    assert [s.get("if") for s in steps[2:5]] == ["${{ !inputs.push_test }}"] * 3
+    assert "if" not in steps[0]
+
+
+# ---------------------------------------------------------------------------
+# main()'s push file
+# ---------------------------------------------------------------------------
+
+
+def test_push_file_body_carries_only_the_fails_in_order_and_the_counts():
+    results = [
+        cm.Result("a", cm.PASS, "p"),
+        cm.Result("b", cm.FAIL, "first | fail"),
+        cm.Result("c", cm.WARN, "w"),
+        cm.Result("d", cm.FAIL, "second"),
+    ]
+    assert cm.push_file_body(results) == (
+        '{"fails": [{"name": "b", "detail": "first | fail"}, {"name": "d", "detail": '
+        '"second"}], "counts": {"fail": 2, "warn": 1, "checks": 4}}'
+    )
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [],
+        [cm.Result("a", cm.PASS, "p")],
+        [cm.Result("a", cm.WARN, "w"), cm.Result("b", cm.WARN, "w")],
+        [cm.Result("a", cm.PASS, "p"), cm.Result("b", cm.WARN, "w")],
+    ],
+    ids=["none", "pass-only", "warn-only", "pass-and-warn"],
+)
+def test_push_file_body_is_none_without_a_fail(results):
+    assert cm.push_file_body(results) is None
+
+
+_ALL_WARN = [cm.Result("x", cm.WARN, "w")]
+_ONE_FAIL = [
+    cm.Result("a", cm.PASS, "p"),
+    cm.Result("b", cm.WARN, "w"),
+    cm.Result("c", cm.FAIL, "f"),
+]
+
+
+def _drive_main(monkeypatch, results, env):
+    """main() over a stubbed run_all, with the push variables exactly as given."""
+    monkeypatch.setattr(cm, "make_httpx_fetcher", lambda: None)
+    monkeypatch.setattr(cm, "run_all", lambda *a, **k: list(results))
+    for name in ("GITHUB_STEP_SUMMARY", cm.PUSH_FILE_VAR):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    return cm.main()
+
+
+@pytest.mark.parametrize(
+    ("results", "exit_code", "written"),
+    [
+        (_ALL_WARN, 0, None),
+        ([cm.Result("a", cm.PASS, "p")], 0, None),
+        (
+            _ONE_FAIL,
+            1,
+            '{"fails": [{"name": "c", "detail": "f"}], '
+            '"counts": {"fail": 1, "warn": 1, "checks": 3}}',
+        ),
+    ],
+    ids=["warn-only", "pass-only", "one-fail"],
+)
+def test_main_writes_the_push_file_only_on_a_fail_and_exits_as_before(
+    monkeypatch, tmp_path, results, exit_code, written
+):
+    path = tmp_path / "monitor-push.json"
+    assert _drive_main(monkeypatch, results, {cm.PUSH_FILE_VAR: str(path)}) == exit_code
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == written
+    assert _drive_main(monkeypatch, results, {}) == exit_code
+    assert sorted(p.name for p in tmp_path.iterdir()) == (["monitor-push.json"] if written else [])
+
+
+@pytest.mark.parametrize(
+    ("where", "error"),
+    [("a-directory", "IsADirectoryError"), ("a-missing-parent", "FileNotFoundError")],
+)
+def test_a_push_file_write_error_changes_nothing_but_one_line(
+    monkeypatch, tmp_path, capsys, where, error
+):
+    """A file for a notification is not one of the run's checks. Failing to write it
+    prints one line and leaves the exit code, the lines, the job summary and the counts
+    line exactly as they were."""
+    path = tmp_path if where == "a-directory" else tmp_path / "gone" / "monitor-push.json"
+    summary = tmp_path / "summary.md"
+    env = {cm.PUSH_FILE_VAR: str(path), "GITHUB_STEP_SUMMARY": str(summary)}
+    assert _drive_main(monkeypatch, _ONE_FAIL, env) == 1
+    assert capsys.readouterr().out == (
+        "PASS  a: p\n"
+        "WARN  b: w\n"
+        "FAIL  c: f\n"
+        f"::warning::could not write the push file ({error}); this run's result is unchanged\n"
+        "\n"
+        "1 FAIL, 1 WARN, 3 checks total\n"
+    )
+    assert summary.read_text(encoding="utf-8") == cm.format_summary_table(_ONE_FAIL)
+
+
+def test_the_genuine_run_with_no_deployment_url_still_exits_1_and_hands_over_its_fails(
+    monkeypatch, tmp_path
+):
+    """The third case of test_exit_code_is_zero_for_all_warn_and_one_for_any_fail, the
+    genuine run_all with MONITOR_STATUS_URL unset, with the push file set: the exit code
+    is the 1 it always was, and the FAIL that names the missing URL reaches the file."""
+
+    def fake_fetcher():
+        def _fetch(url, headers=None, params=None, files=None):
+            return cm.FetchResult(500, b"")
+
+        return _fetch
+
+    monkeypatch.setattr(cm, "make_httpx_fetcher", fake_fetcher)
+    monkeypatch.setattr(cm.time, "sleep", lambda _s: None)
+    for name in ("MONITOR_STATUS_URL", "MONITOR_SKIP_PRODUCTION", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "monitor-push.json"
+    monkeypatch.setenv(cm.PUSH_FILE_VAR, str(path))
+    assert cm.main() == 1
+    handed = json.loads(path.read_text(encoding="utf-8"))
+    production = [f for f in handed["fails"] if f["name"].startswith("production")]
+    assert len(production) == 1 and "MONITOR_STATUS_URL" in production[0]["detail"]
+    assert handed["counts"]["fail"] == len(handed["fails"])
+
+
 def test_the_check_warn_skips_on_the_empty_strings_a_missing_secret_resolves_to():
     """The other half of the pair above, at the code boundary.
 

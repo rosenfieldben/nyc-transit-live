@@ -1828,31 +1828,45 @@ def archive_trailing_bytes(raw: bytes) -> int | None:
 # push, which keeps 600 characters of each FAIL (monitor_push.DETAIL_CHARS).
 _PUBLISHER_TEXT_CHARS = 128
 
+# THE CHARACTERS EACH KIND OF PUBLISHER TEXT KEEPS: the ones its own grammar uses, a subset
+# of printable ASCII, so the pipe, the backtick and every line break are never among them.
+# An ETag is a quoted token and has no space; a Last-Modified is an HTTP date and has no
+# "="; a member name is a file path and has neither. So none can write " key=" or "; ",
+# the line's own separators, and forge a field or a clause beside the real ones (the
+# adversarial round's F12), and none carries the brackets, parentheses, angle brackets or
+# asterisks that would make a link, an image, HTML or emphasis of it in the job summary,
+# which renders markdown (its F13). Every value the first field read printed (2026-12-06,
+# all four public archives) is made of these.
+_ETAG_CHARS = frozenset(string.ascii_letters + string.digits + '"/:.+=_-')
+_DATE_CHARS = frozenset(string.ascii_letters + string.digits + " ,:-")
+_NAME_CHARS = frozenset(string.ascii_letters + string.digits + "._/-")
 
-def _publisher_text(value: str) -> str:
+
+def _publisher_text(value: str, keep: frozenset[str]) -> str:
     """One string a publisher wrote (a header's value, a member's name), safe to print:
-    printable ASCII only, with the pipe, the backtick and every line break replaced by "?",
-    and at most _PUBLISHER_TEXT_CHARS characters, the last three "..." when it was cut.
+    every character outside `keep` replaced by "?", and at most _PUBLISHER_TEXT_CHARS
+    characters, the last three "..." when it was cut.
 
-    WHY THOSE THREE. A line break would end format_lines' one line and the job summary's
-    table row; a pipe would split the row's cells wherever the summary's escape is not
-    applied (the run log and the push are not markdown, and need it no more); a backtick
-    opens a code span that swallows the rest of the row. Anything else outside printable
-    ASCII is replaced rather than escaped, because this text is read, never reconstructed."""
-    clean = "".join(ch if " " <= ch <= "~" and ch not in "|`" else "?" for ch in value)
+    WHY THE BRIEF'S THREE FIRST. A line break would end format_lines' one line and the job
+    summary's table row; a pipe would split the row's cells wherever the summary's escape
+    is not applied (the run log and the push are not markdown); a backtick opens a code
+    span that swallows the rest of the row. What else `keep` leaves out is said at
+    _ETAG_CHARS. Replaced rather than escaped, because this text is read, never
+    reconstructed."""
+    clean = "".join(ch if ch in keep else "?" for ch in value)
     if len(clean) <= _PUBLISHER_TEXT_CHARS:
         return clean
     return clean[: _PUBLISHER_TEXT_CHARS - 3] + "..."
 
 
-def _header(headers: Mapping[str, str], name: str) -> str:
+def _header(headers: Mapping[str, str], name: str, keep: frozenset[str]) -> str:
     """Header `name` as _publisher_text prints it, matched without regard to case as HTTP
     names are; "none" when the response carried none. httpx's Headers already match that
     way and a plain dict does not, and the fetcher's seam takes either."""
     wanted = name.lower()
     for key, value in headers.items():
         if key.lower() == wanted:
-            return _publisher_text(value)
+            return _publisher_text(value, keep)
     return "none"
 
 
@@ -1875,8 +1889,8 @@ def archive_identity(raw: bytes, headers: Mapping[str, str]) -> str:
         f"sha256={hashlib.sha256(raw).hexdigest()} "
         f"content={content if content is not None else _NO_CONTENT} "
         f"bytes={len(raw)} "
-        f"etag={_header(headers, 'ETag')} "
-        f"last_modified={_header(headers, 'Last-Modified')} "
+        f"etag={_header(headers, 'ETag', _ETAG_CHARS)} "
+        f"last_modified={_header(headers, 'Last-Modified', _DATE_CHARS)} "
         f"trailing={trailing if trailing is not None else 'unreadable'}"
     )
 
@@ -1930,7 +1944,7 @@ def _njt_downloaded(raw: bytes, headers: Mapping[str, str]) -> list[str]:
     with zf:
         entries = sorted(zf.infolist(), key=lambda info: info.filename)
         named = [
-            f"{_publisher_text(info.filename)}={info.file_size}"
+            f"{_publisher_text(info.filename, _NAME_CHARS)}={info.file_size}"
             for info in entries[:_MAX_NAMED_MEMBERS]
         ]
         more = len(entries) - len(named)

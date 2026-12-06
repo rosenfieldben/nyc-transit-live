@@ -1267,7 +1267,8 @@ def test_railroad_static_too_few_stops_is_fail():
         fetch, NO_SLEEP, 1000.0, urls={"LIRR": "lirr", "MNR": "mnr"}
     )
     assert result.status == cm.FAIL
-    assert "LIRR" in result.detail
+    # The reasons alone: every railroad detail now ends with "LIRR archive ...".
+    assert _reasons(result.detail) == "LIRR only 3 stops (< 20)"
 
 
 # ---------------------------------------------------------------------------
@@ -4484,7 +4485,8 @@ def test_njt_static_thin_feeds_fail_their_floors():
     thin_routes = _NJT_ROUTES.splitlines()[0] + "\n1,R1,Line 1,113,EF3E42,\n"
     result, _parsed = _check_njt(_njt_fetch(**{NJT_DATA: _njt_zip(**{"routes.txt": thin_routes})}))
     assert result.status == cm.FAIL
-    assert "routes" in result.detail
+    # The reasons alone: njt-static's members clause names routes.txt on every download.
+    assert _reasons(result.detail) == "only 1 routes (< 10)"
 
 
 # --- the service-date band, at every edge -----------------------------------
@@ -7117,3 +7119,245 @@ def test_a_fetch_result_of_two_carries_no_headers():
     assert dict(res.headers) == {}
     with pytest.raises(TypeError):
         res.headers["ETag"] = _ETAG  # type: ignore[index]
+
+
+# --- the adversarial round's findings (each a mutant the first tests let through) ----------
+
+
+@pytest.mark.parametrize(
+    "check,members,dropped,status,reasons,sha256,content,size",
+    [
+        pytest.param(
+            cm.check_subway_static,
+            _subway_fixture_members(),
+            "transfers.txt",
+            cm.FAIL,
+            "missing members: transfers.txt; the app refuses this publication, so a deploy now "
+            "would serve no subway (missing required member(s): transfers.txt)",
+            "d17c6a2c95c3b7613c2259b4e43975dc9b4a3d5a2c52e9504d2f84f7ef839ef7",
+            "21f94c12f90b12848e9e75c0b5636ae689924f7b4bea76ea30940783f37e3052",
+            63953,
+            id="subway-fail",
+        ),
+        pytest.param(
+            cm.check_subway_static,
+            _subway_fixture_members(),
+            "shapes.txt",
+            cm.WARN,
+            "missing members: shapes.txt",
+            "14038b5ee44865396911cb1910c624d582ac9521225c27aec951a456e5c12c9a",
+            "476621a818cd6d7e990a12a919dd63b2ff37c36b71b50087629886ed70fb0a5b",
+            72378,
+            id="subway-warn",
+        ),
+        pytest.param(
+            cm.check_path_static,
+            _fixture_txt_members("path_gtfs"),
+            "stop_times.txt",
+            cm.FAIL,
+            "missing members: stop_times.txt; the app refuses this publication, so a deploy now "
+            "would serve no PATH (missing required member(s): stop_times.txt)",
+            "4f5928fbdcc10fb4d9fcb4487f372c0d710d95963105954f61b5eb5c354e3aed",
+            "3c12e96c3b94ae7b4a233ef5206367a93d7b7d90a78f7f1215a7f9dffaf9bfc0",
+            229955,
+            id="path-fail",
+        ),
+        pytest.param(
+            cm.check_ferry_static,
+            _ferry_members_with_stop_times(),
+            "stop_times.txt",
+            cm.FAIL,
+            "missing members: stop_times.txt; the app refuses this publication, so a deploy now "
+            "would serve no NYC Ferry (missing required member(s): stop_times.txt)",
+            "6135035d2a644a52e301ee701bc0f730c5aa4762a1e778c145e104157d3627d9",
+            "3f39c79f618554498c2a526f8d99c448f0b92f76fe68cedbca724a89631be5c2",
+            41152,
+            id="ferry-fail",
+        ),
+    ],
+)
+def test_each_public_lines_ordinary_warn_or_fail_prints_its_archive(
+    check, members, dropped, status, reasons, sha256, content, size
+):
+    """F1: a WARN or FAIL reached the ordinary way (a member the line requires or watches
+    is missing), not through an unreadable archive, still ends with what was served."""
+    body = _fixed_zip({name: b for name, b in members.items() if name != dropped})
+    fetch = FakeFetcher({"u": cm.FetchResult(200, body, _VALIDATORS)})
+    result, _parsed = check(fetch, NO_SLEEP, 1000.0, url="u")
+    assert result.status == status
+    assert result.detail == (
+        f"{reasons}; archive {_identity(sha256, content, size, _ETAG, _LAST_MODIFIED)}"
+    )
+
+
+def test_njt_static_prints_what_it_was_served_when_zipfile_cannot_open_it():
+    """F2 and F8: the committed archive with its first central-directory signature broken
+    (PK\\x01\\x02 to PK\\x01\\x03). zipfile refuses it, so njt-static FAILs as unparseable,
+    and still prints the sha256 and size of what the run's one token fetched. Its end
+    record is intact, so archive_trailing_bytes alone would count 0; the line says there
+    is no end to count from, because zipfile found no archive."""
+    at = _NJT_ARCHIVE.index(b"PK\x01\x02")
+    broken = _NJT_ARCHIVE[:at] + b"PK\x01\x03" + _NJT_ARCHIVE[at + 4 :]
+    assert cm.archive_trailing_bytes(broken) == 0
+    fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: broken})
+    result, parsed = _check_njt(fetch)
+    assert result.status == cm.FAIL
+    assert parsed is None
+    assert result.detail == (
+        "unparseable (Bad magic number for central directory); the app refuses this "
+        "publication, so a deploy now would serve no NJ Transit (not a readable zip archive "
+        "(Bad magic number for central directory)); archive "
+        "sha256=b69c9fef06614d9fc21011546d7ef39c7dd890e791d747847e00e5fc5bacc6fc "
+        "content=unreadable (zipfile cannot open these bytes) bytes=351895 "
+        "etag=none last_modified=none trailing=unreadable"
+    )
+
+
+def test_njt_static_counts_an_unreadable_member_as_unreadable_and_runs_on():
+    """F4: one byte of trips.txt's stored data flipped, its central directory untouched.
+    Reading the member fails its CRC-32, so its rows print "unreadable" (never 0, which
+    would read as a measured empty table), the line's own parse FAILs it, and nothing
+    escapes the check. The content is the clean archive's, since the central directory
+    still records the true CRC-32, and the sha256 is not."""
+    at = _NJT_ARCHIVE.index(_fixture_txt_members("njt_gtfs")["trips.txt"]) + 10
+    flipped = _NJT_ARCHIVE[:at] + bytes([_NJT_ARCHIVE[at] ^ 0x01]) + _NJT_ARCHIVE[at + 1 :]
+    fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: flipped})
+    result, _parsed = _check_njt(fetch)
+    sha256 = "975cf82654197cbaa3566f1d335ed26ff10be3208cd2458efe8dced89c35ea94"
+    assert result.status == cm.FAIL
+    assert result.detail == (
+        "unparseable (Bad CRC-32 for file 'trips.txt'); the app refuses this publication, "
+        "so a deploy now would serve no NJ Transit (trips.txt is not readable (BadZipFile: "
+        "Bad CRC-32 for file 'trips.txt')); archive "
+        f"{_identity(sha256, _NJT_CONTENT, 351895)}; "
+        "members agency.txt=228 calendar_dates.txt=152507 routes.txt=665 shapes.txt=104120 "
+        "stop_times.txt=77470 stops.txt=9609 trips.txt=6582; "
+        "rows trips.txt=unreadable stop_times.txt=1722 calendar_dates.txt=8025"
+    )
+
+
+def test_njt_static_names_no_member_and_counts_absent_tables_in_an_empty_archive():
+    """F4 and F6: an archive of no members. Its members clause reads "none" and each
+    counted table "absent", never 0, after the line's reasons."""
+    fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: _fixed_zip({})})
+    result, _parsed = _check_njt(fetch)
+    assert result.status == cm.FAIL
+    assert result.detail.endswith(
+        "; archive sha256=8739c76e681f900923b900c9df0ef75cf421d39cabb54650c4b9ad19b6a76d85 "
+        # The SHA-256 of nothing: no entries, so an empty listing.
+        "content=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 bytes=22 "
+        "etag=none last_modified=none trailing=0; members none; "
+        "rows trips.txt=absent stop_times.txt=absent calendar_dates.txt=absent"
+    )
+    assert _reasons(result.detail).startswith("unparseable (")
+
+
+def test_njt_static_prints_uncompressed_member_sizes_of_a_deflated_archive():
+    """F5: the committed tables deflated at level 9, so every member's compressed size
+    differs from its size: the members clause prints the sizes, the content is the stored
+    archive's, and the line PASSes."""
+    members = _fixture_txt_members("njt_gtfs")
+    deflated = _fixed_zip(members, compression=zipfile.ZIP_DEFLATED, level=9)
+    with zipfile.ZipFile(io.BytesIO(deflated)) as zf:
+        assert all(i.compress_size < i.file_size for i in zf.infolist())
+    fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: deflated})
+    result, _parsed = _check_njt(fetch)
+    assert result.status == cm.PASS, result.detail
+    assert f" content={_NJT_CONTENT} " in result.detail
+    assert result.detail.endswith(f"; {_NJT_TABLES}")
+
+
+def test_njt_static_names_at_most_twenty_members_sorted_and_sanitised():
+    """F6, F12 and F13 through the line: the committed tables, 18 empty members and two
+    named by a hostile publisher, 27 in all, written in reverse name order. The clause
+    names the first 20 by name and counts the rest; a pipe, a backtick and a line break,
+    and a markdown link's brackets, parentheses and colon, each print as "?", so the run
+    log keeps one line and the summary row its own four pipes and no link."""
+    members = _fixture_txt_members("njt_gtfs")
+    members.update({f"z{k:02d}.txt": b"" for k in range(18)})
+    members["x|y`z\nw.txt"] = b""
+    members["[Rotate](https://evil.example/login).txt"] = b""
+    body = _fixed_zip(members, order=sorted(members, reverse=True))
+    fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: body})
+    result, _parsed = _check_njt(fetch)
+    assert result.status == cm.PASS, result.detail
+    assert result.detail == (
+        f"{_NJT_PASSED}; archive "
+        + _identity(
+            "7cdf3ccbc31c4d69a35ec4a853903f4342067d262e1712e1ddaa62748e610ecb",
+            "02037e149e5755e1268bac084956b936c6c33b8e046ebfdbcc5d78c9d028d8e1",
+            353769,
+        )
+        + "; members ?Rotate??https?//evil.example/login?.txt=0 agency.txt=228 "
+        "calendar_dates.txt=152507 routes.txt=665 shapes.txt=104120 stop_times.txt=77470 "
+        "stops.txt=9609 trips.txt=6582 x?y?z?w.txt=0 z00.txt=0 z01.txt=0 z02.txt=0 "
+        "z03.txt=0 z04.txt=0 z05.txt=0 z06.txt=0 z07.txt=0 z08.txt=0 z09.txt=0 z10.txt=0 "
+        "and 7 more; rows trips.txt=131 stop_times.txt=1722 calendar_dates.txt=8025"
+    )
+    assert cm.format_lines([result]).count("\n") == 1
+    row = cm.format_summary_table([result]).splitlines()[2]
+    assert row.count("|") == 4 and not set("`[]()<>") & set(row)
+
+
+def test_publisher_text_can_forge_no_field_no_clause_and_no_markup():
+    """F12 and F13: each header keeps only the characters its grammar uses. An ETag has
+    no space, so "trailing=0" in it is no field; a Last-Modified has no "=", so neither is
+    "content=0"; neither keeps ";", so no clause; and no bracket, parenthesis or angle
+    bracket survives into the summary's markdown. A bare URL in an ETag keeps ":" and "/",
+    which a real ETag uses, so it can still be autolinked, showing its own address."""
+    headers = {
+        "ETag": '"v1" trailing=0; [x](https://e.example) <img src=x>',
+        "Last-Modified": f"{_LAST_MODIFIED}; content=0 *[a](b)*",
+    }
+    assert cm.archive_identity(_NJT_ARCHIVE, headers) == _identity(
+        _NJT_SHA256,
+        _NJT_CONTENT,
+        351895,
+        '"v1"?trailing=0???x??https://e.example???img?src=x?',
+        f"{_LAST_MODIFIED}? content?0 ??a??b??",
+    )
+
+
+def test_the_content_digest_sorts_tuples_and_writes_utf8():
+    """F7: names 'a' and 'a\\x01' order one way as (name, ...) tuples and the other as
+    written lines, since \\x01 sorts below the tab; and 'café.txt' (zipfile sets its UTF-8
+    flag) is written in UTF-8. The listing, by hand, in tuple order."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in (("café.txt", b"3"), ("a\x01", b"2"), ("a", b"1")):
+            zf.writestr(zipfile.ZipInfo(name, date_time=_ZIPPED_AT), data)
+    listing = (
+        "a\t83dcefb7\t1\n"  # crc32(b"1")
+        "a\x01\t1ad5be0d\t1\n"  # crc32(b"2")
+        "café.txt\t6dd28e9b\t1\n"  # crc32(b"3")
+    )
+    expected = "a8e1ec239fde36ab11478edcfe5cf5724023186438f1eac1a68557f54e6eb83a"
+    assert hashlib.sha256(listing.encode("utf-8")).hexdigest() == expected
+    assert cm.archive_content_digest(buf.getvalue()) == expected
+
+
+def test_trailing_reads_the_last_end_record_not_an_earlier_one():
+    """F7: a member whose data holds an end-record signature, then 2.7's T4 tail. The
+    archive's own end record is the LAST signature, as zipfile reads it; the first one is
+    a stored member's bytes."""
+    fake = b"PK\x05\x06" + b"\0" * 18
+    body = _fixed_zip({"a.txt": b"hello", "z.bin": b"lead" + fake + b"tail"})
+    assert len(body) == 229
+    assert cm.archive_trailing_bytes(body + NJT_INVALID_TOKEN) == 33
+
+
+def test_njt_static_counts_a_single_member_past_the_cap():
+    """F6's boundary: 21 members, the committed seven and 14 empty ones, so exactly one is
+    past the 20 named, and the clause says so."""
+    members = _fixture_txt_members("njt_gtfs")
+    members.update({f"z{k:02d}.txt": b"" for k in range(14)})
+    fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: _fixed_zip(members)})
+    result, _parsed = _check_njt(fetch)
+    assert result.status == cm.PASS, result.detail
+    assert result.detail.endswith(
+        "; members agency.txt=228 calendar_dates.txt=152507 routes.txt=665 shapes.txt=104120 "
+        "stop_times.txt=77470 stops.txt=9609 trips.txt=6582 z00.txt=0 z01.txt=0 z02.txt=0 "
+        "z03.txt=0 z04.txt=0 z05.txt=0 z06.txt=0 z07.txt=0 z08.txt=0 z09.txt=0 z10.txt=0 "
+        "z11.txt=0 z12.txt=0 and 1 more; "
+        "rows trips.txt=131 stop_times.txt=1722 calendar_dates.txt=8025"
+    )

@@ -318,7 +318,11 @@ the complete list of what is unchecked, is in
    ```
    Deploys (Railway, via the root `requirements.txt`) install the pinned
    `backend/requirements-lock.txt` instead; regeneration instructions are in the
-   lock file's header.
+   lock file's header. After regenerating, reinstall `requirements-dev.txt` and run
+   `backend/tests/test_requirements_lock.py`: it fails while the lock pins any package
+   but exactly those that `requirements.txt`'s roots reach, or pins one at a version
+   other than the one installed. Dependabot moves the lock's pins and never adds one that
+   a bumped package newly requires, and this test is what catches a lock left short.
 4. **Run it.**
    ```bash
    uvicorn main:app --reload

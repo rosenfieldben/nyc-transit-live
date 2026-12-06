@@ -2894,7 +2894,7 @@ run, and holds it open at most the step's two minutes: at most two attempts, the
 no response, a 429 or a 5xx. A dispatch with `push_test`
 ticked runs no check and ends red on purpose, so that the push is seen working in the real job
 without a real failure. What ntfy's documentation says of it (docs.ntfy.sh/publish), read on this branch on 2026-12-06, where it agrees with Claude's read of the same day: to publish as JSON "you must PUT/POST to the ntfy root URL, not to the topic URL", with `topic` the one required field; priority 4 is `high`; "Each message can be up to 4,096 bytes long. Longer messages are treated as attachments"; "On ntfy.sh, the daily message limit is 250"; messages are cached 12 hours by default; a title is limited to 1 KB and all tags to 512 bytes, past which the request is rejected with HTTP 400; and a topic name is up to 64 of `[-_A-Za-z0-9]`. Not yet seen working: Ben's first push-test run after the merge, and the
-first real FAIL after it, are recorded in the ledger by the docs commit that follows them. Its
+first real FAIL after it, are recorded in the ledger by the docs commit that follows them. **Amended 2026-12-06 (`claude/lock-closure`):** seen working, in runs 493 and 494, two dispatches on `63efc47` with `push_test` ticked, each of which printed `monitor push: sent 'nyc-transit-live monitor: TEST push' (HTTP 200)`, and Ben's phone alerted both times by his report; the first real FAIL after the merge is still to come (the ledger's alarm note). Its
 limit is the one above: it alerts at the monitor's cadence, so (b) remains what shortens the alarm.
 
 **The poller's record.** When (b) exists, this subsection records its service, its interval and the

@@ -99,6 +99,13 @@ class Result(NamedTuple):
     name: str
     status: str
     detail: str
+    # WHAT A STATIC LINE DOWNLOADED (the static refresh design's Step 0): its archive's
+    # identity, and for njt-static its members and rows, or "" for a line that downloaded
+    # nothing. Carried beside the reasons, never inside them, so each reader takes what it
+    # needs without cutting printed text: the run log and the job summary print it after
+    # the reasons (printed_detail), and the push carries the reasons alone
+    # (push_file_body). Last, with an empty default, so every other line is unchanged.
+    identity: str = ""
 
 
 def _worst(statuses: list[str]) -> str:
@@ -1832,7 +1839,7 @@ def archive_trailing_bytes(raw: bytes) -> int | None:
 
 # How much of one publisher's string a line prints. An ETag is a quoted hash and a
 # Last-Modified an HTTP date, both far shorter; a broken or hostile one must not flood the
-# push, which keeps 600 characters of each FAIL (monitor_push.DETAIL_CHARS).
+# run log's line or the job summary's row. The push never carries it (push_file_body).
 _PUBLISHER_TEXT_CHARS = 128
 
 # THE CHARACTERS EACH KIND OF PUBLISHER TEXT KEEPS: the ones its own grammar uses, a subset
@@ -1856,10 +1863,9 @@ def _publisher_text(value: str, keep: frozenset[str]) -> str:
 
     WHY THE BRIEF'S THREE FIRST. A line break would end format_lines' one line and the job
     summary's table row; a pipe would split the row's cells wherever the summary's escape
-    is not applied (the run log and the push are not markdown); a backtick opens a code
-    span that swallows the rest of the row. What else `keep` leaves out is said at
-    _ETAG_CHARS. Replaced rather than escaped, because this text is read, never
-    reconstructed."""
+    is not applied (the run log is not markdown); a backtick opens a code span that
+    swallows the rest of the row. What else `keep` leaves out is said at _ETAG_CHARS.
+    Replaced rather than escaped, because this text is read, never reconstructed."""
     clean = "".join(ch if ch in keep else "?" for ch in value)
     if len(clean) <= _PUBLISHER_TEXT_CHARS:
         return clean
@@ -1902,11 +1908,16 @@ def archive_identity(raw: bytes, headers: Mapping[str, str]) -> str:
     )
 
 
-def _identified(detail: str, downloaded: list[str]) -> str:
-    """A line's detail with what it downloaded after it, ALWAYS LAST: the push keeps the
-    first monitor_push.DETAIL_CHARS characters of each FAIL, and a FAIL's reason must be
-    what survives that cut, not a hash."""
-    return "; ".join([detail, *downloaded])
+def _identity_of(downloaded: list[str]) -> str:
+    """Result.identity for a static line: what it downloaded, its clauses in order, ""
+    when no download returned bytes."""
+    return "; ".join(downloaded)
+
+
+def printed_detail(r: Result) -> str:
+    """A line's detail as the run log and the job summary print it: its reasons, then what
+    it downloaded, ALWAYS LAST, so a reader meets a FAIL's reason before any hash."""
+    return f"{r.detail}; {r.identity}" if r.identity else r.detail
 
 
 # How many members njt-static names. NJ Transit's archive carries seven; a broken or hostile
@@ -2074,7 +2085,7 @@ def check_subway_static(
         parsed = _parse_subway_bytes(res.content)
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "subway")
-        return Result("subway-static", FAIL, _identified(unparseable, downloaded)), None
+        return Result("subway-static", FAIL, unparseable, _identity_of(downloaded)), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, SUBWAY_REQUIRED_MEMBERS)
@@ -2102,10 +2113,10 @@ def check_subway_static(
         details.append(f"only {len(stops)} stops (< {SUBWAY_STATIC_MIN_STOPS})")
     _apply_end_status(statuses, details, end_status)
     if not statuses:
-        passed = _identified(f"{len(stops)} stops parsed", downloaded)
-        return Result("subway-static", PASS, passed), parsed
+        passed = f"{len(stops)} stops parsed"
+        return Result("subway-static", PASS, passed, _identity_of(downloaded)), parsed
     return Result(
-        "subway-static", _worst(statuses), _identified("; ".join(details), downloaded)
+        "subway-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
     ), parsed
 
 
@@ -2176,10 +2187,10 @@ def check_railroad_static(
         _apply_end_status(statuses, details, end_status, prefix=f"{system} ")
     if not statuses:
         counts = ", ".join(f"{s} {len(st)}" for s, st in parsed.items())
-        passed = _identified(f"stops within bands ({counts})", downloaded)
-        return Result("railroad-static", PASS, passed), parsed
-    failed = _identified("; ".join(details), downloaded)
-    return Result("railroad-static", _worst(statuses), failed), parsed
+        passed = f"stops within bands ({counts})"
+        return Result("railroad-static", PASS, passed, _identity_of(downloaded)), parsed
+    failed = "; ".join(details)
+    return Result("railroad-static", _worst(statuses), failed, _identity_of(downloaded)), parsed
 
 
 def check_path_static(
@@ -2217,7 +2228,7 @@ def check_path_static(
         parsed = _parse_zip_bytes(path_static._parse_zip, res.content, "gtfs_path.zip")
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "PATH")
-        return Result("path-static", FAIL, _identified(unparseable, downloaded)), None
+        return Result("path-static", FAIL, unparseable, _identity_of(downloaded)), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, PATH_REQUIRED_MEMBERS)
@@ -2237,10 +2248,10 @@ def check_path_static(
         details.append(f"stop 26733 name is {newark.get('name')!r}, expected Newark")
     _apply_end_status(statuses, details, end_status)
     if not statuses:
-        passed = _identified(f"{len(stops)} parents, 26733=Newark", downloaded)
-        return Result("path-static", PASS, passed), parsed
+        passed = f"{len(stops)} parents, 26733=Newark"
+        return Result("path-static", PASS, passed, _identity_of(downloaded)), parsed
     return Result(
-        "path-static", _worst(statuses), _identified("; ".join(details), downloaded)
+        "path-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
     ), parsed
 
 
@@ -2274,7 +2285,7 @@ def check_ferry_static(
         parsed = _parse_zip_bytes(ferry_static._parse_zip, res.content, "gtfs_ferry.zip")
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "NYC Ferry")
-        return Result("ferry-static", FAIL, _identified(unparseable, downloaded)), None
+        return Result("ferry-static", FAIL, unparseable, _identity_of(downloaded)), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, FERRY_REQUIRED_MEMBERS)
@@ -2294,10 +2305,10 @@ def check_ferry_static(
         details.append("identity route ER (East River) missing")
     _apply_end_status(statuses, details, end_status)
     if not statuses:
-        passed = _identified(f"{len(routes)} routes, {len(stops)} stops, ER", downloaded)
-        return Result("ferry-static", PASS, passed), parsed
+        passed = f"{len(routes)} routes, {len(stops)} stops, ER"
+        return Result("ferry-static", PASS, passed, _identity_of(downloaded)), parsed
     return Result(
-        "ferry-static", _worst(statuses), _identified("; ".join(details), downloaded)
+        "ferry-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
     ), parsed
 
 
@@ -2638,8 +2649,9 @@ def _njt_static(
                 latest, span_read = None, False
         parsed = _parse_zip_bytes(njt_static._parse_zip, res.content, "gtfs_njt.zip")
     except _UNREADABLE as exc:
-        unparseable = _identified(_unparseable(exc, refusal, "NJ Transit"), downloaded)
-        return Result("njt-static", FAIL, unparseable), None, refusal is not None
+        unparseable = _unparseable(exc, refusal, "NJ Transit")
+        result = Result("njt-static", FAIL, unparseable, _identity_of(downloaded))
+        return result, None, refusal is not None
 
     statuses: list[str] = []
     details: list[str] = []
@@ -2756,16 +2768,14 @@ def _njt_static(
             Result(
                 "njt-static",
                 PASS,
-                _identified(
-                    f"{len(routes)} routes, {len(stops)} stops, "
-                    f"{', '.join(identity_found)}, {service_detail}",
-                    downloaded,
-                ),
+                f"{len(routes)} routes, {len(stops)} stops, "
+                f"{', '.join(identity_found)}, {service_detail}",
+                _identity_of(downloaded),
             ),
             parsed,
             False,
         )
-    result = Result("njt-static", _worst(statuses), _identified("; ".join(details), downloaded))
+    result = Result("njt-static", _worst(statuses), "; ".join(details), _identity_of(downloaded))
     return result, parsed, refusal is not None
 
 
@@ -4592,15 +4602,16 @@ def run_all(
 
 
 def format_lines(results: list[Result]) -> str:
-    """One aligned line per check for the run log."""
-    return "".join(f"{r.status:4}  {r.name}: {r.detail}\n" for r in results)
+    """One aligned line per check for the run log, a static line's identity last."""
+    return "".join(f"{r.status:4}  {r.name}: {printed_detail(r)}\n" for r in results)
 
 
 def format_summary_table(results: list[Result]) -> str:
-    """A GitHub-flavored markdown table for the Actions job summary."""
+    """A GitHub-flavored markdown table for the Actions job summary, a static line's
+    identity last."""
     lines = ["| Check | Status | Detail |", "| --- | --- | --- |"]
     for r in results:
-        detail = r.detail.replace("|", "\\|")
+        detail = printed_detail(r).replace("|", "\\|")
         lines.append(f"| {r.name} | {r.status} | {detail} |")
     return "\n".join(lines) + "\n"
 
@@ -4619,7 +4630,15 @@ def push_file_body(results: list[Result]) -> str | None:
     missing file as a run that never got this far, so a file must exist exactly when the
     run has FAIL lines to show. Only FAILs travel because only FAILs fail the run, and
     the counts are the summary line's three numbers, so the file says what that line
-    says to whoever reads it from the runner."""
+    says to whoever reads it from the runner.
+
+    EACH FAIL'S REASONS ONLY, never what a static line downloaded (Result.identity), which
+    the run log and the job summary keep. A static FAIL's identity fills most of the 600
+    characters the push keeps of a detail, and the push drops whole lines from the end to
+    fit its 3,000 bytes (monitor_push.DETAIL_CHARS, MESSAGE_BYTES), so five static FAILs
+    with theirs pushed both production lines out of the message (the adversarial round's
+    F3, measured; Claude's pass at 2339e1e took its option (b)). A phone needs the reason
+    to decide whether to look; the hashes are read in the run."""
     fails = [r for r in results if r.status == FAIL]
     if not fails:
         return None

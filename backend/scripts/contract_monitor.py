@@ -1776,9 +1776,16 @@ def archive_content_digest(raw: bytes) -> str | None:
       - for each, its name, its CRC-32 as 8 lowercase hex digits and its uncompressed size
         in decimal. Uncompressed, because the compressed size moves with the compression
         level;
-      - the triples sorted as tuples, not as written lines, so a name holding a character
-        below the tab cannot reorder two of them;
-      - each written as name, tab, CRC, tab, size, newline, in UTF-8, and hashed whole.
+      - the triples sorted as tuples;
+      - the sorted list written as JSON, each triple a list of the three, ASCII only and
+        with no spaces, and that text hashed whole.
+    JSON BECAUSE A NAME IS THE PUBLISHER'S TEXT and can hold any character. A listing of
+    name, tab, CRC, tab, size, newline (the recipe until Claude's pass at 2339e1e, the
+    adversarial round's F11) let one member named "stops.txt<TAB>00000000<TAB>0<LF>trips.txt"
+    write the same text as two members, "stops.txt" and "trips.txt"; JSON quotes every name
+    and escapes every character in it that could end one, so two different lists never
+    write the same text. ASCII only, so the bytes hashed are one encoding's whatever the
+    names hold.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
@@ -1788,8 +1795,8 @@ def archive_content_digest(raw: bytes) -> str | None:
         # is involved, and every error opening them is about the bytes.
         return None
     triples = sorted((info.filename, f"{info.CRC:08x}", info.file_size) for info in entries)
-    text = "".join(f"{name}\t{crc}\t{size}\n" for name, crc, size in triples)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    text = json.dumps([list(t) for t in triples], ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 def archive_trailing_bytes(raw: bytes) -> int | None:

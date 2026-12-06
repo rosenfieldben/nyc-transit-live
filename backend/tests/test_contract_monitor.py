@@ -6599,7 +6599,7 @@ def _railroad_fixture_members(system):
 # The committed NJ Transit fixture (the 2026-09-01 capture's seven tables), zipped.
 _NJT_ARCHIVE = _fixed_zip(_fixture_txt_members("njt_gtfs"))
 _NJT_SHA256 = "1849054c627f84c077f2d99b873b82b6dd38bd6e81b0dafd1b34b2d74fb68ab4"
-_NJT_CONTENT = "8be75d7c91bf105a6b1d86548d671b4d2aa8e8b5efd4b77d2c449d24883e3ffe"
+_NJT_CONTENT = "58032d169ddb74cdcc92130dfbde83ef6920bac0370d7fc9ac8b5e2e74d82cb6"
 # Each member's size is the committed file's (ls -l backend/tests/fixtures/njt_gtfs), and
 # each count the file's lines less its header: 132, 1,723 and 8,026 lines.
 _NJT_TABLES = (
@@ -6642,8 +6642,8 @@ def test_the_content_digest_is_the_sha256_of_every_entry_sorted_and_listed():
     """3.1's recipe, pinned against a listing written by hand. The archive holds its
     entries out of order, a directory, and one name twice (zipfile warns and writes both),
     and its members are deflated, so their compressed sizes are not their sizes: every
-    entry is listed, the triples sorted, the CRC-32 as 8 lowercase hex digits, and the
-    UNCOMPRESSED size."""
+    entry is listed, the triples sorted, the CRC-32 as 8 lowercase hex digits, the
+    UNCOMPRESSED size, and the list written as JSON with no spaces."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(zipfile.ZipInfo("b.txt", date_time=_ZIPPED_AT), b"x")
@@ -6652,14 +6652,38 @@ def test_the_content_digest_is_the_sha256_of_every_entry_sorted_and_listed():
         with pytest.warns(UserWarning, match="Duplicate name"):
             zf.writestr(zipfile.ZipInfo("a.txt", date_time=_ZIPPED_AT), b"hello")
     listing = (
-        "a.txt\t3610a686\t5\n"  # crc32(b"hello")
-        "a.txt\t9a86c960\t6\n"  # crc32(b"hello!")
-        "b.txt\t8cdc1683\t1\n"  # crc32(b"x")
-        "d/\t00000000\t0\n"
+        "["
+        '["a.txt","3610a686",5],'  # crc32(b"hello")
+        '["a.txt","9a86c960",6],'  # crc32(b"hello!")
+        '["b.txt","8cdc1683",1],'  # crc32(b"x")
+        '["d/","00000000",0]'
+        "]"
     )
-    expected = "5fef71b9ff07b624a10df9d8c06bb70d95736e5d840f630f6bb01f9adf072aa1"
-    assert hashlib.sha256(listing.encode("utf-8")).hexdigest() == expected
+    expected = "056e05d31576a12c389477c790a908415a7ec4844c571df12dd71039a1fbbf52"
+    assert hashlib.sha256(listing.encode("ascii")).hexdigest() == expected
     assert cm.archive_content_digest(buf.getvalue()) == expected
+
+
+def test_a_name_holding_a_tab_and_a_newline_cannot_pass_for_two_members():
+    """F11, Claude's pass at 2339e1e: one member named "stops.txt<TAB>00000000<TAB>0<LF>
+    trips.txt" holding "x", and two, "stops.txt" empty and "trips.txt" holding "x". Their
+    tab-and-newline listings, the recipe before it, are the same text, so their content was
+    one digest; written as JSON, the one name stays one quoted string, and they differ."""
+    one = _fixed_zip({"stops.txt\t00000000\t0\ntrips.txt": b"x"})
+    two = _fixed_zip({"stops.txt": b"", "trips.txt": b"x"})
+    as_tab_lines = (
+        "stops.txt\t00000000\t0\ntrips.txt" + "\t8cdc1683\t1\n",
+        "stops.txt\t00000000\t0\n" + "trips.txt\t8cdc1683\t1\n",
+    )
+    assert as_tab_lines[0] == as_tab_lines[1], "the collision the old recipe had"
+    assert (
+        cm.archive_content_digest(one)
+        == "e4d98af9b3efddfe94ec3aeb6e470b33f2d193f4f8aa9af98295b528f4d78513"
+    )
+    assert (
+        cm.archive_content_digest(two)
+        == "81378f72dd4a7af1103bedc0e868c6adbe1b80519389626185d78f95dc310fd2"
+    )
 
 
 def test_two_zips_of_the_same_members_share_content_and_not_sha256():
@@ -6691,7 +6715,7 @@ def test_one_member_changed_by_one_byte_changes_content():
     assert len(changed) == len(_NJT_ARCHIVE) == 351895
     assert (
         cm.archive_content_digest(changed)
-        == "c5885745638170e54f4372b98572824e269ba1cbd8bf75b1ac3e78e38fb8210a"
+        == "b7143f1dfa9906e681bcbd9a89091c9657d97f6baa8cc819f28a2ab2d798756e"
     )
 
 
@@ -6908,7 +6932,7 @@ _PUBLIC_LINES = [
         "1488 stops parsed",
         "subway",
         "59555b92a6232a390091f665b38fc837b18f472d9d2a3d04f6bd1a66aaef20f1",
-        "1ed222f6a2c4dc01dfd14fe3f0368978ac430b517ef32c990bf2ad3d81845833",
+        "c3656283f607c298527155323c7458092b9fa488eda4484ae900e911110fed0e",
         72571,
         id="subway",
     ),
@@ -6918,7 +6942,7 @@ _PUBLIC_LINES = [
         "13 parents, 26733=Newark",
         "PATH",
         "6451051ed8b696af250f2ceac3840427ebfbab92290faf456e32df92f208451c",
-        "dcf3562216220f86168bbe1dd0c255ab3afede9f8a9fb80f331ab82da353e116",
+        "b8918cfc36f1ba050446834e4afd480deb0389e853cde88d2955d09d283dea36",
         267276,
         id="path",
     ),
@@ -6928,16 +6952,16 @@ _PUBLIC_LINES = [
         "9 routes, 50 stops, ER",
         "NYC Ferry",
         "71cc0bd77f35a888fa793788644d3c8f93709d55fb9b70d671f535561525db4f",
-        "a28505da1b6f87d707d921cfce7cafb6ea6be4e60947bb348b1945d057df9633",
+        "8afaa1066ca3ecae92271a6cb9f81c04ac87fa774a788bfe2effba1d68bca6d3",
         41286,
         id="ferry",
     ),
 ]
 
 _LIRR_SHA256 = "0b41ad2e033998e5b7c8f3b8e975f98ab920e1d081bb3fd8787b99f1691117c6"
-_LIRR_CONTENT = "90ac2cd0457e855df41da1c35bfcd4bfda7d32e861419c973f535944544f6150"
+_LIRR_CONTENT = "5dc59428c2a9491b260e84cc40be9985d12d6e2bc936becf5051ac6069d07b10"
 _MNR_SHA256 = "6a211873e1982bfa248f829d7eb874c4a8caf43fdf38f77e36c7459f5bc15487"
-_MNR_CONTENT = "f4b3905ca37d2c9d986afd65d006c23e8c08aab25c873a5949a26dc42ce9b3ab"
+_MNR_CONTENT = "a831e7edd519554cc1eff3678a0e1ad0e0ab3f03c9f23ae884711b54e65a80db"
 _LIRR_ETAG = '"lirr-1"'
 
 
@@ -7135,7 +7159,7 @@ def test_a_fetch_result_of_two_carries_no_headers():
             "missing members: transfers.txt; the app refuses this publication, so a deploy now "
             "would serve no subway (missing required member(s): transfers.txt)",
             "d17c6a2c95c3b7613c2259b4e43975dc9b4a3d5a2c52e9504d2f84f7ef839ef7",
-            "21f94c12f90b12848e9e75c0b5636ae689924f7b4bea76ea30940783f37e3052",
+            "af5f75ed7ff5052b313db2bfd7bb068a2e25a73ac87d007559715292a63b318e",
             63953,
             id="subway-fail",
         ),
@@ -7146,7 +7170,7 @@ def test_a_fetch_result_of_two_carries_no_headers():
             cm.WARN,
             "missing members: shapes.txt",
             "14038b5ee44865396911cb1910c624d582ac9521225c27aec951a456e5c12c9a",
-            "476621a818cd6d7e990a12a919dd63b2ff37c36b71b50087629886ed70fb0a5b",
+            "6b60298f30cae5a25df8d950146330e33664f55196190392af93b4f5d17360b6",
             72378,
             id="subway-warn",
         ),
@@ -7158,7 +7182,7 @@ def test_a_fetch_result_of_two_carries_no_headers():
             "missing members: stop_times.txt; the app refuses this publication, so a deploy now "
             "would serve no PATH (missing required member(s): stop_times.txt)",
             "4f5928fbdcc10fb4d9fcb4487f372c0d710d95963105954f61b5eb5c354e3aed",
-            "3c12e96c3b94ae7b4a233ef5206367a93d7b7d90a78f7f1215a7f9dffaf9bfc0",
+            "a4090d2d23f2a358989d25e111133648ddafb94933d88841a4dd0705cd5c2ca5",
             229955,
             id="path-fail",
         ),
@@ -7170,7 +7194,7 @@ def test_a_fetch_result_of_two_carries_no_headers():
             "missing members: stop_times.txt; the app refuses this publication, so a deploy now "
             "would serve no NYC Ferry (missing required member(s): stop_times.txt)",
             "6135035d2a644a52e301ee701bc0f730c5aa4762a1e778c145e104157d3627d9",
-            "3f39c79f618554498c2a526f8d99c448f0b92f76fe68cedbca724a89631be5c2",
+            "b7587139aad7572c8df0b199557bb4fa10eea72286a9be23a786a3d1f4e88ca8",
             41152,
             id="ferry-fail",
         ),
@@ -7244,8 +7268,8 @@ def test_njt_static_names_no_member_and_counts_absent_tables_in_an_empty_archive
     assert result.status == cm.FAIL
     assert result.detail.endswith(
         "; archive sha256=8739c76e681f900923b900c9df0ef75cf421d39cabb54650c4b9ad19b6a76d85 "
-        # The SHA-256 of nothing: no entries, so an empty listing.
-        "content=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 bytes=22 "
+        # No entries, so the listing is the empty JSON list, "[]", and this its SHA-256.
+        "content=4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945 bytes=22 "
         "etag=none last_modified=none trailing=0; members none; "
         "rows trips.txt=absent stop_times.txt=absent calendar_dates.txt=absent"
     )
@@ -7285,7 +7309,7 @@ def test_njt_static_names_at_most_twenty_members_sorted_and_sanitised():
         f"{_NJT_PASSED}; archive "
         + _identity(
             "7cdf3ccbc31c4d69a35ec4a853903f4342067d262e1712e1ddaa62748e610ecb",
-            "02037e149e5755e1268bac084956b936c6c33b8e046ebfdbcc5d78c9d028d8e1",
+            "9f9806df846b31767f75a66a6e1a2be36052ad3a76f38cb182a9d14bcb69de7c",
             353769,
         )
         + "; members ?Rotate??https?//evil.example/login?.txt=0 agency.txt=228 "
@@ -7318,21 +7342,24 @@ def test_publisher_text_can_forge_no_field_no_clause_and_no_markup():
     )
 
 
-def test_the_content_digest_sorts_tuples_and_writes_utf8():
-    """F7: names 'a' and 'a\\x01' order one way as (name, ...) tuples and the other as
-    written lines, since \\x01 sorts below the tab; and 'café.txt' (zipfile sets its UTF-8
-    flag) is written in UTF-8. The listing, by hand, in tuple order."""
+def test_the_content_digest_sorts_tuples_and_escapes_what_is_not_ascii():
+    """F7, under the JSON recipe: 'a' sorts before 'a\\x01' as (name, ...) tuples; the
+    control character is written as JSON's \\u0001 escape and 'café.txt' (zipfile sets its
+    UTF-8 flag) as caf\\u00e9.txt, so the text hashed is ASCII whatever a name holds. The
+    listing, by hand, in tuple order."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, data in (("café.txt", b"3"), ("a\x01", b"2"), ("a", b"1")):
             zf.writestr(zipfile.ZipInfo(name, date_time=_ZIPPED_AT), data)
     listing = (
-        "a\t83dcefb7\t1\n"  # crc32(b"1")
-        "a\x01\t1ad5be0d\t1\n"  # crc32(b"2")
-        "café.txt\t6dd28e9b\t1\n"  # crc32(b"3")
+        "["
+        '["a","83dcefb7",1],'  # crc32(b"1")
+        '["a\\u0001","1ad5be0d",1],'  # crc32(b"2")
+        '["caf\\u00e9.txt","6dd28e9b",1]'  # crc32(b"3")
+        "]"
     )
-    expected = "a8e1ec239fde36ab11478edcfe5cf5724023186438f1eac1a68557f54e6eb83a"
-    assert hashlib.sha256(listing.encode("utf-8")).hexdigest() == expected
+    expected = "64a098be600e29b948d3db94b44c63a232081ee07493e7fde905e12a2724ec01"
+    assert hashlib.sha256(listing.encode("ascii")).hexdigest() == expected
     assert cm.archive_content_digest(buf.getvalue()) == expected
 
 

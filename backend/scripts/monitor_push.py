@@ -21,7 +21,8 @@ this script prints is built from it, and every note is scrubbed of it besides.
 
 NEVER THE RUN'S RESULT. The workflow runs this step only after a failure and with
 continue-on-error, so the run is already red and stays exactly as red whatever happens
-here; the step's own timeout and two bounded attempts keep it from holding the run open.
+here. It does hold the run open while it runs, as any step does: two attempts and the
+step's two-minute timeout bound that, and a push that goes takes a second or two.
 This script's exit code only marks the step: 1 when a push that should have gone did not.
 """
 
@@ -52,7 +53,7 @@ MODE_TEST = "test"
 TITLE_PREFIX = "nyc-transit-live monitor: "
 
 # One FAIL's detail is cut here. The longest the monitor has printed, run 481's
-# production:healthz, runs past 1,400 characters, and two of those would crowd every
+# production:healthz, runs to 1,356 characters, and two of those would crowd every
 # other FAIL out of the budget below; 600 keeps the verdict and the first reasons.
 DETAIL_CHARS = 600
 
@@ -102,7 +103,12 @@ def run_url(env: Mapping[str, str]) -> str | None:
 
 
 def _one_line(text: str) -> str:
-    """One line per FAIL means a FAIL's own line break cannot start a second one."""
+    """One line per FAIL means a FAIL's own line break cannot start a second one.
+
+    And text that is valid UTF-8, because the budget counts UTF-8 bytes and the body is
+    sent as UTF-8: a lone surrogate, which a JSON escape in the hand-off file can carry,
+    would make either encode raise and lose the push. It becomes a "?" instead."""
+    text = text.encode("utf-8", "replace").decode("utf-8")
     return " ".join(text.splitlines())
 
 
@@ -205,10 +211,14 @@ def send(
     Success is HTTP 200, what ntfy answers a publish with. A second attempt, 5 s
     later, only when the first got no response at all or a 429 or a 5xx, the answers
     that can change by themselves; a 4xx says the request is wrong and would be wrong
-    again. Two attempts at 10 s each and the wait between bound the step at about 25 s
-    before the workflow's own step timeout.
+    again. The 10 s is urllib's, per socket operation (connect, TLS, each read), and the
+    name lookup before them has none, so two attempts and the wait usually end within
+    about 25 s and the workflow's two-minute step timeout is the hard bound.
     """
-    body = json.dumps({"topic": topic, **payload}).encode("utf-8")
+    # UTF-8 as it is, not \u escapes: the budget is counted in UTF-8 bytes, and with the
+    # escapes a message of accented text inside it grows threefold on the wire, past the
+    # 8,192 bytes ntfy reads of a JSON body at its default 4,096-byte message limit.
+    body = json.dumps({"topic": topic, **payload}, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     notes: list[str] = []
     for attempt in (1, 2):
@@ -274,15 +284,16 @@ def main(
     out: Callable[[str], None],
 ) -> int:
     """Send the push and print one line saying what went, or a ::warning:: saying why
-    nothing did. 0 when it went, or when no topic is set (a fork, or before the secret
-    exists: nothing was asked for); 1 when one should have gone and did not, which is a
-    send that failed, or a topic set but not usable as one."""
+    nothing did. 0 when it went, or when no topic is set on a real failure (a fork, or
+    before the secret exists: nothing was asked for); 1 when one should have gone and did
+    not, which is a send that failed, a topic set but not usable as one, or a push test
+    with no topic, since a push test is the operator asking for one."""
     mode, fails = choose_mode(env, read_text)
     payload = push_payload(fails, run_url(env), mode)
     topic, refusal = read_topic(env)
     if topic is None:
         out(f"::warning::monitor push: nothing sent: {refusal}")
-        return 0 if refusal == TOPIC_NOT_SET else 1
+        return 0 if refusal == TOPIC_NOT_SET and mode != MODE_TEST else 1
     sent, note = send(payload, topic, post, sleep)
     if sent:
         out(f"monitor push: sent {payload['title']!r} ({note})")

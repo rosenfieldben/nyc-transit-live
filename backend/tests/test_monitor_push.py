@@ -10,9 +10,12 @@ file path, as test_contract_monitor.py loads the monitor.
 """
 
 import ast
+import http.client
 import http.server
 import importlib.util
 import json
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -175,6 +178,22 @@ def test_the_budget_counts_bytes_of_utf8_not_characters():
     ]
 
 
+def test_the_budget_edge_is_3000_bytes_with_the_url_counted():
+    """Four 600-byte lines, a fifth of 521, and the 74-byte URL come to exactly 3,000
+    bytes and all stay; one byte more drops the fifth. A budget measured without the URL,
+    or with < for <=, keeps or drops the wrong one here."""
+    four = [("a", "x" * 597)] * 4
+    exactly = mp.push_payload(four + [("b", "y" * 518)], RUN_492_URL, "fail")["message"]
+    over = mp.push_payload(four + [("b", "y" * 519)], RUN_492_URL, "fail")["message"]
+    assert len(exactly.encode("utf-8")) == 3000
+    assert exactly.split("\n")[4] == "b: " + "y" * 518
+    assert len(over.encode("utf-8")) == 2520
+    assert over.split("\n")[4:] == [
+        "1 more FAIL line not shown: read the run.",
+        "https://github.com/rosenfieldben/nyc-transit-live/actions/runs/47566626847",
+    ]
+
+
 def test_one_dropped_line_is_singular():
     fails = [("a", "x" * 600)] * 5 + [("b", "y")]
     message = mp.push_payload(fails, None, "fail")["message"]
@@ -274,6 +293,15 @@ def test_read_topic(env, expected):
         ((201,), (False, "HTTP 201"), 1, []),
         ((302,), (False, "HTTP 302"), 1, []),
         ((TimeoutError(), TimeoutError()), (False, "TimeoutError, then TimeoutError"), 2, [5.0]),
+        ((413,), (False, "HTTP 413"), 1, []),
+        ((431,), (False, "HTTP 431"), 1, []),
+        ((404,), (False, "HTTP 404"), 1, []),
+        (
+            (http.client.BadStatusLine("not http"), 200),
+            (True, "BadStatusLine, then HTTP 200"),
+            2,
+            [5.0],
+        ),
     ],
     ids=[
         "200",
@@ -285,6 +313,10 @@ def test_read_topic(env, expected):
         "201-is-not-200",
         "302-is-not-followed",
         "no-response-twice",
+        "413-is-not-retried",
+        "431-above-429-is-not-retried",
+        "404-is-not-retried",
+        "a-non-oserror-is-no-response",
     ],
 )
 def test_send(answers, expected, requests, sleeps):
@@ -311,6 +343,27 @@ def test_the_topic_rides_only_in_the_body_posted_to_ntfys_root():
         "tags": ["warning"],
         "click": "https://github.com/rosenfieldben/nyc-transit-live/actions/runs/47566626847",
     }
+
+
+def test_accented_text_goes_on_the_wire_as_utf8_not_as_escapes():
+    """Eleven FAILs of 120 accented letters: 2,825 bytes of message, 3,052 of body. As
+    \\u escapes the body would be 8,332 bytes, past the 8,192 ntfy reads of a JSON body
+    at its default 4,096-byte message limit, and a 413 is not retried."""
+    fails = [(f"check-{i}", "\u00e9" * 120) for i in range(11)]
+    payload = mp.push_payload(fails, RUN_492_URL, "fail")
+    post = FakePost(200)
+    mp.send(payload, TOPIC, post, lambda _s: None)
+    body = post.calls[0][1]
+    assert len(payload["message"].encode("utf-8")) == 2825
+    assert len(body) == 3052
+    assert "\u00e9".encode("utf-8") in body and b"\\u00e9" not in body
+
+
+def test_a_lone_surrogate_becomes_a_question_mark_not_a_lost_push():
+    payload = mp.push_payload([("a", "bad \ud800 text")], None, "fail")
+    assert payload["message"] == "a: bad ? text"
+    post = FakePost(200)
+    assert mp.send(payload, TOPIC, post, lambda _s: None) == (True, "HTTP 200")
 
 
 def test_nothing_printed_carries_the_topic_when_the_transport_prints_it(capsys):
@@ -404,6 +457,21 @@ def test_a_file_that_will_not_decode_reads_as_unfinished():
     assert mp.choose_mode({"MONITOR_PUSH_FILE": _PUSH_FILE}, read_text) == ("unfinished", [])
 
 
+_MESSAGES = {
+    "nyc-transit-live monitor: 2 FAIL": RUN_492_MESSAGE,
+    "nyc-transit-live monitor: did not finish": (
+        "The run failed and left no FAIL lines for this push to read: a step before the checks "
+        "failed, or the monitor stopped, or it could not write them. Read the run.\n"
+        "https://github.com/rosenfieldben/nyc-transit-live/actions/runs/47566626847"
+    ),
+    "nyc-transit-live monitor: TEST push": (
+        "A test push, from a dispatch with push_test ticked. No check ran, and the run ends "
+        "red on purpose.\n"
+        "https://github.com/rosenfieldben/nyc-transit-live/actions/runs/47566626847"
+    ),
+}
+
+
 @pytest.mark.parametrize(
     ("extra", "title"),
     [
@@ -420,13 +488,30 @@ def test_main_sends_each_mode_and_prints_one_line(extra, title):
     files = _files({_PUSH_FILE: _RUN_492_FILE})
     assert mp.main(env, files, post, lambda _s: None, printed.append) == 0
     assert printed == [f"monitor push: sent '{title}' (HTTP 200)"]
-    assert json.loads(post.calls[0][1])["title"] == title
+    body = json.loads(post.calls[0][1])
+    assert body["title"] == title
+    assert body["message"] == _MESSAGES[title]
+    assert (
+        body["click"]
+        == "https://github.com/rosenfieldben/nyc-transit-live/actions/runs/47566626847"
+    )
 
 
 def test_main_with_no_topic_sends_nothing_and_returns_0():
     post = FakePost()
     printed = []
     assert mp.main(RUN_492_ENV, _no_file, post, lambda _s: None, printed.append) == 0
+    assert printed == ["::warning::monitor push: nothing sent: NTFY_TOPIC is not set"]
+    assert post.calls == []
+
+
+def test_a_push_test_with_no_topic_returns_1():
+    """A push test is the operator asking for a push, so no topic to send it to is a
+    push that should have gone and did not, unlike a fork's real failure."""
+    post = FakePost()
+    printed = []
+    env = {**RUN_492_ENV, "MONITOR_PUSH_TEST": "true", "NTFY_TOPIC": " "}
+    assert mp.main(env, _no_file, post, lambda _s: None, printed.append) == 1
     assert printed == ["::warning::monitor push: nothing sent: NTFY_TOPIC is not set"]
     assert post.calls == []
 
@@ -494,6 +579,34 @@ def test_the_script_imports_only_the_standard_library():
         "urllib.error",
         "urllib.request",
     }
+
+
+@pytest.mark.parametrize(
+    ("extra", "exit_code", "stdout"),
+    [
+        ({}, 0, "::warning::monitor push: nothing sent: NTFY_TOPIC is not set\n"),
+        (
+            {"MONITOR_PUSH_TEST": "true"},
+            1,
+            "::warning::monitor push: nothing sent: NTFY_TOPIC is not set\n",
+        ),
+        (
+            {"NTFY_TOPIC": "https://ntfy.sh/invented"},
+            1,
+            "::warning::monitor push: nothing sent: NTFY_TOPIC is not a bare topic name\n",
+        ),
+    ],
+    ids=["no-topic", "push-test-no-topic", "refused-topic"],
+)
+def test_the_script_as_the_workflow_runs_it(extra, exit_code, stdout):
+    """`python3 backend/scripts/monitor_push.py`, with an env that sends nothing, so
+    the entry point's wiring (which callable is the printer, and that the exit code
+    reaches the process) is pinned without a request to anything."""
+    env = {"PATH": "/usr/bin:/bin", **RUN_492_ENV, **extra}
+    proc = subprocess.run(
+        [sys.executable, str(_MP_PATH)], env=env, capture_output=True, text=True, timeout=30
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (exit_code, stdout, "")
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):

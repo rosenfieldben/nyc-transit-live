@@ -16,7 +16,8 @@ name: Contract monitor
 # job has failed, pushes the run's FAIL lines to the operator's phone through ntfy
 # (backend/scripts/monitor_push.py; the design's Q5 (a), docs/design/static-refresh.md
 # 3.6). That push is the only automation here: no issue is opened and nothing is
-# written anywhere, and the push can never change, hide or delay the run's result.
+# written to the repository. The push can never change or hide the run's result, and
+# it holds the run open at most its step's two-minute timeout.
 # WARNs never fail the run and are never pushed (they surface in the logs and the job
 # summary).
 
@@ -158,10 +159,11 @@ jobs:
           MONITOR_PUSH_FILE: ${{ runner.temp }}/monitor-push.json
         run: python scripts/contract_monitor.py
       # THE PUSH (the design's Q5 (a)). Last, and only when the job has failed: a FAIL,
-      # a step before the monitor that failed, or a push test. continue-on-error and the
+      # a step after checkout and before the monitor that failed, or a push test. continue-on-error and the
       # timeout are rule 3 of its brief, that a push which cannot be sent never changes,
-      # hides or delays the run's result; the job is already red when this starts and
-      # stays exactly that red.
+      # hides or delays the run's result: the job is already red when this starts and
+      # stays exactly that red, and a step inside the job can only hold the run open
+      # until it ends, which the timeout bounds at two minutes.
       #
       # Plain python3, whichever the PATH holds: setup-python's when that step ran, the
       # runner image's own when it did not. The script imports only the standard

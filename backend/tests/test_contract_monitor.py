@@ -4724,26 +4724,36 @@ def _drive_main(monkeypatch, results, env):
 
 
 @pytest.mark.parametrize(
-    ("results", "exit_code", "written"),
+    ("results", "exit_code", "written", "printed"),
     [
-        (_ALL_WARN, 0, None),
-        ([cm.Result("a", cm.PASS, "p")], 0, None),
+        (_ALL_WARN, 0, None, "WARN  x: w\n\n0 FAIL, 1 WARN, 1 checks total\n"),
+        (
+            [cm.Result("a", cm.PASS, "p")],
+            0,
+            None,
+            "PASS  a: p\n\n0 FAIL, 0 WARN, 1 checks total\n",
+        ),
         (
             _ONE_FAIL,
             1,
             '{"fails": [{"name": "c", "detail": "f"}], '
             '"counts": {"fail": 1, "warn": 1, "checks": 3}}',
+            "PASS  a: p\nWARN  b: w\nFAIL  c: f\n\n1 FAIL, 1 WARN, 3 checks total\n",
         ),
     ],
     ids=["warn-only", "pass-only", "one-fail"],
 )
 def test_main_writes_the_push_file_only_on_a_fail_and_exits_as_before(
-    monkeypatch, tmp_path, results, exit_code, written
+    monkeypatch, tmp_path, capsys, results, exit_code, written, printed
 ):
+    """The file exists exactly when a check FAILed, and main() returns and prints the
+    same with the variable set as without it: not one line about the push."""
     path = tmp_path / "monitor-push.json"
     assert _drive_main(monkeypatch, results, {cm.PUSH_FILE_VAR: str(path)}) == exit_code
+    assert capsys.readouterr().out == printed
     assert (path.read_text(encoding="utf-8") if path.exists() else None) == written
     assert _drive_main(monkeypatch, results, {}) == exit_code
+    assert capsys.readouterr().out == printed
     assert sorted(p.name for p in tmp_path.iterdir()) == (["monitor-push.json"] if written else [])
 
 
@@ -4769,7 +4779,28 @@ def test_a_push_file_write_error_changes_nothing_but_one_line(
         "\n"
         "1 FAIL, 1 WARN, 3 checks total\n"
     )
-    assert summary.read_text(encoding="utf-8") == cm.format_summary_table(_ONE_FAIL)
+    assert summary.read_text(encoding="utf-8") == (
+        "| Check | Status | Detail |\n"
+        "| --- | --- | --- |\n"
+        "| a | PASS | p |\n"
+        "| b | WARN | w |\n"
+        "| c | FAIL | f |\n"
+    )
+
+
+def test_a_summary_that_cannot_be_written_still_leaves_the_fails_for_the_push(
+    monkeypatch, tmp_path
+):
+    """The push file is written before the job summary, so a summary write that raises,
+    as it did before this branch, leaves the push its FAIL lines rather than "did not
+    finish"."""
+    path = tmp_path / "monitor-push.json"
+    env = {cm.PUSH_FILE_VAR: str(path), "GITHUB_STEP_SUMMARY": str(tmp_path)}
+    with pytest.raises(IsADirectoryError):
+        _drive_main(monkeypatch, _ONE_FAIL, env)
+    assert path.read_text(encoding="utf-8") == (
+        '{"fails": [{"name": "c", "detail": "f"}], "counts": {"fail": 1, "warn": 1, "checks": 3}}'
+    )
 
 
 def test_the_genuine_run_with_no_deployment_url_still_exits_1_and_hands_over_its_fails(
@@ -4787,15 +4818,30 @@ def test_the_genuine_run_with_no_deployment_url_still_exits_1_and_hands_over_its
 
     monkeypatch.setattr(cm, "make_httpx_fetcher", fake_fetcher)
     monkeypatch.setattr(cm.time, "sleep", lambda _s: None)
-    for name in ("MONITOR_STATUS_URL", "MONITOR_SKIP_PRODUCTION", "GITHUB_STEP_SUMMARY"):
+    unset = ("MONITOR_STATUS_URL", "MONITOR_SKIP_PRODUCTION", "GITHUB_STEP_SUMMARY")
+    for name in unset + ("MTA_BUS_API_KEY", "NJT_USERNAME", "NJT_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "monitor-push.json"
     monkeypatch.setenv(cm.PUSH_FILE_VAR, str(path))
     assert cm.main() == 1
     handed = json.loads(path.read_text(encoding="utf-8"))
-    production = [f for f in handed["fails"] if f["name"].startswith("production")]
-    assert len(production) == 1 and "MONITOR_STATUS_URL" in production[0]["detail"]
-    assert handed["counts"]["fail"] == len(handed["fails"])
+    # Every upstream answers 500 and NJ Transit and the bus feed have no credentials, so
+    # each fetching check FAILs, those three WARN-skip, and production collapses to its
+    # one unmonitored line: no clock or service hour moves any of them.
+    assert [f["name"] for f in handed["fails"]] == [
+        "subway-static",
+        "railroad-static",
+        "path-static",
+        "ferry-static",
+        "subway-realtime",
+        "railroad-realtime",
+        "path-realtime",
+        "ferry-realtime",
+        "alerts-realtime",
+        "production",
+    ]
+    assert handed["fails"][-1]["detail"].startswith("MONITOR_STATUS_URL is not set")
+    assert handed["counts"] == {"fail": 10, "warn": 3, "checks": 13}
 
 
 def test_the_check_warn_skips_on_the_empty_strings_a_missing_secret_resolves_to():

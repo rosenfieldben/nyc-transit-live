@@ -1781,11 +1781,12 @@ def archive_content_digest(raw: bytes) -> str | None:
     unchanged at Step 1:
       - every entry of the central directory, directories and repeated names included;
       - for each, its name, its CRC-32 as 8 lowercase hex digits and its uncompressed size
-        in decimal. Uncompressed, because the compressed size moves with the compression
+        as an integer. Uncompressed, because the compressed size moves with the compression
         level;
       - the triples sorted as tuples;
-      - the sorted list written as JSON, each triple a list of the three, ASCII only and
-        with no spaces, and that text hashed whole.
+      - the sorted list written as JSON, each triple a list of the name and the CRC-32 as
+        strings and the size as a number, ASCII only and with no spaces, and that text
+        hashed whole: [["a.txt","3610a686",5],["b.txt","8cdc1683",1]].
     JSON BECAUSE A NAME IS THE PUBLISHER'S TEXT and can hold any character. A listing of
     name, tab, CRC, tab, size, newline (the recipe until Claude's pass at 2339e1e, the
     adversarial round's F11) let one member named "stops.txt<TAB>00000000<TAB>0<LF>trips.txt"

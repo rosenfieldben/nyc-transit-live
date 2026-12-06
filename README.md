@@ -1181,11 +1181,12 @@ archive sha256=<hex> content=<hex> bytes=<n> etag=<text> last_modified=<text> tr
 ```
 
 - `sha256`: of the bytes as received, never of a copy of them.
-- `content`: the SHA-256 of the archive's members as its central directory lists them,
-  each member's name, CRC-32 and uncompressed size, sorted and written as JSON, so no
-  member's name can pass for two members. Two zips of the same members have equal
-  `content` however they were written, so a new `sha256` with the same `content` is the
-  same publication packed again. `unreadable` when `zipfile` cannot open the bytes.
+- `content`: the SHA-256 of the archive's members as its central directory lists them:
+  each member's name, CRC-32 (8 lowercase hex digits) and uncompressed size, the triples
+  sorted and written as compact ASCII JSON, so no member's name can pass for two members.
+  The exact recipe is the design's 3.1. Two zips of the same members have equal `content`
+  however they were written, so a new `sha256` with the same `content` is the same
+  publication packed again. `unreadable` when `zipfile` cannot open the bytes.
 - `bytes`: the size of the download.
 - `etag`, `last_modified`: the response's `ETag` and `Last-Modified`, `none` when it sent
   none. Each keeps only the characters its kind of header uses, anything else printed as

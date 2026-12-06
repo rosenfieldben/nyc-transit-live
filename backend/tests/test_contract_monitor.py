@@ -6629,6 +6629,17 @@ def _identity(sha256, content, size, etag="none", last_modified="none", trailing
     )
 
 
+def _shown(result):
+    """What the run log prints of a static line, once its reasons and its identity are seen
+    to be carried apart: no identity inside the reasons, which are all the push gets
+    (push_file_body, the adversarial round's F3), and an identity, when there is one, that
+    starts as one does. So every case below that pins the printed line also pins the split,
+    whichever return of the check it reaches."""
+    assert "archive sha256=" not in result.detail, f"an identity among the reasons: {result!r}"
+    assert result.identity == "" or _DOWNLOADED.match(result.identity), result
+    return cm.printed_detail(result)
+
+
 # --- the content digest: its recipe, and what moves it -----------------------------------
 
 
@@ -6658,18 +6669,24 @@ def test_the_content_digest_is_the_sha256_of_every_entry_sorted_and_listed():
     assert cm.archive_content_digest(buf.getvalue()) == expected
 
 
+def _tab_listing(body):
+    """The content recipe before Claude's pass at 2339e1e, read from the archive's own
+    central directory: each entry's name, tab, CRC-32, tab, size, newline, sorted."""
+    with zipfile.ZipFile(io.BytesIO(body)) as zf:
+        triples = sorted((i.filename, f"{i.CRC:08x}", i.file_size) for i in zf.infolist())
+    return "".join(f"{name}\t{crc}\t{size}\n" for name, crc, size in triples)
+
+
 def test_a_name_holding_a_tab_and_a_newline_cannot_pass_for_two_members():
     """F11, Claude's pass at 2339e1e: one member named "stops.txt<TAB>00000000<TAB>0<LF>
-    trips.txt" holding "x", and two, "stops.txt" empty and "trips.txt" holding "x". Their
-    tab-and-newline listings, the recipe before it, are the same text, so their content was
-    one digest; written as JSON, the one name stays one quoted string, and they differ."""
+    trips.txt" holding "x", and two, "stops.txt" empty and "trips.txt" holding "x". Read
+    from the two archives, their tab-and-newline listings, the recipe before it, are the
+    same text, so their content was one digest; written as JSON, the one name stays one
+    quoted string, and they differ."""
     one = _fixed_zip({"stops.txt\t00000000\t0\ntrips.txt": b"x"})
     two = _fixed_zip({"stops.txt": b"", "trips.txt": b"x"})
-    as_tab_lines = (
-        "stops.txt\t00000000\t0\ntrips.txt" + "\t8cdc1683\t1\n",
-        "stops.txt\t00000000\t0\n" + "trips.txt\t8cdc1683\t1\n",
-    )
-    assert as_tab_lines[0] == as_tab_lines[1], "the collision the old recipe had"
+    assert _tab_listing(one) == _tab_listing(two), "the collision the old recipe had"
+    assert _tab_listing(one) == "stops.txt\t00000000\t0\ntrips.txt\t8cdc1683\t1\n"
     assert (
         cm.archive_content_digest(one)
         == "e4d98af9b3efddfe94ec3aeb6e470b33f2d193f4f8aa9af98295b528f4d78513"
@@ -6837,7 +6854,7 @@ def test_a_hostile_header_prints_sanitised_and_capped():
     )
     fetch = FakeFetcher({"u": cm.FetchResult(200, _PATH_ARCHIVE, {"ETag": hostile})})
     result, _parsed = cm.check_path_static(fetch, NO_SLEEP, 1000.0, url="u")
-    assert cm.printed_detail(result).endswith(f"etag={printed} last_modified=none trailing=0")
+    assert _shown(result).endswith(f"etag={printed} last_modified=none trailing=0")
     assert cm.format_lines([result]).count("\n") == 1, "one check, one line"
     row = cm.format_summary_table([result]).splitlines()[2]
     assert "`" not in row and row.count("|") == 4, "the row's own four pipes, no more"
@@ -6872,7 +6889,7 @@ def test_njt_static_prints_the_archive_it_downloaded_on_its_one_token(headers, e
     )
     result, parsed = _check_njt(fetch)
     assert result.status == cm.PASS, result.detail
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         f"{_NJT_PASSED}; "
         f"archive {_identity(_NJT_SHA256, _NJT_CONTENT, 351895, etag, last_modified)}; "
         f"{_NJT_TABLES}"
@@ -6892,7 +6909,7 @@ def test_njt_static_counts_trailing_bytes_and_keeps_the_archives_content():
     result, _parsed = _check_njt(fetch)
     assert result.status == cm.PASS, result.detail
     sha256 = "1eba8927f35e1c351b2dd77773f025c3545286e2933f885e3f95e700013e197c"
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         f"{_NJT_PASSED}; archive {_identity(sha256, _NJT_CONTENT, 351928, trailing=33)}; "
         f"{_NJT_TABLES}"
     )
@@ -6940,7 +6957,7 @@ def test_run_all_prints_njt_statics_archive_on_the_runs_one_token(monkeypatch):
     assert len(built) == 1, "one _NjtToken"
     assert posts.count(cm.njt_feed.NJT_TU_URL) == 1, "njt-realtime used the same token"
     by_name = {r.name: r for r in results}
-    assert cm.printed_detail(by_name["njt-static"]) == (
+    assert _shown(by_name["njt-static"]) == (
         f"{_NJT_PASSED}; "
         f"archive {_identity(_NJT_SHA256, _NJT_CONTENT, 351895, _ETAG, _LAST_MODIFIED)}; "
         f"{_NJT_TABLES}"
@@ -7155,9 +7172,9 @@ def test_each_public_line_prints_the_archive_it_downloaded(
     fetch = FakeFetcher({"u": cm.FetchResult(200, body, headers)})
     result, _parsed = check(fetch, NO_SLEEP, 1000.0, url="u")
     assert result.status == cm.PASS, result.detail
-    assert cm.printed_detail(result) == (
-        f"{passed}; archive {_identity(sha256, content, size, etag, last_modified)}"
-    )
+    identity = f"archive {_identity(sha256, content, size, etag, last_modified)}"
+    assert (result.detail, result.identity) == (passed, identity)
+    assert _shown(result) == f"{passed}; {identity}"
 
 
 @pytest.mark.parametrize("check,body,passed,system,sha256,content,size", _PUBLIC_LINES)
@@ -7171,7 +7188,7 @@ def test_each_public_line_hashes_the_bytes_it_was_served_not_its_temp_copy(
     result, _parsed = check(fetch, NO_SLEEP, 1000.0, url="u")
     assert len(written) >= 2, "the gate's copy and the parser's copy"
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         "unparseable (File is not a zip file); the app refuses this publication, so a "
         f"deploy now would serve no {system} (not a readable zip archive (File is not a zip "
         f"file)); archive {_identity(sha256, content, size, _ETAG, _LAST_MODIFIED)}"
@@ -7191,7 +7208,7 @@ def test_the_railroad_line_prints_each_systems_own_archive():
         fetch, NO_SLEEP, 1000.0, urls={"LIRR": "lirr", "MNR": "mnr"}
     )
     assert result.status == cm.PASS, result.detail
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         "stops within bands (LIRR 128, MNR 114); "
         f"LIRR archive {_identity(_LIRR_SHA256, _LIRR_CONTENT, 6243, etag=_LIRR_ETAG)}; "
         f"MNR archive {_identity(_MNR_SHA256, _MNR_CONTENT, 4978, last_modified=_LAST_MODIFIED)}"
@@ -7208,7 +7225,7 @@ def test_the_railroad_line_hashes_each_systems_served_bytes_not_the_gates_copy(m
     )
     assert len(written) >= 2, "one gate copy a system"
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result).endswith(
+    assert _shown(result).endswith(
         f"; LIRR archive {_identity(_LIRR_SHA256, _LIRR_CONTENT, 6243)}"
         f"; MNR archive {_identity(_MNR_SHA256, _MNR_CONTENT, 4978)}"
     )
@@ -7223,7 +7240,7 @@ def test_a_system_with_no_download_prints_no_archive():
         fetch, NO_SLEEP, 1000.0, urls={"LIRR": "lirr", "MNR": "mnr"}
     )
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         f"LIRR unreachable (HTTP 500); MNR archive {_identity(_MNR_SHA256, _MNR_CONTENT, 4978)}"
     )
 
@@ -7235,7 +7252,7 @@ def test_a_line_whose_download_returned_nothing_prints_no_archive(check):
     fetch = FakeFetcher({"u": [503, 503]})
     result, _parsed = check(fetch, NO_SLEEP, 1000.0, url="u")
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result) == "unreachable (HTTP 503)"
+    assert _shown(result) == "unreachable (HTTP 503)"
 
 
 def test_bytes_a_line_cannot_open_still_print_what_they_were():
@@ -7244,7 +7261,7 @@ def test_bytes_a_line_cannot_open_still_print_what_they_were():
     fetch = FakeFetcher({"u": b"not a zip"})
     result, _parsed = cm.check_path_static(fetch, NO_SLEEP, 1000.0, url="u")
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result).endswith(
+    assert _shown(result).endswith(
         "; archive sha256=a3989126344744ef800dbc88bf7e744853f3f2eac75c9ab3301f4e845ef22078 "
         "content=unreadable (zipfile cannot open these bytes) bytes=9 "
         "etag=none last_modified=none trailing=unreadable"
@@ -7357,14 +7374,19 @@ def test_each_public_lines_ordinary_warn_or_fail_prints_its_archive(
     check, members, dropped, status, reasons, sha256, content, size
 ):
     """F1: a WARN or FAIL reached the ordinary way (a member the line requires or watches
-    is missing), not through an unreadable archive, still ends with what was served."""
+    is missing), not through an unreadable archive, still ends with what was served. And
+    the second round's F1: the reasons and the identity are carried apart on this return
+    too, so a FAIL's push gets the reasons alone."""
     body = _fixed_zip({name: b for name, b in members.items() if name != dropped})
     fetch = FakeFetcher({"u": cm.FetchResult(200, body, _VALIDATORS)})
     result, _parsed = check(fetch, NO_SLEEP, 1000.0, url="u")
     assert result.status == status
-    assert cm.printed_detail(result) == (
-        f"{reasons}; archive {_identity(sha256, content, size, _ETAG, _LAST_MODIFIED)}"
-    )
+    identity = f"archive {_identity(sha256, content, size, _ETAG, _LAST_MODIFIED)}"
+    assert (result.detail, result.identity) == (reasons, identity)
+    assert _shown(result) == f"{reasons}; {identity}"
+    if status == cm.FAIL:
+        handed = json.loads(cm.push_file_body([result]))["fails"]
+        assert handed == [{"name": result.name, "detail": reasons}], "the push: reasons alone"
 
 
 def test_njt_static_prints_what_it_was_served_when_zipfile_cannot_open_it():
@@ -7381,7 +7403,7 @@ def test_njt_static_prints_what_it_was_served_when_zipfile_cannot_open_it():
     result, parsed = _check_njt(fetch)
     assert result.status == cm.FAIL
     assert parsed is None
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         "unparseable (Bad magic number for central directory); the app refuses this "
         "publication, so a deploy now would serve no NJ Transit (not a readable zip archive "
         "(Bad magic number for central directory)); archive "
@@ -7403,7 +7425,7 @@ def test_njt_static_counts_an_unreadable_member_as_unreadable_and_runs_on():
     result, _parsed = _check_njt(fetch)
     sha256 = "975cf82654197cbaa3566f1d335ed26ff10be3208cd2458efe8dced89c35ea94"
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         "unparseable (Bad CRC-32 for file 'trips.txt'); the app refuses this publication, "
         "so a deploy now would serve no NJ Transit (trips.txt is not readable (BadZipFile: "
         "Bad CRC-32 for file 'trips.txt')); archive "
@@ -7420,7 +7442,7 @@ def test_njt_static_names_no_member_and_counts_absent_tables_in_an_empty_archive
     fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: _fixed_zip({})})
     result, _parsed = _check_njt(fetch)
     assert result.status == cm.FAIL
-    assert cm.printed_detail(result).endswith(
+    assert _shown(result).endswith(
         "; archive sha256=8739c76e681f900923b900c9df0ef75cf421d39cabb54650c4b9ad19b6a76d85 "
         # No entries, so the listing is the empty JSON list, "[]", and this its SHA-256.
         "content=4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945 bytes=22 "
@@ -7441,8 +7463,8 @@ def test_njt_static_prints_uncompressed_member_sizes_of_a_deflated_archive():
     fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: deflated})
     result, _parsed = _check_njt(fetch)
     assert result.status == cm.PASS, result.detail
-    assert f" content={_NJT_CONTENT} " in cm.printed_detail(result)
-    assert cm.printed_detail(result).endswith(f"; {_NJT_TABLES}")
+    assert f" content={_NJT_CONTENT} " in _shown(result)
+    assert _shown(result).endswith(f"; {_NJT_TABLES}")
 
 
 def test_njt_static_names_at_most_twenty_members_sorted_and_sanitised():
@@ -7459,7 +7481,7 @@ def test_njt_static_names_at_most_twenty_members_sorted_and_sanitised():
     fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: body})
     result, _parsed = _check_njt(fetch)
     assert result.status == cm.PASS, result.detail
-    assert cm.printed_detail(result) == (
+    assert _shown(result) == (
         f"{_NJT_PASSED}; archive "
         + _identity(
             "7cdf3ccbc31c4d69a35ec4a853903f4342067d262e1712e1ddaa62748e610ecb",
@@ -7537,7 +7559,7 @@ def test_njt_static_counts_a_single_member_past_the_cap():
     fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: _fixed_zip(members)})
     result, _parsed = _check_njt(fetch)
     assert result.status == cm.PASS, result.detail
-    assert cm.printed_detail(result).endswith(
+    assert _shown(result).endswith(
         "; members agency.txt=228 calendar_dates.txt=152507 routes.txt=665 shapes.txt=104120 "
         "stop_times.txt=77470 stops.txt=9609 trips.txt=6582 z00.txt=0 z01.txt=0 z02.txt=0 "
         "z03.txt=0 z04.txt=0 z05.txt=0 z06.txt=0 z07.txt=0 z08.txt=0 z09.txt=0 z10.txt=0 "

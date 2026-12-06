@@ -538,7 +538,7 @@ So on 2026-11-27 the alarm worked up to its last step and no further: production
 up by 20:23:00 UTC at the latest, the monitor was red at 21:25:44, and what told Ben was Claude.
 The 2026-10-12 report had said as much of the monitor's cadence: "The six-hour upstream contract
 monitor is valuable for drift detection but is too coarse to be the only availability signal."
-(ledger:328). How Ben is told was Q5. **Amended 2026-11-28 (Q5):** by two channels. (b) An outside poller of `/healthz`, set up by Ben outside the repository, alerts on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. (a) A push from the monitor on FAIL through ntfy, Ben's choice, lands on its own small branch before Step 1 and is not one of section 6's steps; its topic is a repository secret, never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). (a) alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. (c) and (d) are not taken, for 3.6's reasons, and 3.6 records the poller's service, interval and codes once it exists.
+(ledger:328). How Ben is told was Q5. **Amended 2026-11-28 (Q5):** by two channels. (b) An outside poller of `/healthz`, set up by Ben outside the repository, alerts on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. (a) A push from the monitor on FAIL through ntfy, Ben's choice, lands on its own small branch before Step 1 and is not one of section 6's steps; its topic is a repository secret, never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). **Amended 2026-12-06 (Q5):** (a) is built, on that branch, `claude/monitor-ntfy-push`, before Step 1: when the monitor's job fails, its last step pushes the run's FAIL lines to Ben's phone through ntfy (3.6). (a) alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. (c) and (d) are not taken, for 3.6's reasons, and 3.6 records the poller's service, interval and codes once it exists.
 
 ### 1.4 Why a timer alone is not the fix
 
@@ -2878,6 +2878,22 @@ Its limit, plainly: (a) alerts at the monitor's cadence, the median 11 h 5 min 5
 is what shortens the alarm and (a) is what makes its last step certain. (c) and (d) are not taken,
 for this table's reasons.
 
+**Amended 2026-12-06 (Q5): (a) is built**, on its own small branch before Step 1 as decided,
+`claude/monitor-ntfy-push`. When the monitor's job fails, its last step (`if: failure()`,
+`continue-on-error`, a two-minute timeout) runs `backend/scripts/monitor_push.py`, which imports
+only the standard library, on `python3`, and posts one message to ntfy.sh: the run's FAIL lines as
+`name: detail` in the monitor's order, each detail cut at 600 characters, the whole within 3,000
+bytes of UTF-8 with whole lines dropped from the end and counted, and the run's URL last and as the
+click target; titled `nyc-transit-live monitor: N FAIL`, priority 4, tag `warning`. A job that
+failed before the monitor wrote its FAILs pushes `did not finish`; a WARN is never pushed. The topic
+is the repository secret `NTFY_TOPIC`, which Ben sets by hand, and it travels only inside the JSON
+body posted to `https://ntfy.sh/`. A push that cannot be sent changes nothing about the run: at most
+two attempts, the second only after no response, a 429 or a 5xx. A dispatch with `push_test`
+ticked runs no check and ends red on purpose, so that the push is seen working in the real job
+without a real failure. What ntfy's documentation says of it, read again by Claude on 2026-12-06 (docs.ntfy.sh/publish): to publish as JSON "you must PUT/POST to the ntfy root URL, not to the topic URL", with `topic` the one required field; priority 4 is `high`; "Each message can be up to 4,096 bytes long. Longer messages are treated as attachments"; "On ntfy.sh, the daily message limit is 250"; messages are cached 12 hours by default; a title is limited to 1 KB and all tags to 512 bytes, past which the request is rejected with HTTP 400; and a topic name is up to 64 of `[-_A-Za-z0-9]`. Not yet seen working: Ben's first push-test run after the merge, and the
+first real FAIL after it, are recorded in the ledger by the docs commit that follows them. Its
+limit is the one above: it alerts at the monitor's cadence, so (b) remains what shortens the alarm.
+
 **The poller's record.** When (b) exists, this subsection records its service, its interval and the
 codes it watches. Not yet recorded (Amended 2026-11-28, Q5).
 
@@ -3325,7 +3341,9 @@ Q9).
   Claude on 2026-11-28). That branch changes the workflow's own sentence
   (`.github/workflows/contract-monitor.yml:11-15`), "There is deliberately no issue-creation or
   other automation here" (`:14-15`) included; its message, its test and what a failed push does
-  belong to its own prompt. Q5's (b), the outside poller of `/healthz`, is set up outside the
+  belong to its own prompt. **Amended 2026-12-06 (Q5):** built there, on
+  `claude/monitor-ntfy-push`, which rewrote that sentence to say the run status and a push are
+  the alert and the push the only automation; what it pushes, and when, is 3.6's. Q5's (b), the outside poller of `/healthz`, is set up outside the
   repository and changes nothing here.
 
 **Asserted today that this makes false:** `backend/scripts/contract_monitor.py:3525`, "A
@@ -3993,8 +4011,9 @@ the response carried, on the run's one token; the four public static lines print
 built here. Q5's (a), a push from the monitor on FAIL through ntfy, Ben's choice, lands on its own
 small branch before Step 1 (3.6) and is not one of these six steps; its topic is a repository
 secret, never written in the repository, a log, a pull request or a commit message, and its
-message, its test and what a failed push does belong to that branch's own prompt. It alerts at the
-monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b), Ben's outside poller of `/healthz` on
+message, its test and what a failed push does belong to that branch's own prompt. **Amended
+2026-12-06 (Q5):** that branch is `claude/monitor-ntfy-push`, built before Step 1 as decided
+(3.6). It alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b), Ben's outside poller of `/healthz` on
 named codes, is what shortens the alarm, and (a) is what makes its last step certain.
 
 **Deploys:** no.

@@ -7497,22 +7497,24 @@ def test_publisher_text_can_forge_no_field_no_clause_and_no_markup():
 
 
 def test_the_content_digest_sorts_tuples_and_escapes_what_is_not_ascii():
-    """F7, under the JSON recipe: 'a' sorts before 'a\\x01' as (name, ...) tuples; the
-    control character is written as JSON's \\u0001 escape and 'café.txt' (zipfile sets its
-    UTF-8 flag) as caf\\u00e9.txt, so the text hashed is ASCII whatever a name holds. The
-    listing, by hand, in tuple order."""
+    """F7, under the JSON recipe: the triples sort as (name, ...) tuples, so 'a' comes
+    before 'a b', where the JSON text of each would put '["a b"' first, a space sorting
+    below the quote; the control character in 'a\\x01' is written as JSON's \\u0001 escape
+    and 'café.txt' (zipfile sets its UTF-8 flag) as caf\\u00e9.txt, so the text hashed is
+    ASCII whatever a name holds. The listing, by hand, in tuple order."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        for name, data in (("café.txt", b"3"), ("a\x01", b"2"), ("a", b"1")):
+        for name, data in (("café.txt", b"3"), ("a b", b"4"), ("a\x01", b"2"), ("a", b"1")):
             zf.writestr(zipfile.ZipInfo(name, date_time=_ZIPPED_AT), data)
     listing = (
         "["
         '["a","83dcefb7",1],'  # crc32(b"1")
         '["a\\u0001","1ad5be0d",1],'  # crc32(b"2")
+        '["a b","f3b61b38",1],'  # crc32(b"4")
         '["caf\\u00e9.txt","6dd28e9b",1]'  # crc32(b"3")
         "]"
     )
-    expected = "64a098be600e29b948d3db94b44c63a232081ee07493e7fde905e12a2724ec01"
+    expected = "f4478d0a9e597cf5218834fe52fa6def36eea69eb8275d3e358d2652785ccb82"
     assert hashlib.sha256(listing.encode("ascii")).hexdigest() == expected
     assert cm.archive_content_digest(buf.getvalue()) == expected
 

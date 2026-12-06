@@ -45,6 +45,7 @@ warmup, and is never a gate on the normal CI pipeline.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import math
@@ -58,6 +59,7 @@ import zipfile
 from datetime import datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
+from types import MappingProxyType
 from typing import Callable, Mapping, NamedTuple
 
 import httpx
@@ -97,6 +99,13 @@ class Result(NamedTuple):
     name: str
     status: str
     detail: str
+    # WHAT A STATIC LINE DOWNLOADED (the static refresh design's Step 0): its archive's
+    # identity, and for njt-static its members and rows, or "" for a line that downloaded
+    # nothing. Carried beside the reasons, never inside them, so each reader takes what it
+    # needs without cutting printed text: the run log and the job summary print it after
+    # the reasons (printed_detail), and the push carries the reasons alone
+    # (push_file_body). Last, with an empty default, so every other line is unchanged.
+    identity: str = ""
 
 
 def _worst(statuses: list[str]) -> str:
@@ -111,9 +120,20 @@ def _worst(statuses: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+# A response that carried no headers, or a fetch a test built without them. Read-only, so
+# the one default every FetchResult shares can never be written through.
+_NO_HEADERS: Mapping[str, str] = MappingProxyType({})
+
+
 class FetchResult(NamedTuple):
     status: int
     content: bytes
+    # THE RESPONSE'S HEADERS, read only by archive_identity, which prints an archive's ETag
+    # and Last-Modified (the static refresh design's Step 0). Last, with an empty default,
+    # so every check that never reads them and every test that builds a FetchResult of two
+    # is unchanged. Matched without regard to case (_header), because the real fetcher
+    # hands over httpx's Headers and a test a plain dict.
+    headers: Mapping[str, str] = _NO_HEADERS
 
 
 # A fetcher takes (url, headers, params, files) and returns a FetchResult, or
@@ -224,7 +244,10 @@ def make_httpx_fetcher(
                 resp = http.get(
                     url, headers=headers, params=params, follow_redirects=True, timeout=timeout
                 )
-        return FetchResult(resp.status_code, resp.content)
+        # THE HEADERS OF THE RESPONSE RETURNED, which on the GET arm is the last one after
+        # its redirects: an archive's validators belong to the host that served its bytes,
+        # not to a hop that only pointed there.
+        return FetchResult(resp.status_code, resp.content, resp.headers)
 
     return fetch
 
@@ -1721,6 +1744,238 @@ def _unparseable(exc: BaseException, refusal: str | None, system: str, prefix: s
     return detail if refusal is None else f"{detail}; {_refused(refusal, system)}"
 
 
+# ---------------------------------------------------------------------------
+# What each static line downloaded (the static refresh design's Step 0)
+# ---------------------------------------------------------------------------
+#
+# WHY EVERY STATIC LINE SAYS WHAT IT DOWNLOADED. Three facts about NJ Transit's archive
+# had never been measured, and the design's Step 1 (docs/design/static-refresh.md 6.1)
+# builds on all of them: whether two downloads of one publication are byte-identical
+# (its Q17), whether getGTFS sends an ETag or a Last-Modified (the app drops the
+# response's headers), and how big the archive and its members are now. Every run
+# already downloads every archive, NJ Transit's on the run's one token, so printing what
+# it got costs no mint and no request. The four public lines print the same, which the
+# design's Step 5 compares with what production holds.
+
+# The zip format's end-of-central-directory record: a four-byte signature, 22 bytes in
+# all, followed by the archive comment it declares. How far back from the last byte
+# zipfile searches for it is the running interpreter's, and is no constant here
+# (archive_trailing_bytes).
+_EOCD_SIGNATURE = b"PK\x05\x06"
+_EOCD_SIZE = 22
+
+
+def archive_content_digest(raw: bytes) -> str | None:
+    """The archive's `content` digest: the SHA-256, in hex, of every member's name, CRC-32
+    and uncompressed size as its central directory records them; None when zipfile cannot
+    open the bytes.
+
+    WHY IT STANDS BESIDE sha256. Two zips of the same members differ byte for byte when
+    they are written in another order, at another compression level or at another time,
+    so a sha256 that moved does not say the publication did. This is equal across all of
+    those, and moves when any member's bytes do, through its CRC-32 or its size. Whether
+    NJ Transit's two downloads of one publication are byte-identical is what the first
+    runs of this line measure (Q17); until then a refresh compares by this (3.1).
+
+    THE RECIPE, recorded in the design's 3.1, and written to move into static_shared
+    unchanged at Step 1:
+      - every entry of the central directory, directories and repeated names included;
+      - for each, its name, its CRC-32 as 8 lowercase hex digits and its uncompressed size
+        as an integer. Uncompressed, because the compressed size moves with the compression
+        level;
+      - the triples sorted as tuples;
+      - the sorted list written as JSON, each triple a list of the name and the CRC-32 as
+        strings and the size as a number, ASCII only and with no spaces, and that text
+        hashed whole: [["a.txt","3610a686",5],["b.txt","8cdc1683",1]].
+    JSON BECAUSE A NAME IS THE PUBLISHER'S TEXT and can hold any character. A listing of
+    name, tab, CRC, tab, size, newline (the recipe until Claude's pass at 2339e1e, the
+    adversarial round's F11) let one member named "stops.txt<TAB>00000000<TAB>0<LF>trips.txt"
+    write the same text as two members, "stops.txt" and "trips.txt"; JSON quotes every name
+    and escapes every character in it that could end one, so two different lists never
+    write the same text. ASCII only, so the bytes hashed are one encoding's whatever the
+    names hold.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            entries = zf.infolist()
+    except Exception:  # noqa: BLE001 - whatever opening raises, zipfile cannot open these bytes
+        # BROAD ON PURPOSE, and safe to be: the bytes are in memory, so no descriptor or disk
+        # is involved, and every error opening them is about the bytes.
+        return None
+    triples = sorted((info.filename, f"{info.CRC:08x}", info.file_size) for info in entries)
+    text = json.dumps([list(t) for t in triples], ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def archive_trailing_bytes(raw: bytes) -> int | None:
+    """How many bytes follow the archive's end, 0 for none; None exactly when zipfile, on
+    the interpreter running this, cannot open the bytes.
+
+    THE END IS WHERE zipfile FINDS IT, asked of zipfile itself. Its end record is the last
+    end-record signature in the bytes: zipfile takes either the last 22 bytes, when they
+    are a record that declares no comment, or the last signature in a window that reaches
+    the final byte. The archive ends after that record and the comment zipfile read with
+    it (ZipFile.comment), which a comment declared longer than what follows cuts short.
+    Clamped at 0 for a signature inside a record zipfile took from the last 22 bytes.
+
+    NO WINDOW OF OUR OWN. How far back zipfile searches differs between patch releases of
+    one minor version: on 3.12.3 the final (1 << 16) + 22 = 65,558 bytes, so an archive
+    followed by 65,536 bytes opens there, and on 3.12.13 and 3.14.3 the final 65,557, so
+    it does not (Claude's pass at 2339e1e; the design's "Open at the build", item 12). A
+    window written here would disagree with the zipfile beside it on one of them, and the
+    line would print a content beside trailing=unreadable. Opening the bytes keeps the
+    two in step: both are None or neither is.
+
+    WHY IT IS PRINTED. A complete archive with bytes after it opens, and the app promotes
+    it today: 2.7's case T4 is the archive followed by NJ Transit's 33-byte invalid-token
+    JSON. The design's Q13 has a refresh refuse one, and nobody has measured whether the
+    real API archive ever carries any."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            comment = len(zf.comment)
+    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
+        return None
+    # zipfile found an end record, so a signature is there to find.
+    at = raw.rfind(_EOCD_SIGNATURE)
+    return max(len(raw) - (at + _EOCD_SIZE + comment), 0)
+
+
+# How much of one publisher's string a line prints. An ETag is a quoted hash and a
+# Last-Modified an HTTP date, both far shorter; a broken or hostile one must not flood the
+# run log's line or the job summary's row. The push never carries it (push_file_body).
+_PUBLISHER_TEXT_CHARS = 128
+
+# THE CHARACTERS EACH KIND OF PUBLISHER TEXT KEEPS: the ones its own grammar uses, a subset
+# of printable ASCII, so the pipe, the backtick and every line break are never among them.
+# An ETag is a quoted token and has no space; a Last-Modified is an HTTP date and has no
+# "="; a member name is a file path and has neither. So none can write " key=" or "; ",
+# the line's own separators, and forge a field or a clause beside the real ones (the
+# adversarial round's F12), and none carries the brackets, parentheses, angle brackets or
+# asterisks that would make a link, an image, HTML or emphasis of it in the job summary,
+# which renders markdown (its F13). Every value the first field read printed (2026-12-06,
+# all four public archives) is made of these.
+_ETAG_CHARS = frozenset(string.ascii_letters + string.digits + '"/:.+=_-')
+_DATE_CHARS = frozenset(string.ascii_letters + string.digits + " ,:-")
+_NAME_CHARS = frozenset(string.ascii_letters + string.digits + "._/-")
+
+
+def _publisher_text(value: str, keep: frozenset[str]) -> str:
+    """One string a publisher wrote (a header's value, a member's name), safe to print:
+    every character outside `keep` replaced by "?", and at most _PUBLISHER_TEXT_CHARS
+    characters, the last three "..." when it was cut.
+
+    WHY THE BRIEF'S THREE FIRST. A line break would end format_lines' one line and the job
+    summary's table row; a pipe would split the row's cells wherever the summary's escape
+    is not applied (the run log is not markdown); a backtick opens a code span that
+    swallows the rest of the row. What else `keep` leaves out is said at _ETAG_CHARS.
+    Replaced rather than escaped, because this text is read, never reconstructed."""
+    clean = "".join(ch if ch in keep else "?" for ch in value)
+    if len(clean) <= _PUBLISHER_TEXT_CHARS:
+        return clean
+    return clean[: _PUBLISHER_TEXT_CHARS - 3] + "..."
+
+
+def _header(headers: Mapping[str, str], name: str, keep: frozenset[str]) -> str:
+    """Header `name` as _publisher_text prints it, matched without regard to case as HTTP
+    names are; "none" when the response carried none. httpx's Headers already match that
+    way and a plain dict does not, and the fetcher's seam takes either."""
+    wanted = name.lower()
+    for key, value in headers.items():
+        if key.lower() == wanted:
+            return _publisher_text(value, keep)
+    return "none"
+
+
+_NO_CONTENT = "unreadable (zipfile cannot open these bytes)"
+
+
+def archive_identity(raw: bytes, headers: Mapping[str, str]) -> str:
+    """What one archive download was, as a line prints it: `sha256` of the bytes as
+    received, `content` (archive_content_digest), `bytes`, `etag` and `last_modified` as
+    the response carried them ("none" when it carried none), and `trailing`, the bytes
+    after the archive's end (archive_trailing_bytes).
+
+    OF THE BYTES THE FETCHER RETURNED, never of a temp copy or a re-read, because a hash of
+    a copy proves only the copy (the design's 6.0, mutation 5). Bytes zipfile cannot open
+    still have a sha256 and a size, which is what such a download is; for them the line
+    says there is no content and no end to count from."""
+    content = archive_content_digest(raw)
+    trailing = archive_trailing_bytes(raw)
+    return (
+        f"sha256={hashlib.sha256(raw).hexdigest()} "
+        f"content={content if content is not None else _NO_CONTENT} "
+        f"bytes={len(raw)} "
+        f"etag={_header(headers, 'ETag', _ETAG_CHARS)} "
+        f"last_modified={_header(headers, 'Last-Modified', _DATE_CHARS)} "
+        f"trailing={trailing if trailing is not None else 'unreadable'}"
+    )
+
+
+def _identity_of(downloaded: list[str]) -> str:
+    """Result.identity for a static line: what it downloaded, its clauses in order, ""
+    when no download returned bytes."""
+    return "; ".join(downloaded)
+
+
+def printed_detail(r: Result) -> str:
+    """A line's detail as the run log and the job summary print it: its reasons, then what
+    it downloaded, ALWAYS LAST, so a reader meets a FAIL's reason before any hash."""
+    return f"{r.detail}; {r.identity}" if r.identity else r.detail
+
+
+# How many members njt-static names. NJ Transit's archive carries seven; a broken or hostile
+# one can carry tens of thousands (the A09 witness promoted 70,005), and one line must not
+# grow with it.
+_MAX_NAMED_MEMBERS = 20
+
+# The tables whose data rows njt-static counts: the three a schedule's size is told in
+# (its trips, their calls and its service days), and the three a refresh compares a
+# candidate by (the design's Step 1).
+NJT_COUNTED_MEMBERS = ("trips.txt", "stop_times.txt", "calendar_dates.txt")
+
+
+def _data_rows(zf: zipfile.ZipFile, name: str) -> str:
+    """How many data rows `name` holds, read exactly as njt_static reads a member
+    (csv.DictReader over the member as UTF-8 with an optional byte-order mark), so the
+    count is the rows the app's parsers iterate: the header and blank rows are not counted.
+    "absent" when the archive lacks it, "unreadable" when reading it raises."""
+    if name not in zf.namelist():
+        return "absent"
+    try:
+        with zf.open(name) as raw:
+            reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+            return str(sum(1 for _row in reader))
+    except Exception:  # noqa: BLE001 - a count printed as evidence must never end the run
+        # BROADER THAN _UNREADABLE ON PURPOSE. This runs before the line's own parse, which
+        # judges the member and names its error; a read this one did not foresee must leave
+        # that verdict to it, not escape run_all and take every other line down with it.
+        return "unreadable"
+
+
+def _njt_downloaded(raw: bytes, headers: Mapping[str, str]) -> list[str]:
+    """What njt-static prints of its download, in order: the archive's identity, each
+    member's uncompressed size from the central directory (sorted by name, at most
+    _MAX_NAMED_MEMBERS), and the data rows of NJT_COUNTED_MEMBERS. Only the identity when
+    zipfile cannot open the bytes, since it already says so."""
+    clauses = [f"archive {archive_identity(raw, headers)}"]
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
+        return clauses
+    with zf:
+        entries = sorted(zf.infolist(), key=lambda info: info.filename)
+        named = [
+            f"{_publisher_text(info.filename, _NAME_CHARS)}={info.file_size}"
+            for info in entries[:_MAX_NAMED_MEMBERS]
+        ]
+        more = len(entries) - len(named)
+        sizes = " ".join(named) if named else "none"
+        clauses.append(f"members {sizes}" + (f" and {more} more" if more else ""))
+        rows = " ".join(f"{name}={_data_rows(zf, name)}" for name in NJT_COUNTED_MEMBERS)
+        clauses.append(f"rows {rows}")
+    return clauses
+
+
 # Static feeds we have explicitly, individually acknowledged as expired-but-live:
 # the upstream publisher has not republished, its last-published file is genuinely
 # past its feed_end_date, yet the schedule/topology it ships is still correct and
@@ -1823,6 +2078,8 @@ def check_subway_static(
     res, detail = _fetch_retrying(fetch, url, sleep)
     if res is None:
         return Result("subway-static", FAIL, f"unreachable ({detail})"), None
+    # FROM THE BYTES RETURNED, before any temp copy of them is written (archive_identity).
+    downloaded = [f"archive {archive_identity(res.content, res.headers)}"]
     refusal = _app_gate(res.content, "gtfs_subway.zip", STATIC_GATES["subway-static"])
     try:
         with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
@@ -1830,7 +2087,8 @@ def check_subway_static(
             end_status = _feed_end_date_status("subway", zf, members, now, tz)
         parsed = _parse_subway_bytes(res.content)
     except _UNREADABLE as exc:
-        return Result("subway-static", FAIL, _unparseable(exc, refusal, "subway")), None
+        unparseable = _unparseable(exc, refusal, "subway")
+        return Result("subway-static", FAIL, unparseable, _identity_of(downloaded)), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, SUBWAY_REQUIRED_MEMBERS)
@@ -1858,8 +2116,11 @@ def check_subway_static(
         details.append(f"only {len(stops)} stops (< {SUBWAY_STATIC_MIN_STOPS})")
     _apply_end_status(statuses, details, end_status)
     if not statuses:
-        return Result("subway-static", PASS, f"{len(stops)} stops parsed"), parsed
-    return Result("subway-static", _worst(statuses), "; ".join(details)), parsed
+        passed = f"{len(stops)} stops parsed"
+        return Result("subway-static", PASS, passed, _identity_of(downloaded)), parsed
+    return Result(
+        "subway-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
+    ), parsed
 
 
 def check_railroad_static(
@@ -1879,12 +2140,17 @@ def check_railroad_static(
     parsed: dict[str, dict] = {}
     statuses: list[str] = []
     details: list[str] = []
+    # ONE ARCHIVE PER SYSTEM, so one identity each, named for its system and taken from
+    # that system's own download: the line's reasons for both systems come first, then
+    # these, in the order the systems were fetched.
+    downloaded: list[str] = []
     for system, url in urls.items():
         res, detail = _fetch_retrying(fetch, url, sleep)
         if res is None:
             statuses.append(FAIL)
             details.append(f"{system} unreachable ({detail})")
             continue
+        downloaded.append(f"{system} archive {archive_identity(res.content, res.headers)}")
         refusal = _app_gate(
             res.content, f"gtfs_{system.lower()}.zip", STATIC_GATES["railroad-static"]
         )
@@ -1924,8 +2190,10 @@ def check_railroad_static(
         _apply_end_status(statuses, details, end_status, prefix=f"{system} ")
     if not statuses:
         counts = ", ".join(f"{s} {len(st)}" for s, st in parsed.items())
-        return Result("railroad-static", PASS, f"stops within bands ({counts})"), parsed
-    return Result("railroad-static", _worst(statuses), "; ".join(details)), parsed
+        passed = f"stops within bands ({counts})"
+        return Result("railroad-static", PASS, passed, _identity_of(downloaded)), parsed
+    failed = "; ".join(details)
+    return Result("railroad-static", _worst(statuses), failed, _identity_of(downloaded)), parsed
 
 
 def check_path_static(
@@ -1946,6 +2214,8 @@ def check_path_static(
     res, detail = _fetch_retrying(fetch, url, sleep)
     if res is None:
         return Result("path-static", FAIL, f"unreachable ({detail})"), None
+    # FROM THE BYTES RETURNED, before any temp copy of them is written (archive_identity).
+    downloaded = [f"archive {archive_identity(res.content, res.headers)}"]
     refusal = _app_gate(res.content, "gtfs_path.zip", STATIC_GATES["path-static"])
     try:
         with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
@@ -1960,7 +2230,8 @@ def check_path_static(
             end_status = _feed_end_date_status("path", zf, members, now, tz)
         parsed = _parse_zip_bytes(path_static._parse_zip, res.content, "gtfs_path.zip")
     except _UNREADABLE as exc:
-        return Result("path-static", FAIL, _unparseable(exc, refusal, "PATH")), None
+        unparseable = _unparseable(exc, refusal, "PATH")
+        return Result("path-static", FAIL, unparseable, _identity_of(downloaded)), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, PATH_REQUIRED_MEMBERS)
@@ -1980,8 +2251,11 @@ def check_path_static(
         details.append(f"stop 26733 name is {newark.get('name')!r}, expected Newark")
     _apply_end_status(statuses, details, end_status)
     if not statuses:
-        return Result("path-static", PASS, f"{len(stops)} parents, 26733=Newark"), parsed
-    return Result("path-static", _worst(statuses), "; ".join(details)), parsed
+        passed = f"{len(stops)} parents, 26733=Newark"
+        return Result("path-static", PASS, passed, _identity_of(downloaded)), parsed
+    return Result(
+        "path-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
+    ), parsed
 
 
 def check_ferry_static(
@@ -2003,6 +2277,9 @@ def check_ferry_static(
     res, detail = _fetch_retrying(fetch, url, sleep, headers=_ferry_ua())
     if res is None:
         return Result("ferry-static", FAIL, f"unreachable ({detail})"), None
+    # FROM THE BYTES RETURNED, before any temp copy of them is written (archive_identity),
+    # and from the RESPONSE's headers, never the courteous ones this request sent.
+    downloaded = [f"archive {archive_identity(res.content, res.headers)}"]
     refusal = _app_gate(res.content, "gtfs_ferry.zip", STATIC_GATES["ferry-static"])
     try:
         with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
@@ -2010,7 +2287,8 @@ def check_ferry_static(
             end_status = _feed_end_date_status("ferry", zf, members, now, tz)
         parsed = _parse_zip_bytes(ferry_static._parse_zip, res.content, "gtfs_ferry.zip")
     except _UNREADABLE as exc:
-        return Result("ferry-static", FAIL, _unparseable(exc, refusal, "NYC Ferry")), None
+        unparseable = _unparseable(exc, refusal, "NYC Ferry")
+        return Result("ferry-static", FAIL, unparseable, _identity_of(downloaded)), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, FERRY_REQUIRED_MEMBERS)
@@ -2030,8 +2308,11 @@ def check_ferry_static(
         details.append("identity route ER (East River) missing")
     _apply_end_status(statuses, details, end_status)
     if not statuses:
-        return Result("ferry-static", PASS, f"{len(routes)} routes, {len(stops)} stops, ER"), parsed
-    return Result("ferry-static", _worst(statuses), "; ".join(details)), parsed
+        passed = f"{len(routes)} routes, {len(stops)} stops, ER"
+        return Result("ferry-static", PASS, passed, _identity_of(downloaded)), parsed
+    return Result(
+        "ferry-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
+    ), parsed
 
 
 def _njt_service_status(latest: str | None, now: float, tz) -> tuple[str, str]:
@@ -2345,6 +2626,9 @@ def _njt_static(
     res, detail = _fetch_retrying(fetch, data_url, sleep, files={"token": minted_token})
     if res is None:
         return Result("njt-static", FAIL, f"unreachable ({detail})"), None, False
+    # WHAT THIS RUN DOWNLOADED ON ITS ONE TOKEN (_njt_downloaded), read from the bytes and
+    # headers already in hand: no second token, no second download, no mint.
+    downloaded = _njt_downloaded(res.content, res.headers)
     # A 200 is not proof of authorization here: the probe's invalid-token response
     # IS an HTTP 500, so _fetch_retrying would have reported it as an ordinary
     # unreachable above. Reaching this line means the token was accepted.
@@ -2369,7 +2653,8 @@ def _njt_static(
         parsed = _parse_zip_bytes(njt_static._parse_zip, res.content, "gtfs_njt.zip")
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "NJ Transit")
-        return Result("njt-static", FAIL, unparseable), None, refusal is not None
+        result = Result("njt-static", FAIL, unparseable, _identity_of(downloaded))
+        return result, None, refusal is not None
 
     statuses: list[str] = []
     details: list[str] = []
@@ -2488,11 +2773,12 @@ def _njt_static(
                 PASS,
                 f"{len(routes)} routes, {len(stops)} stops, "
                 f"{', '.join(identity_found)}, {service_detail}",
+                _identity_of(downloaded),
             ),
             parsed,
             False,
         )
-    result = Result("njt-static", _worst(statuses), "; ".join(details))
+    result = Result("njt-static", _worst(statuses), "; ".join(details), _identity_of(downloaded))
     return result, parsed, refusal is not None
 
 
@@ -4319,15 +4605,16 @@ def run_all(
 
 
 def format_lines(results: list[Result]) -> str:
-    """One aligned line per check for the run log."""
-    return "".join(f"{r.status:4}  {r.name}: {r.detail}\n" for r in results)
+    """One aligned line per check for the run log, a static line's identity last."""
+    return "".join(f"{r.status:4}  {r.name}: {printed_detail(r)}\n" for r in results)
 
 
 def format_summary_table(results: list[Result]) -> str:
-    """A GitHub-flavored markdown table for the Actions job summary."""
+    """A GitHub-flavored markdown table for the Actions job summary, a static line's
+    identity last."""
     lines = ["| Check | Status | Detail |", "| --- | --- | --- |"]
     for r in results:
-        detail = r.detail.replace("|", "\\|")
+        detail = printed_detail(r).replace("|", "\\|")
         lines.append(f"| {r.name} | {r.status} | {detail} |")
     return "\n".join(lines) + "\n"
 
@@ -4346,7 +4633,15 @@ def push_file_body(results: list[Result]) -> str | None:
     missing file as a run that never got this far, so a file must exist exactly when the
     run has FAIL lines to show. Only FAILs travel because only FAILs fail the run, and
     the counts are the summary line's three numbers, so the file says what that line
-    says to whoever reads it from the runner."""
+    says to whoever reads it from the runner.
+
+    EACH FAIL'S REASONS ONLY, never what a static line downloaded (Result.identity), which
+    the run log and the job summary keep. A static FAIL's identity fills most of the 600
+    characters the push keeps of a detail, and the push drops whole lines from the end to
+    fit its 3,000 bytes (monitor_push.DETAIL_CHARS, MESSAGE_BYTES), so five static FAILs
+    with theirs pushed both production lines out of the message (the adversarial round's
+    F3, measured; Claude's pass at 2339e1e took its option (b)). A phone needs the reason
+    to decide whether to look; the hashes are read in the run."""
     fails = [r for r in results if r.status == FAIL]
     if not fails:
         return None

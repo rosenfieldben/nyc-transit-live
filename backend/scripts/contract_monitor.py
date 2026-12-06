@@ -1757,12 +1757,12 @@ def _unparseable(exc: BaseException, refusal: str | None, system: str, prefix: s
 # it got costs no mint and no request. The four public lines print the same, which the
 # design's Step 5 compares with what production holds.
 
-# The zip format's end-of-central-directory record as zipfile reads it: a four-byte
-# signature, 22 bytes in all, the last two the length of the archive comment after it,
-# which is at most 65,535 bytes.
+# The zip format's end-of-central-directory record: a four-byte signature, 22 bytes in
+# all, followed by the archive comment it declares. How far back from the last byte
+# zipfile searches for it is the running interpreter's, and is no constant here
+# (archive_trailing_bytes).
 _EOCD_SIGNATURE = b"PK\x05\x06"
 _EOCD_SIZE = 22
-_EOCD_MAX_COMMENT = 0xFFFF
 
 
 def archive_content_digest(raw: bytes) -> str | None:
@@ -1807,34 +1807,36 @@ def archive_content_digest(raw: bytes) -> str | None:
 
 
 def archive_trailing_bytes(raw: bytes) -> int | None:
-    """How many bytes follow the archive's end, 0 for none; None when no end record sits
-    where zipfile looks for one.
+    """How many bytes follow the archive's end, 0 for none; None exactly when zipfile, on
+    the interpreter running this, cannot open the bytes.
 
-    THE END IS WHERE zipfile FINDS IT (CPython's zipfile._EndRecData, the same in 3.12 and
-    3.14), so the count is of bytes zipfile itself read past:
-      - the last 22 bytes, when they are an end record that declares no comment: none;
-      - otherwise the LAST end-record signature in the final 65,557 bytes (a record and
-        the longest comment), the archive ending after that record and the comment it
-        declares. A comment declared longer than what follows ends at the last byte.
-    More than 65,535 appended bytes leave no end record in that window, which is why
-    zipfile refuses such a body (the design's 2.7, binary-searched through the app's gate)
-    and why this answers None for it.
+    THE END IS WHERE zipfile FINDS IT, asked of zipfile itself. Its end record is the last
+    end-record signature in the bytes: zipfile takes either the last 22 bytes, when they
+    are a record that declares no comment, or the last signature in a window that reaches
+    the final byte. The archive ends after that record and the comment zipfile read with
+    it (ZipFile.comment), which a comment declared longer than what follows cuts short.
+    Clamped at 0 for a signature inside a record zipfile took from the last 22 bytes.
+
+    NO WINDOW OF OUR OWN. How far back zipfile searches differs between patch releases of
+    one minor version: on 3.12.3 the final (1 << 16) + 22 = 65,558 bytes, so an archive
+    followed by 65,536 bytes opens there, and on 3.12.13 and 3.14.3 the final 65,557, so
+    it does not (Claude's pass at 2339e1e; the design's "Open at the build", item 12). A
+    window written here would disagree with the zipfile beside it on one of them, and the
+    line would print a content beside trailing=unreadable. Opening the bytes keeps the
+    two in step: both are None or neither is.
 
     WHY IT IS PRINTED. A complete archive with bytes after it opens, and the app promotes
     it today: 2.7's case T4 is the archive followed by NJ Transit's 33-byte invalid-token
     JSON. The design's Q13 has a refresh refuse one, and nobody has measured whether the
     real API archive ever carries any."""
-    size = len(raw)
-    if size < _EOCD_SIZE:
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            comment = len(zf.comment)
+    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
         return None
-    last = raw[size - _EOCD_SIZE :]
-    if last[:4] == _EOCD_SIGNATURE and last[-2:] == b"\0\0":
-        return 0
-    at = raw.rfind(_EOCD_SIGNATURE, max(size - _EOCD_MAX_COMMENT - _EOCD_SIZE, 0))
-    if at < 0 or at + _EOCD_SIZE > size:
-        return None
-    comment = int.from_bytes(raw[at + _EOCD_SIZE - 2 : at + _EOCD_SIZE], "little")
-    return max(size - (at + _EOCD_SIZE + comment), 0)
+    # zipfile found an end record, so a signature is there to find.
+    at = raw.rfind(_EOCD_SIGNATURE)
+    return max(len(raw) - (at + _EOCD_SIZE + comment), 0)
 
 
 # How much of one publisher's string a line prints. An ETag is a quoted hash and a
@@ -1897,7 +1899,7 @@ def archive_identity(raw: bytes, headers: Mapping[str, str]) -> str:
     still have a sha256 and a size, which is what such a download is; for them the line
     says there is no content and no end to count from."""
     content = archive_content_digest(raw)
-    trailing = archive_trailing_bytes(raw) if content is not None else None
+    trailing = archive_trailing_bytes(raw)
     return (
         f"sha256={hashlib.sha256(raw).hexdigest()} "
         f"content={content if content is not None else _NO_CONTENT} "

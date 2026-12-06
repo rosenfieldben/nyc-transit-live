@@ -6727,19 +6727,20 @@ def test_bytes_zipfile_cannot_open_keep_their_sha256_and_size():
 
 
 @pytest.mark.parametrize(
-    "appended,trailing",
+    "appended,trailing,content",
     [
-        pytest.param(b"", 0, id="none"),
-        pytest.param(NJT_INVALID_TOKEN, 33, id="T4-invalid-token-json"),
-        pytest.param(b"\0" * 65535, 65535, id="the-most-zipfile-opens"),
+        pytest.param(b"", 0, _NJT_CONTENT, id="none"),
+        pytest.param(NJT_INVALID_TOKEN, 33, _NJT_CONTENT, id="T4-invalid-token-json"),
+        pytest.param(b"\0" * 70000, None, None, id="past-any-zipfiles-window"),
     ],
 )
-def test_trailing_counts_the_bytes_after_the_archives_end(appended, trailing):
+def test_trailing_counts_the_bytes_after_the_archives_end(appended, trailing, content):
     """The archive's end is where zipfile finds its end record; what follows it is
-    trailing, and leaves the content as it was (2.7's T4, and its limit of 65,535)."""
+    trailing, and leaves the content as it was (2.7's T4). 70,000 bytes after it put the
+    record past where any zipfile searches, so there is no archive: no end, no content."""
     body = _NJT_ARCHIVE + appended
     assert cm.archive_trailing_bytes(body) == trailing
-    assert cm.archive_content_digest(body) == _NJT_CONTENT
+    assert cm.archive_content_digest(body) == content
 
 
 def test_an_archive_comment_is_part_of_the_archive_not_trailing():
@@ -6756,12 +6757,68 @@ def test_an_archive_comment_is_part_of_the_archive_not_trailing():
     assert cm.archive_trailing_bytes(commented[:-5]) == 0
 
 
-def test_more_than_zipfile_reads_past_has_no_end_and_no_content():
-    """65,536 bytes after the archive leave its end record outside the window zipfile
-    searches, which is why the app refuses such a body (2.7): no end, no content."""
-    body = _NJT_ARCHIVE + b"\0" * 65536
-    assert cm.archive_trailing_bytes(body) is None
-    assert cm.archive_content_digest(body) is None
+def test_a_signature_inside_the_end_record_itself_is_not_where_the_archive_ends():
+    """The clamp at 0. One member named by 1,495 "n"s makes the central directory 46 + 1,495
+    = 1,541 bytes, 0x0605, and its two entry counts set to 0x4b50 ("PK") then put the end
+    record's own signature inside it: "PK" from the count, 05 06 from the size. zipfile
+    takes the last 22 bytes as the record, which declares no comment, and opens the bytes
+    (it reads the directory by its size, not its count). The last signature is 12 bytes
+    from the end, so 10 bytes past it would be counted as -10; the archive ends at its last
+    byte, so 0."""
+    body = bytearray(_fixed_zip({"n" * 1495: b""}))
+    assert body[-22:-18] == b"PK\x05\x06" and body[-10:-6] == b"\x05\x06\0\0"
+    body[-14:-10] = b"PKPK"
+    body = bytes(body)
+    assert len(body) - body.rfind(b"PK\x05\x06") == 12
+    assert _zipfile_opens(body)
+    assert cm.archive_trailing_bytes(body) == 0
+    assert cm.archive_identity(body, {}) == _identity(
+        "ccdb207b9e7013bf224f60dd0f1fa655892a12d23fcecf761130c3c3f67981c4",
+        "ae9d3a4e1d8a9435ed54b4764cf17ecb402412cc409703a3b4454373cba51272",
+        3088,
+    )
+
+
+def _zipfile_opens(body):
+    try:
+        zipfile.ZipFile(io.BytesIO(body)).close()
+    except zipfile.BadZipFile:
+        return False
+    return True
+
+
+# WHERE zipfile STOPS LOOKING IS ITS PATCH RELEASE'S. Claude's pass at 2339e1e: on CPython
+# 3.12.3 zipfile searches the final (1 << 16) + 22 = 65,558 bytes for the end record, so the
+# archive followed by 65,536 bytes OPENS there; on 3.12.13, this repository's venv, it
+# searches 65,557, and the same bytes do not. These cases ask zipfile on the interpreter
+# running them and assert agreement with its verdict, never a literal for the bound (the
+# design's "Open at the build", item 12).
+_NEAR_ZIPFILES_BOUND = [65535, 65536, 65537]
+
+
+@pytest.mark.parametrize("count", _NEAR_ZIPFILES_BOUND)
+def test_near_zipfiles_bound_the_line_agrees_with_zipfiles_own_verdict(count):
+    """Where zipfile opens the bytes, the count is every appended byte and the content the
+    clean archive's; where it does not, neither is known, and the line never prints a
+    content beside trailing=unreadable."""
+    body = _NJT_ARCHIVE + b"\0" * count
+    opens = _zipfile_opens(body)
+    assert cm.archive_trailing_bytes(body) == (count if opens else None)
+    assert cm.archive_content_digest(body) == (_NJT_CONTENT if opens else None)
+    printed = cm.archive_identity(body, {})
+    if opens:
+        assert f" content={_NJT_CONTENT} " in printed and printed.endswith(f" trailing={count}")
+    else:
+        assert " content=unreadable " in printed and printed.endswith(" trailing=unreadable")
+
+
+def test_zipfiles_bound_falls_among_those_three_whichever_patch_release():
+    """So the cases above are not vacuous: on the running interpreter zipfile opens at
+    least one of the three bodies and refuses at least one. 65,535 opens and 65,537 does
+    not on every release read for this (3.9.6, 3.11.15, 3.12.3, 3.12.13, 3.13.13, 3.14.3);
+    65,536 is the one that moves, and this does not say which way."""
+    verdicts = {_zipfile_opens(_NJT_ARCHIVE + b"\0" * n) for n in _NEAR_ZIPFILES_BOUND}
+    assert verdicts == {True, False}
 
 
 # --- the publisher's text ----------------------------------------------------------------
@@ -7314,11 +7371,12 @@ def test_njt_static_prints_what_it_was_served_when_zipfile_cannot_open_it():
     """F2 and F8: the committed archive with its first central-directory signature broken
     (PK\\x01\\x02 to PK\\x01\\x03). zipfile refuses it, so njt-static FAILs as unparseable,
     and still prints the sha256 and size of what the run's one token fetched. Its end
-    record is intact, so archive_trailing_bytes alone would count 0; the line says there
-    is no end to count from, because zipfile found no archive."""
+    record is intact, but zipfile found no archive, so there is no end to count from:
+    archive_trailing_bytes asks zipfile, not the end record alone."""
     at = _NJT_ARCHIVE.index(b"PK\x01\x02")
     broken = _NJT_ARCHIVE[:at] + b"PK\x01\x03" + _NJT_ARCHIVE[at + 4 :]
-    assert cm.archive_trailing_bytes(broken) == 0
+    assert broken.endswith(_NJT_ARCHIVE[-22:]), "the end record intact"
+    assert cm.archive_trailing_bytes(broken) is None
     fetch = FakeFetcher({NJT_TOKEN: _njt_token(), NJT_DATA: broken})
     result, parsed = _check_njt(fetch)
     assert result.status == cm.FAIL

@@ -92,15 +92,22 @@ jobs:
     # Both are safe, and neither can quietly check the real upstream without
     # credentials.
     environment: monitor
-    # contents: read is all the checks need: they fetch and report. issues: write is the
-    # fallback's alone (monitor_issue.py): it opens an issue, or comments on the open
-    # alarm issue, when the push did not reach the phone. Nothing here can push code,
-    # change a branch or touch a release; the token ends with the job.
+    # contents: read is all the checks need: they fetch and report. issues: write is for
+    # the fallback (monitor_issue.py), which opens an issue, or comments on the open alarm
+    # issue, when the push did not reach the phone. The permission is the job token's, so
+    # a step handed that token holds it: the fallback maps it into its env, and
+    # setup-python takes it by default to download Python. Nothing here can push code,
+    # change a branch or touch a release, and the token ends with the job.
     permissions:
       contents: read
       issues: write
     steps:
+      # No copy of the job's token left in .git/config: nothing after checkout runs git,
+      # and with issues: write on the token a copy on disk is one more place for whatever
+      # the lock install or the monitor runs to find it.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # A PUSH OR ISSUE TEST FAILS HERE ON PURPOSE. The alarm steps below run only on a
       # failed job, so the one way to see them work in the real job, with the real
       # secrets and the real runner, without a real failure, is a failure made for them.
@@ -198,9 +205,10 @@ jobs:
       # ONE SECRET and no other. NTFY_TOPIC is a REPOSITORY secret, set by hand; on
       # ntfy.sh every topic is public and its name is its only protection, so it is never
       # written in this repository, a log, a pull request or a commit message. When it is
-      # unset (a fork, or before it exists) the step prints a warning and sends nothing.
-      # An issue test (MONITOR_ISSUE_TEST) sends nothing and fails this step, so the
-      # fallback runs exactly as it does after a push ntfy refused.
+      # unset or blank the step prints a warning, sends nothing and fails, so the fallback
+      # still runs: a deleted secret must not silence both routes. An issue test
+      # (MONITOR_ISSUE_TEST) sends nothing and fails this step too, so the fallback runs
+      # exactly as it does after a push ntfy refused.
       - name: Push the failure to ntfy
         id: push
         if: ${{ failure() }}
@@ -212,7 +220,7 @@ jobs:
           MONITOR_ISSUE_TEST: ${{ inputs.issue_test }}
         run: python3 backend/scripts/monitor_push.py
       # THE FALLBACK, when the push above was not delivered: its outcome is failure after
-      # a refusal, no response, a topic set but unusable, its timeout, or an issue test.
+      # a refusal, no response, no topic or one unusable, its timeout, or an issue test.
       # It opens a GitHub issue assigned to the repository's owner, whose body mentions
       # them and holds the run's FAIL lines and link; while an alarm issue it opened is
       # still open, it comments there instead. Ben chose this over a paid ntfy plan on

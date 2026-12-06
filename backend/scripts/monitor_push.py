@@ -23,7 +23,7 @@ NEVER THE RUN'S RESULT. The workflow runs this step only after a failure, so the
 already red and stays exactly as red whatever happens here. It does hold the run open
 while it runs, as any step does: two attempts and the step's two-minute timeout bound
 that, and a push that goes takes a second or two. This script's exit code marks the
-step: 1 when a push that should have gone did not. A red step here is what runs the
+step: 0 when the push went, 1 whenever nothing was sent. A red step here is what runs the
 workflow's fallback, backend/scripts/monitor_issue.py, which opens a GitHub issue.
 
 A REFUSAL CAN LAST HOURS. Run 495 (2026-12-06) got HTTP 429 twice and sent nothing.
@@ -238,21 +238,31 @@ def _header_values(headers: Headers, name: str) -> list[str]:
     return [str(value) for key, value in headers if str(key).lower() == name.lower()]
 
 
-def limits_text(headers: Headers) -> str:
+def server_text(text: str, secret: str = "") -> str:
+    """A server's text made fit for a log line: through the allowlist, then `secret` (the
+    topic, or the fallback's token) replaced by "***", then cut at LIMIT_CHARS, marked
+    "...". Scrubbed before the cut, because a cut through the secret would leave a piece
+    of it that no exact match finds afterwards."""
+    text = _LIMIT_CHAR_RE.sub("?", text)
+    if secret:
+        text = text.replace(secret, "***")
+    if len(text) > LIMIT_CHARS:
+        text = text[:LIMIT_CHARS] + "..."
+    return text
+
+
+def limits_text(headers: Headers, secret: str = "") -> str:
     """The refused response's limit headers, as ` [Name: value]` each in LIMIT_HEADERS'
     order, or "" when it sent none of them. A header sent more than once is joined with
-    ", ", as a comma-separated list means the same thing in HTTP. Each value goes through
-    the allowlist and is cut at LIMIT_CHARS, marked "...". The brackets and the
-    parenthesis after them are outside the allowlist, so no value can fake either."""
+    ", ", as a comma-separated list means the same thing in HTTP. Each value is
+    server_text's, with the topic as its secret. The brackets and the parenthesis after
+    them are outside the allowlist, so no value can fake either."""
     parts = []
     for name in LIMIT_HEADERS:
         values = _header_values(headers, name)
-        if not values:
-            continue
-        text = _LIMIT_CHAR_RE.sub("?", ", ".join(value.strip() for value in values))
-        if len(text) > LIMIT_CHARS:
-            text = text[:LIMIT_CHARS] + "..."
-        parts.append(f" [{name}: {text}]")
+        if values:
+            text = server_text(", ".join(value.strip() for value in values), secret)
+            parts.append(f" [{name}: {text}]")
     return "".join(parts)
 
 
@@ -326,7 +336,7 @@ def send(
                 notes.append("HTTP 200")
                 return True, _scrub(", then ".join(notes), topic)
             wait, why = _retry_wait(status, got)
-            notes.append(f"HTTP {status}{limits_text(got)}{why if attempt == 1 else ''}")
+            notes.append(f"HTTP {status}{limits_text(got, topic)}{why if attempt == 1 else ''}")
         if wait is None or attempt == 2:
             break
         sleep(wait)
@@ -379,10 +389,11 @@ def main(
     out: Callable[[str], None],
 ) -> int:
     """Send the push and print one line saying what went, or a ::warning:: saying why
-    nothing did. 0 when it went, or when no topic is set on a real failure (a fork, or
-    before the secret exists: nothing was asked for); 1 when one should have gone and did
-    not, which is a send that failed, a topic set but not usable as one, or a push test
-    with no topic, since a push test is the operator asking for one.
+    nothing did. 0 when it went; 1 whenever nothing was sent: a send that failed, a topic
+    set but not usable as one, and no topic at all. That last was 0 while this step was the
+    only route ("a fork, or before the secret exists: nothing was asked for"). Since the
+    fallback runs only after this step fails, a 0 there would turn off both routes for a
+    secret deleted or saved blank, so it is 1 like the rest (Ben's ruling, 2026-12-06).
 
     An issue test is 1 before anything else, with no request: the dispatch asked to see
     the fallback, which runs only after this step fails, so this step fails without
@@ -395,7 +406,7 @@ def main(
     topic, refusal = read_topic(env)
     if topic is None:
         out(f"::warning::monitor push: nothing sent: {refusal}")
-        return 0 if refusal == TOPIC_NOT_SET and mode != MODE_TEST else 1
+        return 1
     sent, note = send(payload, topic, post, sleep)
     if sent:
         out(f"monitor push: sent {payload['title']!r} ({note})")

@@ -272,7 +272,11 @@ def _call(
     request: Request, method: str, url: str, payload: object, token: str
 ) -> tuple[int | None, object, str]:
     """One request: (status, the body as JSON or None, a note naming what came back).
-    The note is a status or an exception's class, never its text."""
+    The note is a status or an exception's class, never the exception's text. On a status
+    that is not 2xx it adds GitHub's own `message` in parentheses, through the push's
+    allowlist, scrub and cut (monitor_push.server_text), because "Resource not accessible
+    by integration" and a rate limit are different fixes and the status alone is the same
+    403 for both."""
     body = None
     if payload is not None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -284,7 +288,11 @@ def _call(
         parsed = json.loads(data.decode("utf-8")) if data else None
     except ValueError:
         parsed = None
-    return status, parsed, f"HTTP {status}"
+    note = f"HTTP {status}"
+    message = parsed.get("message") if isinstance(parsed, dict) else None
+    if not 200 <= status <= 299 and isinstance(message, str) and message.strip():
+        note += f" ({mp.server_text(message.strip(), token)})"
+    return status, parsed, note
 
 
 def is_alarm_issue(item: object) -> bool:

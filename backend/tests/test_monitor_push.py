@@ -497,10 +497,12 @@ def test_main_sends_each_mode_and_prints_one_line(extra, title):
     )
 
 
-def test_main_with_no_topic_sends_nothing_and_returns_0():
+def test_main_with_no_topic_sends_nothing_and_returns_1():
+    """1, not 0, since claude/monitor-alarm-fallback: the fallback runs only after this
+    step fails, so a 0 here would silence both routes when the secret is gone."""
     post = FakePost()
     printed = []
-    assert mp.main(RUN_492_ENV, _no_file, post, lambda _s: None, printed.append) == 0
+    assert mp.main(RUN_492_ENV, _no_file, post, lambda _s: None, printed.append) == 1
     assert printed == ["::warning::monitor push: nothing sent: NTFY_TOPIC is not set"]
     assert post.calls == []
 
@@ -584,7 +586,7 @@ def test_the_script_imports_only_the_standard_library():
 @pytest.mark.parametrize(
     ("extra", "exit_code", "stdout"),
     [
-        ({}, 0, "::warning::monitor push: nothing sent: NTFY_TOPIC is not set\n"),
+        ({}, 1, "::warning::monitor push: nothing sent: NTFY_TOPIC is not set\n"),
         (
             {"MONITOR_PUSH_TEST": "true"},
             1,

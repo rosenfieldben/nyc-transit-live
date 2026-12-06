@@ -261,6 +261,13 @@ def test_the_job_may_write_issues_and_nothing_else():
     assert workflow["jobs"]["monitor"]["permissions"] == {"contents": "read", "issues": "write"}
 
 
+def test_the_checkout_leaves_no_copy_of_the_token_on_disk():
+    """With issues: write on the job's token, a copy in .git/config would let any code the
+    job runs after checkout open issues; nothing after checkout needs git credentials."""
+    checkout = _steps()[0]
+    assert checkout == {"uses": "actions/checkout@v7", "with": {"persist-credentials": False}}
+
+
 def test_the_alarm_steps_close_the_job_in_order_and_neither_hides_a_failure():
     steps = _steps()
     assert [s.get("name") for s in steps[-2:]] == [PUSH_STEP, FALLBACK_STEP]
@@ -425,6 +432,11 @@ def test_a_refusal_like_the_one_read_on_2026_12_06_names_its_limits_and_is_not_r
             "HTTP 429 [Retry-After: 5, 600], then HTTP 200",
             [5.0],
         ),
+        (
+            [(429, [("Retry-After", "3")]), (429, [("Retry-After", "600")])],
+            "HTTP 429 [Retry-After: 3], then HTTP 429 [Retry-After: 600]",
+            [3.0],
+        ),
     ],
     ids=[
         "5-retried-after-5",
@@ -440,6 +452,7 @@ def test_a_refusal_like_the_one_read_on_2026_12_06_names_its_limits_and_is_not_r
         "spaces-and-leading-zeros",
         "5000-digits-not-retried",
         "the-first-one-counts",
+        "a-second-attempt-is-never-said-to-be-not-retried",
     ],
 )
 def test_the_retry_follows_retry_after(answers, note, sleeps):
@@ -494,6 +507,25 @@ def test_a_delivered_push_after_a_refusal_prints_only_the_refusals_limits():
 )
 def test_the_limit_headers_pass_an_allowlist_and_a_cap(headers, text):
     assert mp.limits_text(headers) == text
+
+
+@pytest.mark.parametrize("at", [81, 85, 95, 99, 100])
+def test_a_topic_the_cut_would_split_is_scrubbed_before_the_cut(at):
+    """The topic is 19 characters. Starting at 81 it ends exactly at the cut; from 82 to
+    99 the cut would fall inside it, and an exact match after the cut would find nothing
+    of it to scrub. Scrubbed first, no piece of it is left."""
+    value = "x" * at + TOPIC + "y" * 50
+    text = mp.limits_text([("RateLimit", value)], TOPIC)
+    assert text == " [RateLimit: " + ("x" * at + "***" + "y" * 50)[:100] + "...]"
+    for size in range(4, len(TOPIC) + 1):
+        assert not any(TOPIC[i : i + size] in text for i in range(len(TOPIC) - size + 1))
+
+
+def test_server_text_is_the_allowlist_then_the_scrub_then_the_cut():
+    assert mp.server_text("can't `do` that\n%0A") == "can?t ?do? that??0A"
+    assert mp.server_text("secret here", "secret") == "*** here"
+    assert mp.server_text("a" * 101) == "a" * 100 + "..."
+    assert mp.server_text("", "x") == ""
 
 
 def test_the_refusal_line_carries_the_limits_and_never_the_topic(capsys):
@@ -605,6 +637,23 @@ def test_run_495_refused_twice_leaves_the_push_step_red_and_the_fallback_opens_a
         "monitor issue: opened #496 'nyc-transit-live monitor: 1 FAIL, and the push did not "
         "reach the phone', assigned to rosenfieldben"
     ]
+
+
+@pytest.mark.parametrize(
+    "topic", ["", " \n", "https://ntfy.sh/invented"], ids=["unset", "blank", "bad"]
+)
+def test_a_fail_with_no_usable_topic_leaves_the_push_step_red_so_the_fallback_runs(mi, topic):
+    """A deleted or blanked secret sends nothing, so the push step must fail and the issue
+    route must still fire (Ben's ruling on 2026-12-06; the push used to return 0 here)."""
+    printed = []
+    files = _files({PUSH_FILE: RUN_495_FILE})
+    env = {**RUN_495_ENV, "NTFY_TOPIC": topic}
+    push_exit = mp.main(env, files, FakePost(), lambda _s: None, printed.append)
+    assert push_exit == 1
+    assert _fallback_runs_after(push_exit) is True
+    github = FakeGitHub((200, []), _created(497, ["rosenfieldben"]))
+    assert mi.main(env, files, github, printed.append) == 0
+    assert github.bodies()[1]["body"] == RUN_495_BODY
 
 
 def test_a_delivered_push_leaves_the_push_step_green_and_makes_no_issue():
@@ -778,7 +827,7 @@ def test_an_alarm_issue_this_script_opened_is_the_one_a_later_failure_finds(mi):
 @pytest.mark.parametrize(
     ("answer", "note"),
     [
-        ((500, {"message": "Server Error"}), "open issues not read: HTTP 500"),
+        ((500, {"message": "Server Error"}), "open issues not read: HTTP 500 (Server Error)"),
         (TimeoutError(), "open issues not read: TimeoutError"),
         ((200, {"message": "not a list"}), "open issues not read: HTTP 200"),
         ((200, b"<html>"), "open issues not read: HTTP 200"),
@@ -808,7 +857,7 @@ def test_a_refused_comment_opens_an_issue_instead(mi):
     ]
     assert printed == [
         "monitor issue: opened #61 'nyc-transit-live monitor: 1 FAIL, and the push did not "
-        "reach the phone', assigned to invented-owner; comment on #12 refused: HTTP 403"
+        "reach the phone', assigned to invented-owner; comment on #12 refused: HTTP 403 (locked)"
     ]
 
 
@@ -823,7 +872,7 @@ def test_a_refused_assignee_still_opens_the_issue_and_the_mention_still_notifies
     assert second["body"].split("\n")[1].startswith("@invented-owner ")
     assert printed == [
         "monitor issue: opened #62 'nyc-transit-live monitor: 1 FAIL, and the push did not "
-        "reach the phone', not assigned; assignee refused: HTTP 422"
+        "reach the phone', not assigned; assignee refused: HTTP 422 (Validation Failed)"
     ]
 
 
@@ -861,7 +910,8 @@ def test_an_unreadable_created_response_is_still_an_issue_opened(mi):
     [
         (
             [(200, []), (403, {"message": "Resource not accessible by integration"})],
-            "::warning::monitor issue: nothing opened: issue refused: HTTP 403",
+            "::warning::monitor issue: nothing opened: issue refused: HTTP 403 (Resource not "
+            "accessible by integration)",
         ),
         (
             [(200, []), ConnectionResetError("reset")],
@@ -974,10 +1024,23 @@ def test_the_token_rides_only_in_the_authorization_header_and_is_never_printed(m
     assert github.calls[1][3]["Content-Type"] == "application/json"
     assert printed == [
         "::warning::monitor issue: nothing opened: open issues not read: OSError; assignee "
-        "refused: HTTP 422; issue refused: ValueError"
+        "refused: HTTP 422 (***); issue refused: ValueError"
     ]
     captured = capsys.readouterr()
     assert TOKEN not in "".join(printed) + captured.out + captured.err
+
+
+def test_a_success_line_is_scrubbed_of_the_token_too(mi):
+    """A token that happens to equal the owner's login is the one way a success line could
+    hold it: the line names the owner."""
+    env = {**_fail_env(), "GITHUB_TOKEN": "invented-owner"}
+    github = FakeGitHub((200, []), _created(90))
+    printed = []
+    assert mi.main(env, _RUN_495_FILES, github, printed.append) == 0
+    assert printed == [
+        "monitor issue: opened #90 'nyc-transit-live monitor: 1 FAIL, and the push did not "
+        "reach the phone', assigned to ***"
+    ]
 
 
 def test_a_token_equal_to_an_exception_name_is_scrubbed(mi):
@@ -1059,7 +1122,7 @@ def test_every_title_is_ascii_and_the_scripts_own(mi):
 
 HOSTILE_DETAIL = (
     "```\n@everyone see [the fix](https://evil.example/x) ![img](https://evil.example/i.png) "
-    "<img src=x onerror=alert(1)> #1 `````` \x00\x1b[31m"
+    "<img src=x onerror=alert(1)> #1 `````` \x00\x1b[31m\x7f\x9b"
 )
 
 
@@ -1088,8 +1151,8 @@ def test_hostile_fail_text_stays_inside_one_fence(mi):
     assert lines[opening] == "`" * 7 and lines[closing] == "`" * 7
     assert lines[opening + 1 : closing] == [
         "```name @someone: ``` @everyone see [the fix](https://evil.example/x) "
-        "![img](https://evil.example/i.png) <img src=x onerror=alert(1)> #1 `````` ??[31m"
-        + "y" * 1868
+        "![img](https://evil.example/i.png) <img src=x onerror=alert(1)> #1 `````` ??[31m??"
+        + "y" * 1866
         + "..."
     ]
     outside = lines[:opening] + lines[closing + 1 :]
@@ -1210,8 +1273,10 @@ def test_the_script_as_the_workflow_runs_it(extra, stdout):
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
-    """A 429 with ntfy's limit headers at /429, a 201 with a JSON body at /201, a
-    redirect at /redirect, and a 404 with a body anywhere else. Each request recorded."""
+    """A 429 with ntfy's limit headers at /429, a 200 with the headers of a publish that
+    went at /200, a 201 with a JSON body at /201, a redirect at /redirect, GitHub's two
+    answers under /repos/ (an empty list to a GET, an issue made to a POST), and a 404 with
+    a body anywhere else. Each request recorded."""
 
     seen: list = []
 
@@ -1225,9 +1290,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(429)
             for name, value in REFUSED_HEADERS:
                 self.send_header(name, value)
+        elif self.path == "/200":
+            self.send_response(200)
+            for name, value in DELIVERED_HEADERS:
+                self.send_header(name, value)
         elif self.path == "/201":
             self.send_response(201)
             body = b'{"number": 7}'
+        elif self.path.startswith("/repos/") and self.command == "GET":
+            self.send_response(200)
+            body = b"[]"
+        elif self.path.startswith("/repos/"):
+            self.send_response(201)
+            body = b'{"number": 8, "assignees": [{"login": "invented-owner"}]}'
         elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/201")
@@ -1253,6 +1328,14 @@ def loopback():
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
     server.server_close()
+
+
+def test_the_pushs_real_transport_returns_the_headers_of_an_answer_that_is_no_error(loopback):
+    """A 200 or a 202 comes back through urllib's ordinary path, not its HTTPError one,
+    and a 202 is a refusal to the push that prints its limits like any other."""
+    status, headers = mp.urllib_post(f"{loopback}/200", b"{}", {}, 5.0)
+    assert status == 200
+    assert [(k, v) for k, v in headers if k.lower().startswith("ratelimit")] == DELIVERED_HEADERS
 
 
 def test_the_pushs_real_transport_returns_a_refusals_headers(loopback):
@@ -1284,6 +1367,49 @@ def test_the_fallbacks_real_transport_returns_status_and_body_and_follows_no_red
         ("GET", "/nothing", f"Bearer {TOKEN}", b""),
         ("POST", "/redirect", f"Bearer {TOKEN}", b"{}"),
     ]
+
+
+def test_the_fallback_script_as_the_workflow_runs_it_reaches_github_with_the_fail_lines(
+    loopback, tmp_path
+):
+    """`python3 backend/scripts/monitor_issue.py`, its API pointed at the loopback server:
+    the push file it reads, the transport it calls and the line it prints are the ones
+    main() is handed, so a swapped or missing argument in the entry point fails here."""
+    push_file = tmp_path / "monitor-push.json"
+    push_file.write_text(RUN_495_FILE, encoding="utf-8")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        **ENV,
+        "GITHUB_API_URL": loopback,
+        "MONITOR_PUSH_FILE": str(push_file),
+        "MONITOR_PUSH_TEST": "",
+        "MONITOR_ISSUE_TEST": "",
+    }
+    proc = subprocess.run(
+        [sys.executable, "backend/scripts/monitor_issue.py"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=Path(__file__).resolve().parents[2],
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (
+        0,
+        "monitor issue: opened #8 'nyc-transit-live monitor: 1 FAIL, and the push did not "
+        "reach the phone', assigned to invented-owner\n",
+        "",
+    )
+    (get, post) = _Handler.seen
+    assert get[:3] == (
+        "GET",
+        "/repos/invented-owner/nyc-transit-live/issues?state=open&creator=github-actions%5Bbot%5D"
+        "&sort=created&direction=desc&per_page=100",
+        f"Bearer {TOKEN}",
+    )
+    assert post[:3] == ("POST", "/repos/invented-owner/nyc-transit-live/issues", f"Bearer {TOKEN}")
+    assert (
+        "```\nproduction:healthz: degraded: feed-content-stale\n```" in json.loads(post[3])["body"]
+    )
 
 
 def test_the_fallbacks_real_transport_raises_when_nothing_answers(mi):

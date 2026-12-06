@@ -1,4 +1,5 @@
-"""The production lock is closed: it pins exactly what backend/requirements.txt installs.
+"""The production lock is closed: it pins every package the roots in backend/requirements.txt
+reach, and no other.
 
 Railway installs backend/requirements-lock.txt and nothing else (the root requirements.txt
 names only the lock), so a package the roots need that the lock does not pin is still
@@ -9,7 +10,10 @@ moves the pins a lock already has but never adds one that a bumped package newly
 
 The check walks the installed distributions' own metadata from the five roots, with each
 marker evaluated for this interpreter and the extras in force, and compares the set it
-reaches with the set the lock pins. Every expectation is a literal.
+reaches with the set the lock pins, and each pin's version with the one installed here. It
+does not hold a pin against requirements.txt's floors or against PyPI's newest release: in CI
+the environment is installed from the lock itself, so an old pin reads as the installed one.
+Every expectation is a literal.
 """
 
 import importlib.metadata
@@ -100,8 +104,10 @@ def closure(roots: Mapping[str, frozenset[str]], requires: Callable[[str], list[
 
 
 def installed_requires(name: str) -> list[str]:
-    # A name the walk reaches that is not installed raises PackageNotFoundError, which
-    # names it: the environment was not built from the lock, and nothing here can be judged.
+    # A name the walk reaches that is not installed raises PackageNotFoundError, which names
+    # it. Either the environment was not built from the lock, or the lock is short of a
+    # package reached only through an extra in force: the lock names uvicorn without
+    # [standard], so that extra's packages are installed by their own pins and by nothing else.
     return importlib.metadata.distribution(name).requires or []
 
 

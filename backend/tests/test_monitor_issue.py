@@ -1043,6 +1043,19 @@ def test_a_success_line_is_scrubbed_of_the_token_too(mi):
     ]
 
 
+@pytest.mark.parametrize("at", [60, 70, 80, 99])
+def test_a_token_githubs_message_would_split_at_the_cut_is_scrubbed_first(mi, at):
+    """GitHub's message is cut at 100 characters. The token is 40, so from 61 to 99 the
+    cut would fall inside it, and the line's own exact-match scrub afterwards would find
+    no whole token to replace. Scrubbed before the cut, no piece of it is printed."""
+    github = FakeGitHub((200, []), (403, {"message": "x" * at + TOKEN + "y" * 40}))
+    printed = []
+    assert mi.main(_fail_env(), _RUN_495_FILES, github, printed.append) == 1
+    (line,) = printed
+    assert line.startswith("::warning::monitor issue: nothing opened: issue refused: HTTP 403 (")
+    assert not any(TOKEN[i : i + 8] in line for i in range(len(TOKEN) - 7))
+
+
 def test_a_token_equal_to_an_exception_name_is_scrubbed(mi):
     printed = []
     github = FakeGitHub(TimeoutError(), TimeoutError())

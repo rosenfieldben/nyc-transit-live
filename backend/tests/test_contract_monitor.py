@@ -4520,6 +4520,16 @@ def test_njt_static_expired_service_fails_the_whole_check():
 # ---------------------------------------------------------------------------
 
 
+def _monitor_step(workflow: dict) -> dict:
+    """The step that runs the monitor, found by its name. Not the last step: since the
+    push (monitor_push.py) the last step is the one that runs only when the job failed,
+    and a test that took steps[-1] would read the push step's env as the monitor's."""
+    (step,) = [
+        s for s in workflow["jobs"]["monitor"]["steps"] if s.get("name") == "Run contract monitor"
+    ]
+    return step
+
+
 def test_the_monitor_workflow_declares_the_environment_its_njt_secrets_live_in():
     """NJT_USERNAME and NJT_PASSWORD are ENVIRONMENT secrets on an environment named
     "monitor", not repository secrets, and that distinction has exactly one failure
@@ -4544,7 +4554,7 @@ def test_the_monitor_workflow_declares_the_environment_its_njt_secrets_live_in()
         (Path(__file__).resolve().parents[2] / ".github/workflows/contract-monitor.yml").read_text()
     )
     job = workflow["jobs"]["monitor"]
-    env_block = job["steps"][-1]["env"]
+    env_block = _monitor_step(workflow)["env"]
 
     njt_from_secrets = {
         name: value
@@ -4577,7 +4587,7 @@ def test_the_monitor_workflow_asks_for_the_mint_as_an_unticked_dispatch_input():
     njt_mint = dispatch["inputs"]["njt_mint"]
     assert (njt_mint["type"], njt_mint["default"]) == ("boolean", False)
     assert "one of the account's ten a day, shared with production" in njt_mint["description"]
-    env_block = workflow["jobs"]["monitor"]["steps"][-1]["env"]
+    env_block = _monitor_step(workflow)["env"]
     assert env_block["MONITOR_NJT_MINT"] == "${{ inputs.njt_mint }}"
     assert cm.NJT_MINT_VAR == "MONITOR_NJT_MINT"
 

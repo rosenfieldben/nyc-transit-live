@@ -4332,6 +4332,54 @@ def format_summary_table(results: list[Result]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# THE PUSH'S HAND-OFF (backend/scripts/monitor_push.py, the design's Q5 (a)). The workflow
+# names a file under runner.temp here, and its last step, which runs only when the job has
+# failed, reads the FAILs from it and pushes them to the operator's phone.
+PUSH_FILE_VAR = "MONITOR_PUSH_FILE"
+
+
+def push_file_body(results: list[Result]) -> str | None:
+    """The run's FAILs, name and detail in the monitor's order, and its counts, as JSON
+    for the push step; None when nothing FAILed.
+
+    None writes no file, and the absence is half the hand-off: the push step reads a
+    missing file as a run that never got this far, so a file must exist exactly when the
+    run has FAIL lines to show. Only FAILs travel because only FAILs fail the run, and
+    the counts are the summary line's three numbers, so the file says what that line
+    says to whoever reads it from the runner."""
+    fails = [r for r in results if r.status == FAIL]
+    if not fails:
+        return None
+    return json.dumps(
+        {
+            "fails": [{"name": r.name, "detail": r.detail} for r in fails],
+            "counts": {
+                "fail": len(fails),
+                "warn": sum(1 for r in results if r.status == WARN),
+                "checks": len(results),
+            },
+        }
+    )
+
+
+def _write_push_file(path: str, body: str) -> None:
+    """Write the push's hand-off, and on any error say so in one line and go on.
+
+    The run's result is its checks. A file for a notification is not one of them, so
+    failing to write it must not change the exit code, raise out of main(), or stop the
+    summary below it; the push step then reports the run as unfinished, which still
+    tells the operator to look. Only the exception's class is printed, as anywhere a
+    path or an upstream string could ride in its text."""
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    except Exception as exc:
+        sys.stdout.write(
+            f"::warning::could not write the push file ({type(exc).__name__}); "
+            "this run's result is unchanged\n"
+        )
+
+
 def main() -> int:
     env = dict(os.environ)
     now = time.time()
@@ -4339,6 +4387,13 @@ def main() -> int:
     results = run_all(fetch, time.sleep, now, env)
 
     sys.stdout.write(format_lines(results))
+
+    # Straight after the lines, before the job summary: a summary file that cannot be
+    # written stops main() with a traceback, and the push should still carry the FAILs.
+    push_path = env.get(PUSH_FILE_VAR)
+    push_body = push_file_body(results)
+    if push_path and push_body is not None:
+        _write_push_file(push_path, push_body)
 
     summary_path = env.get("GITHUB_STEP_SUMMARY")
     if summary_path:

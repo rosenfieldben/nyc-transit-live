@@ -538,7 +538,7 @@ So on 2026-11-27 the alarm worked up to its last step and no further: production
 up by 20:23:00 UTC at the latest, the monitor was red at 21:25:44, and what told Ben was Claude.
 The 2026-10-12 report had said as much of the monitor's cadence: "The six-hour upstream contract
 monitor is valuable for drift detection but is too coarse to be the only availability signal."
-(ledger:328). How Ben is told was Q5. **Amended 2026-11-28 (Q5):** by two channels. (b) An outside poller of `/healthz`, set up by Ben outside the repository, alerts on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. (a) A push from the monitor on FAIL through ntfy, Ben's choice, lands on its own small branch before Step 1 and is not one of section 6's steps; its topic is a repository secret, never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). (a) alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. (c) and (d) are not taken, for 3.6's reasons, and 3.6 records the poller's service, interval and codes once it exists.
+(ledger:328). How Ben is told was Q5. **Amended 2026-11-28 (Q5):** by two channels. (b) An outside poller of `/healthz`, set up by Ben outside the repository, alerts on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. (a) A push from the monitor on FAIL through ntfy, Ben's choice, lands on its own small branch before Step 1 and is not one of section 6's steps; its topic is a repository secret, never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). **Amended 2026-12-06 (Q5):** (a) is built, on that branch, `claude/monitor-ntfy-push`, before Step 1: when the monitor's job fails, its last step pushes the run's FAIL lines to Ben's phone through ntfy (3.6). (a) alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. (c) and (d) are not taken, for 3.6's reasons, and 3.6 records the poller's service, interval and codes once it exists.
 
 ### 1.4 Why a timer alone is not the fix
 
@@ -2878,6 +2878,25 @@ Its limit, plainly: (a) alerts at the monitor's cadence, the median 11 h 5 min 5
 is what shortens the alarm and (a) is what makes its last step certain. (c) and (d) are not taken,
 for this table's reasons.
 
+**Amended 2026-12-06 (Q5): (a) is built**, on its own small branch before Step 1 as decided,
+`claude/monitor-ntfy-push`. When the monitor's job fails, its last step (`if: failure()`,
+`continue-on-error`, a two-minute timeout) runs `backend/scripts/monitor_push.py`, which imports
+only the standard library, on `python3`, and posts one message to ntfy.sh: the run's FAIL lines as
+`name: detail` in the monitor's order, each detail cut at 600 characters, the whole within 3,000
+bytes of UTF-8 with whole lines dropped from the end and counted, and the run's URL last and as the
+click target; titled `nyc-transit-live monitor: N FAIL`, priority 4, tag `warning`. A job that
+failed after checkout and before the monitor wrote its FAILs pushes `nyc-transit-live monitor: did
+not finish`, a failed checkout pushes nothing (the script is not on the runner yet), nor does a job
+that fails before any step runs, and a WARN is never pushed. The topic
+is the repository secret `NTFY_TOPIC`, which Ben sets by hand, and it travels only inside the JSON
+body posted to `https://ntfy.sh/`. A push that cannot be sent changes and hides nothing about the
+run, and holds it open at most the step's two minutes: at most two attempts, the second only after
+no response, a 429 or a 5xx. A dispatch with `push_test`
+ticked runs no check and ends red on purpose, so that the push is seen working in the real job
+without a real failure. What ntfy's documentation says of it (docs.ntfy.sh/publish), read on this branch on 2026-12-06, where it agrees with Claude's read of the same day: to publish as JSON "you must PUT/POST to the ntfy root URL, not to the topic URL", with `topic` the one required field; priority 4 is `high`; "Each message can be up to 4,096 bytes long. Longer messages are treated as attachments"; "On ntfy.sh, the daily message limit is 250"; messages are cached 12 hours by default; a title is limited to 1 KB and all tags to 512 bytes, past which the request is rejected with HTTP 400; and a topic name is up to 64 of `[-_A-Za-z0-9]`. Not yet seen working: Ben's first push-test run after the merge, and the
+first real FAIL after it, are recorded in the ledger by the docs commit that follows them. Its
+limit is the one above: it alerts at the monitor's cadence, so (b) remains what shortens the alarm.
+
 **The poller's record.** When (b) exists, this subsection records its service, its interval and the
 codes it watches. Not yet recorded (Amended 2026-11-28, Q5).
 
@@ -3325,7 +3344,9 @@ Q9).
   Claude on 2026-11-28). That branch changes the workflow's own sentence
   (`.github/workflows/contract-monitor.yml:11-15`), "There is deliberately no issue-creation or
   other automation here" (`:14-15`) included; its message, its test and what a failed push does
-  belong to its own prompt. Q5's (b), the outside poller of `/healthz`, is set up outside the
+  belong to its own prompt. **Amended 2026-12-06 (Q5):** built there, on
+  `claude/monitor-ntfy-push`, which rewrote that sentence to say the run status and a push are
+  the alert and the push the only automation; what it pushes, and when, is 3.6's. Q5's (b), the outside poller of `/healthz`, is set up outside the
   repository and changes nothing here.
 
 **Asserted today that this makes false:** `backend/scripts/contract_monitor.py:3525`, "A
@@ -3993,8 +4014,9 @@ the response carried, on the run's one token; the four public static lines print
 built here. Q5's (a), a push from the monitor on FAIL through ntfy, Ben's choice, lands on its own
 small branch before Step 1 (3.6) and is not one of these six steps; its topic is a repository
 secret, never written in the repository, a log, a pull request or a commit message, and its
-message, its test and what a failed push does belong to that branch's own prompt. It alerts at the
-monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b), Ben's outside poller of `/healthz` on
+message, its test and what a failed push does belong to that branch's own prompt. **Amended
+2026-12-06 (Q5):** that branch is `claude/monitor-ntfy-push`, built before Step 1 as decided
+(3.6). It alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b), Ben's outside poller of `/healthz` on
 named codes, is what shortens the alarm, and (a) is what makes its last step certain.
 
 **Deploys:** no.
@@ -4492,6 +4514,8 @@ proposals 5.1 lists as made without a question, **item 25 is reversed**; item 24
 it, and item 37 by Q6 and Q25. Q8's and Q9's numbers rest on one snapshot and are marked
 provisional below: the counts are served from Step 2 so they can be revisited. Nothing is built,
 and the build starts at Step 0 (Q17), with Q5's channel on its own small branch before Step 1.
+**Amended 2026-12-06 (Q5):** that channel, Q5's (a), is built, on `claude/monitor-ntfy-push`
+(3.6).
 **Amended 2026-11-28 (second ruling):** a second ruling of the same day, Claude's on its look at
 `273b6e2` and accepted by Ben that day, is recorded after the Readings at the end of these
 Decisions: it makes a check Q21's interlock holds back a good check, renames the outcome
@@ -4504,7 +4528,7 @@ Q9's numbers are. **Amended 2026-11-28 (third ruling):** a third ruling of the s
 | Q2 | **Yes**, with an addition | Every public archive hourly, jittered 0.9 to 1.1: 264 conditional GETs a day for the 11 URLs, each a 304 with no body while nothing changes. NJ Transit every 6 hours: four full downloads a day, 17,479,516 bytes at the 2026-11-07 size. **Added:** a check that getGTFS answers with a usage-limit refusal is `failed` with that reason and waits for its timer; it climbs no rungs, evidence or not, and Step 1's budget witness carries the case (3.2, 3.4, 4.1, 6.1). |
 | Q3 | **Yes to both**, 60-minute ceiling | While the evidence holds, an NJ Transit check retries at 10, 20 and 40 minutes and then every 60; a refused or failed one climbs the same rungs while the evidence holds and otherwise waits for the next timer tick. The longest lead the logs allow costs 35 checks, 152,945,765 bytes at the 2026-11-07 size, and no mint (Q3's arithmetic; 3.2). |
 | Q4 | **Yes**, with one narrowing | `static-refresh-failing`, degraded and never gating, raised at 3 `consecutive_failures` or a last good check older than three timer periods (3 h for a public archive, 18 h for NJ Transit), and when NJ Transit's generation is held past its `service_through` with no accepted replacement. **Narrowed:** the age arm leaves out only the time Q18 leaves out, time under a hold that `njt-mint-allowance` or `njt-mint-quota` already names. `production:healthz` WARNs rather than FAILs on it in a run whose own upstream static line refuses the same archive (3.5, 4.5, 4.6, 6.2). **Amended 2026-11-28: a good check is `unchanged`, `promoted` or `held_back`**, by the second ruling of that day: one definition for both arms, so a check Q21's interlock holds back resets `consecutive_failures` to 0 and restarts the age arm's clock, a lead raises no code by either arm, and the hold FAILs no monitor line; the arm for a generation past its `service_through` is untouched (3.2, 3.5, 4.5, 6.1, 6.2, 6.5). |
-| Q5 | **Yes**, with a change and Ben's channel | **(b)** An outside poller of `/healthz`, set up by Ben outside the repository, alerting on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. When it exists, 3.6 records its service, its interval and the codes it watches; until then 3.6 says it is not yet recorded. **(a)** A push from the monitor on FAIL, on its own small branch before Step 1 and not one of the six steps, through ntfy, Ben's choice; its topic is held as a repository secret and never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). The message, the test and what a failed push does belong to that branch's own prompt. Its limit: it alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. **(c) and (d)** are not taken, for 3.6's reasons (1.3, 3.6, 4.6, 6.0). |
+| Q5 | **Yes**, with a change and Ben's channel | **(b)** An outside poller of `/healthz`, set up by Ben outside the repository, alerting on named codes, not on any nonempty `degraded`: `njt-schedule-behind` now and `static-refresh-failing` once it exists, because `observations-qualified`'s known false positive on a sparsely served LIRR night (2.8.8) would teach its reader to ignore it. When it exists, 3.6 records its service, its interval and the codes it watches; until then 3.6 says it is not yet recorded. **(a)** A push from the monitor on FAIL, on its own small branch before Step 1 and not one of the six steps, through ntfy, Ben's choice; its topic is held as a repository secret and never written in the repository, a log, a pull request or a commit message, because on ntfy's public server a topic's name is its only protection (docs.ntfy.sh, read by Claude on 2026-11-28). The message, the test and what a failed push does belong to that branch's own prompt. Its limit: it alerts at the monitor's cadence, the median 11 h 5 min 56 s of 1.2, so (b) is what shortens the alarm and (a) is what makes its last step certain. **(c) and (d)** are not taken, for 3.6's reasons (1.3, 3.6, 4.6, 6.0). **Amended 2026-12-06 (Q5):** (a) is built, on `claude/monitor-ntfy-push`, before Step 1 (3.6). |
 | Q6 | **No**: reversed | No memory ceiling, and no memory case of `deferred`, on the reading `909f30a` records. The reasons, in order: the ceiling cannot be reached at today's size, since the smaller of its two values, 7,830 MB, is about 25 times production's highest one-generation reading, 309 MB (7,830 over 309 is 25.3, Q6's arithmetic); a process near the limit would be leaking, and its remedy is a restart, which is a cold start and loads current archives, so holding refreshes back to spare that process protects the wrong thing; and a guard nothing can ever trip is code and tests with no witness. What stays: 3.10's one refresh at a time. What replaces the guard: each check that builds records the process's resident memory before and after the build and the process's high-water mark, read on Linux, as `last_build_memory` on `/api/status`, and Step 1's watch reads it, so the first production refreshes give the Linux figures 2.1 could not. Q6 reopens if the limit, the plan or the archives' sizes change (2.1, 3.5, 3.10, 6.1). |
 | Q7 | **Yes**, silently | The page replaces its tables when a stamp changes and says nothing on any surface: a sentence about a schedule change gives a rider nothing to act on, and the tables it replaces only make the map agree with the rows it already shows (3.7, 4.7, 6.3). |
 | Q8 | **Yes**, provisional | A check and a code, both at 5 or more trips in one decode calling at a stop id the held table lacks, or 25% or more of its measured pairs above 250 km/h; the code is `njt-schedule-behind` itself, held 600 s, its note widened to name which witness raised it. A stop run ends only at a decode in which no trip calls at a stop id the held table lacks and under 25% of its measured pairs exceed 250 km/h. A refuted or unjoined trip's last-stop name is withheld on either of its own marks, a call at a stop id the held table lacks or a pair above 250 km/h. **Provisional:** the numbers rest on one snapshot, n = 1, and the counts are served from Step 2 so they can be revisited (3.2, 3.8, 4.3, 4.8, 6.2). |

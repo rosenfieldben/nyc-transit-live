@@ -77,8 +77,8 @@ RUN_492_MESSAGE = (
 
 
 class FakePost:
-    """A transport that answers from a script: an int is a status, an exception is
-    raised as a request that got no response. Every call is recorded."""
+    """A transport that answers from a script: an int is a status with no headers, an
+    exception is raised as a request that got no response. Every call is recorded."""
 
     def __init__(self, *answers):
         self.answers = list(answers)
@@ -89,7 +89,7 @@ class FakePost:
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
-        return answer
+        return answer, []
 
 
 def _no_file(path):
@@ -644,10 +644,10 @@ def loopback():
 
 def test_the_real_transport_returns_statuses_and_never_follows_a_redirect(loopback):
     headers = {"Content-Type": "application/json"}
-    assert mp.urllib_post(f"{loopback}/200", b"{}", headers, 5.0) == 200
-    assert mp.urllib_post(f"{loopback}/500", b"{}", headers, 5.0) == 500
-    assert mp.urllib_post(f"{loopback}/429", b"{}", headers, 5.0) == 429
-    assert mp.urllib_post(f"{loopback}/redirect", b'{"a":1}', headers, 5.0) == 302
+    assert mp.urllib_post(f"{loopback}/200", b"{}", headers, 5.0)[0] == 200
+    assert mp.urllib_post(f"{loopback}/500", b"{}", headers, 5.0)[0] == 500
+    assert mp.urllib_post(f"{loopback}/429", b"{}", headers, 5.0)[0] == 429
+    assert mp.urllib_post(f"{loopback}/redirect", b'{"a":1}', headers, 5.0)[0] == 302
     assert _Handler.seen == [
         ("POST", "/200", b"{}"),
         ("POST", "/500", b"{}"),

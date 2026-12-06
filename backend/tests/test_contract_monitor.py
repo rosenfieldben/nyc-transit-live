@@ -4522,8 +4522,8 @@ def test_njt_static_expired_service_fails_the_whole_check():
 
 def _monitor_step(workflow: dict) -> dict:
     """The step that runs the monitor, found by its name. Not the last step: since the
-    push (monitor_push.py) the last step is the one that runs only when the job failed,
-    and a test that took steps[-1] would read the push step's env as the monitor's."""
+    push (monitor_push.py) the last steps are the ones that run only when the job failed,
+    and a test that took steps[-1] would read an alarm step's env as the monitor's."""
     (step,) = [
         s for s in workflow["jobs"]["monitor"]["steps"] if s.get("name") == "Run contract monitor"
     ]
@@ -4605,15 +4605,25 @@ def _workflow_steps() -> list[dict]:
     return yaml.safe_load(_WORKFLOW_PATH.read_text())["jobs"]["monitor"]["steps"]
 
 
-def test_the_push_step_is_last_and_can_never_change_the_runs_result():
-    """Last, so it sees every failure before it; `failure()`, so it runs only on a red
-    job and never on a green one; continue-on-error and a timeout, so a push that cannot
-    be sent never changes, hides or delays the result. Each is one line a later edit
-    could drop, so each is asserted as the file has it."""
-    push = _workflow_steps()[-1]
-    assert push["name"] == "Push the failure to ntfy"
+def _push_step() -> dict:
+    (step,) = [s for s in _workflow_steps() if s.get("name") == "Push the failure to ntfy"]
+    return step
+
+
+def test_the_push_step_follows_every_check_and_can_never_change_the_runs_result():
+    """After every check, so it sees every failure before it, and only the fallback
+    (monitor_issue.py) after it; `failure()`, so it runs only on a red job and never on a
+    green one, which is why it needs no continue-on-error to leave the result as it was:
+    without one a push that was not delivered shows red, which runs the fallback. The
+    timeout bounds how long it holds the run. Each is one line a later edit could drop,
+    so each is asserted as the file has it."""
+    steps = _workflow_steps()
+    push = _push_step()
+    assert steps[-2] == push
+    assert steps[-1]["name"] == "Open an issue when the push was not delivered"
+    assert push["id"] == "push"
     assert push["if"] == "${{ failure() }}"
-    assert push["continue-on-error"] is True
+    assert "continue-on-error" not in push
     assert push["timeout-minutes"] == 2
     assert push["run"] == "python3 backend/scripts/monitor_push.py"
     assert "working-directory" not in push
@@ -4623,21 +4633,26 @@ def test_the_push_step_maps_the_topic_and_no_other_secret():
     """The push step holds the one secret that is the push's whole lock. Mapping any
     other (an NJ Transit credential, the bus key) into a step that posts to an outside
     service would put it a typo away from leaving; the whole file names NTFY_TOPIC once."""
-    push = _workflow_steps()[-1]
+    push = _push_step()
     assert push["env"] == {
         "NTFY_TOPIC": "${{ secrets.NTFY_TOPIC }}",
         "MONITOR_PUSH_FILE": "${{ runner.temp }}/monitor-push.json",
         "MONITOR_PUSH_TEST": "${{ inputs.push_test }}",
+        "MONITOR_ISSUE_TEST": "${{ inputs.issue_test }}",
     }
     text = _WORKFLOW_PATH.read_text()
     assert text.count("secrets.NTFY_TOPIC") == 1
-    push_block = text[text.index("      - name: Push the failure to ntfy") :]
+    push_block = text[
+        text.index("      - name: Push the failure to ntfy") : text.index(
+            "      - name: Open an issue when the push was not delivered"
+        )
+    ]
     assert push_block.count("secrets.") == 1
 
 
 def test_the_monitor_hands_its_fails_to_the_push_on_one_path():
     monitor = _monitor_step({"jobs": {"monitor": {"steps": _workflow_steps()}}})
-    push = _workflow_steps()[-1]
+    push = _push_step()
     assert monitor["env"][cm.PUSH_FILE_VAR] == "${{ runner.temp }}/monitor-push.json"
     assert monitor["env"][cm.PUSH_FILE_VAR] == push["env"][cm.PUSH_FILE_VAR]
 
@@ -4659,16 +4674,19 @@ def test_a_push_test_runs_no_check_and_fails_on_purpose_before_any():
     steps = workflow["jobs"]["monitor"]["steps"]
     assert [s.get("name") or s.get("uses") or s.get("run") for s in steps] == [
         "actions/checkout@v7",
-        "Fail on purpose for a push test",
+        "Fail on purpose for a push or issue test",
         "actions/setup-python@v7",
         "pip install -r backend/requirements-lock.txt",
         "Run contract monitor",
         "Push the failure to ntfy",
+        "Open an issue when the push was not delivered",
     ]
     deliberate = steps[1]
-    assert deliberate["if"] == "${{ inputs.push_test }}"
+    assert deliberate["if"] == "${{ inputs.push_test || inputs.issue_test }}"
     assert deliberate["run"].rstrip().endswith("\nexit 1")
-    assert [s.get("if") for s in steps[2:5]] == ["${{ !inputs.push_test }}"] * 3
+    assert [s.get("if") for s in steps[2:5]] == [
+        "${{ !inputs.push_test && !inputs.issue_test }}"
+    ] * 3
     assert "if" not in steps[0]
 
 

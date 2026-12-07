@@ -34,7 +34,15 @@ STANDARD LIBRARY ONLY, and monitor_push, which is standard library only itself a
 reading of the hand-off file and of the run's mode this reuses rather than copies. A test
 reads this file's imports against a literal allowlist.
 
-Exit 0 when the issue or the comment was made; 1, with a ::warning::, when not.
+NO ISSUE FOR AN UPSTREAM-ONLY FAILURE (claude/monitor-upstream-quiet). When the monitor's
+file carries its verdict that the run failed upstream only (contract_monitor.upstream_only),
+this step runs only because that run's low-priority push was not delivered, and it makes no
+request at all: no issue, no comment, not even the list of open issues. Ben chose quiet for
+that failure on 2026-12-06, and an issue would page him through GitHub's app for what the
+push was sent quietly so as not to. It says so in one line and exits 0.
+
+Exit 0 when the issue or the comment was made, or for an upstream-only run; 1, with a
+::warning::, when not.
 """
 
 from __future__ import annotations
@@ -115,6 +123,10 @@ TEST_PUSH_LINE = (
 TEST_CLOSE_LINE = (
     "Nothing failed. Close this issue: a test issue is never the one a later alarm comments on."
 )
+QUIET_LINE = (
+    "monitor issue: nothing opened: an upstream-only failure ({feeds}) is pushed at low "
+    "priority and opens no issue"
+)
 
 # The transport: (method, url, body or None, headers, timeout) to the HTTP status and
 # body of the response it got, raising when it got none. Injected so the tests never
@@ -151,15 +163,24 @@ def read_context(env: Mapping[str, str]) -> tuple[Context | None, str | None]:
     return Context(token, owner, repository, api), None
 
 
+def choose(
+    env: Mapping[str, str], read_text: Callable[[str], str]
+) -> tuple[str, list[tuple[str, str]], mp.UpstreamOnly | None]:
+    """The push's own mode (monitor_push.choose: test, else the FAILs the monitor left,
+    upstream-only when it left its verdict that they are, else unfinished), with one more
+    way to be a test: the dispatch's issue_test, which the push step skips its send for.
+    The third item is the verdict, for an upstream-only mode alone."""
+    if env.get(mp.ISSUE_TEST_VAR) == "true":
+        return mp.MODE_TEST, [], None
+    return mp.choose(env, read_text)
+
+
 def choose_mode(
     env: Mapping[str, str], read_text: Callable[[str], str]
 ) -> tuple[str, list[tuple[str, str]]]:
-    """The push's own mode (monitor_push.choose_mode: test, else the FAILs the monitor
-    left, else unfinished), with one more way to be a test: the dispatch's issue_test,
-    which the push step skips its send for."""
-    if env.get(mp.ISSUE_TEST_VAR) == "true":
-        return mp.MODE_TEST, []
-    return mp.choose_mode(env, read_text)
+    """choose's mode and FAILs, without the verdict."""
+    mode, fails, _quiet = choose(env, read_text)
+    return mode, fails
 
 
 def _inert(text: str) -> str:
@@ -347,13 +368,17 @@ def main(
     out: Callable[[str], None],
 ) -> int:
     """Comment on the open alarm issue, or open one, and print one line saying which, or
-    a ::warning:: saying why neither was made."""
+    a ::warning:: saying why neither was made. For an upstream-only run, neither, with no
+    request and before the token is read: one line, and 0."""
+    mode, fails, quiet = choose(env, read_text)
+    if mode == mp.MODE_QUIET and quiet is not None:
+        out(QUIET_LINE.format(feeds=", ".join(quiet.labels())))
+        return 0
     context, refusal = read_context(env)
     if context is None:
         out(f"::warning::monitor issue: nothing opened: {refusal}")
         return 1
     token, owner = context.token, context.owner
-    mode, fails = choose_mode(env, read_text)
     url = mp.run_url(env)
     repo_url = f"{context.api}/repos/{context.repository}"
     notes: list[str] = []

@@ -81,6 +81,7 @@ import path_static  # noqa: E402
 import railroad_static  # noqa: E402
 import static_data  # noqa: E402
 import static_shared  # noqa: E402
+from cache import FEED_STALE_AFTER_S  # noqa: E402
 from cache import _sanitize_upstream as _sanitize  # noqa: E402
 from feeds import njt as njt_feed  # noqa: E402
 
@@ -890,6 +891,22 @@ def check_railroad_realtime(
     feed_urls: dict[str, str] | None = None,
     stale_s: float = REALTIME_STALE_S,
 ) -> Result:
+    """The railroad-realtime line, _railroad_realtime's Result: what it checks and prints
+    is said there."""
+    return _railroad_realtime(
+        fetch, sleep, now, stops_by_system, feed_urls=feed_urls, stale_s=stale_s
+    )[0]
+
+
+def _railroad_realtime(
+    fetch: Fetcher,
+    sleep: Callable[[float], None],
+    now: float,
+    stops_by_system: dict[str, dict],
+    *,
+    feed_urls: dict[str, str] | None = None,
+    stale_s: float = REALTIME_STALE_S,
+) -> tuple[Result, dict[str, float | None]]:
     """Every railroad feed: reachable, decodable, and the placement/arrivals
     decode plus direction inference run without raising. NO entity floor: the
     railroads run thin overnight and a legitimately empty feed is normal.
@@ -917,11 +934,20 @@ def check_railroad_realtime(
     fetches after the static checks and the subway's, so both printed ages read short by
     the seconds the run took to get here (less than the whole job, which took 27 s and
     29 s in scheduled runs 434 and 435, setup included). They read short ALIKE, so the
-    gap between them, which is what the line is for, is exact."""
+    gap between them, which is what the line is for, is exact.
+
+    THE SECOND HALF IS FOR THE ALARM'S VERDICT (upstream_only): the header of each system
+    whose header the line judges, None when that system decoded with none, and nothing
+    for a system that did not decode or whose header it does not judge. ONE READ SERVES
+    BOTH, as the subway's headers do (_subway_realtime): when production:healthz names
+    railroads past the app's cutoff, the header this line printed is what says whether
+    the LIRR itself is publishing old content, and a second fetch could disagree with
+    the line about it. run_all carries it across."""
     feed_urls = feed_urls if feed_urls is not None else feeds.RAILROAD_FEED_URLS
     statuses: list[str] = []
     details: list[str] = []
     clock_lines: list[str] = []
+    headers: dict[str, float | None] = {}
     live = 0
     for system, url in feed_urls.items():
         res, detail = _fetch_retrying(fetch, url, sleep)
@@ -944,6 +970,7 @@ def check_railroad_realtime(
         live += 1
         if system in feeds.RAILROAD_FRESHNESS_SYSTEMS:
             ts = feeds._header_timestamp(feed)
+            headers[system] = ts
             if ts is None:
                 statuses.append(WARN)
                 details.append(f"{system} omitted its header timestamp")
@@ -956,8 +983,10 @@ def check_railroad_realtime(
             )
     if not statuses:
         summary = f"{live} feeds decoded, direction inference ran"
-        return Result("railroad-realtime", PASS, "; ".join([summary, *clock_lines]))
-    return Result("railroad-realtime", _worst(statuses), "; ".join([*details, *clock_lines]))
+        return Result("railroad-realtime", PASS, "; ".join([summary, *clock_lines])), headers
+    return Result(
+        "railroad-realtime", _worst(statuses), "; ".join([*details, *clock_lines])
+    ), headers
 
 
 def _newest_entity_clock(feed) -> float | None:
@@ -3008,6 +3037,13 @@ def _resolve_njt_routes_url(configured: str) -> str:
     return _deployment_base(configured) + "/api/njt-routes"
 
 
+def _resolve_railroads_url(configured: str) -> str:
+    """/api/railroads, where production serves each railroad system's own content clock,
+    from that same one variable. Read only when production:healthz names railroads past
+    the app's cutoff, to say which system (_railroad_systems)."""
+    return _deployment_base(configured) + "/api/railroads"
+
+
 def _resolve_board_url(configured: str) -> str:
     """The subway arrivals board to read (contract 6.2), from that same one variable.
     Fourth path on it, for the same reason as the other three."""
@@ -3035,6 +3071,227 @@ def _resolve_status_url(configured: str) -> str:
     if trimmed.lower().endswith("/api/status"):
         return trimmed
     return trimmed + "/api/status"
+
+
+# THE APP'S OWN CUTOFF FOR feed-content-stale (cache.FEED_STALE_AFTER_S, imported above),
+# where PRODUCTION_HEALTH_CODES is mirrored. That tuple is what the monitor DEMANDS of
+# production, so it has to be the monitor's own statement. This number only says WHICH
+# feeds the probe counted when it raised the code: a copy could drift and name a feed the
+# probe did not count, or miss one it did, and a threshold of the monitor's own would be
+# the second opinion _production_health's docstring rules out. Nothing here raises or
+# clears a code; it names and compares. It is also the bar this run's own read of an
+# upstream is held to (upstream_only), so "old" means one thing on both sides.
+#
+# THE SIX FEEDS production polls, by the keys /api/status serves them under (main.py
+# builds feed_cache with them, and pollers.FEED_REFRESHERS registers each). MIRRORED as
+# literals, because importing either module would start building the app; a test holds
+# them equal to pollers.FEED_REFRESHERS. Only a key in this set is printed, and printed as
+# this file's literal: anything else /api/status serves is counted, never quoted.
+PRODUCTION_FEED_NAMES = ("buses", "subways", "railroads", "path", "ferry", "njt")
+
+# The railroad systems, the app's own (feeds.RAILROAD_FEED_URLS): the closed set a system
+# /api/railroads names is matched against before it is printed.
+RAILROAD_SYSTEMS = tuple(feeds.RAILROAD_FEED_URLS)
+
+# Each family's health block on /api/status, whose `failed` lists the members that failed
+# the last poll. A poll that fails for some members still returns data, so the feed's own
+# last_error stays null and this block is the only place that poll's error shows. Buses
+# publish no such block (pollers._FEED_HEALTH_TOTALS says why).
+_FEED_FAMILY_HEALTH = {
+    "subways": "subway_feeds",
+    "railroads": "railroad_feeds",
+    "path": "path_feeds",
+    "ferry": "ferry_feeds",
+    "njt": "njt_feeds",
+}
+
+
+class StaleFeed(NamedTuple):
+    """One feed /api/status serves with content past the app's cutoff, as production says
+    it: its name (from PRODUCTION_FEED_NAMES) and the label production:healthz prints for
+    it, its poll age (age_s, None when unreadable) and its content age at that poll
+    (feed_age_s), why that poll carries an error ("" when it carries none), and, for
+    railroads, the systems /api/railroads serves past the cutoff and how many more it
+    serves past it under a name outside RAILROAD_SYSTEMS."""
+
+    name: str
+    label: str
+    poll_age_s: float | None
+    content_age_s: float
+    poll_error: str
+    systems: tuple[str, ...]
+    unnamed_systems: int
+
+
+class HealthReading(NamedTuple):
+    """What production:healthz read, for the alarm's verdict (upstream_only): the
+    recognized codes that fail the line, in PRODUCTION_HEALTH_CODES' order; how many codes
+    it did not recognize; and, when feed-content-stale is reported, the feeds past the
+    cutoff and how many more /api/status serves past it under a name outside
+    PRODUCTION_FEED_NAMES."""
+
+    failing: tuple[str, ...]
+    unknown: int
+    stale: tuple[StaleFeed, ...]
+    unnamed: int
+
+
+def _finite(value: object) -> float | None:
+    """A served number as a float, or None for anything that is not a finite number: a
+    bool, null, text, or the NaN and Infinity Python's json reads."""
+    number = _number(value)
+    return number if number is not None and math.isfinite(number) else None
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _past_the_cutoff(status: object) -> tuple[list[tuple[str, dict, float]], int]:
+    """Each feed /api/status serves with content past the app's cutoff, as (name, entry,
+    content age) in PRODUCTION_FEED_NAMES' order, and how many more it serves past it under
+    a name outside that set. Past means feed_age_s of FEED_STALE_AFTER_S or more, the
+    probe's own rule (routes/status.py: a feed's content is fresh while its feed_age is
+    under FEED_STALE_AFTER_S)."""
+    feeds_map = status.get("feeds") if isinstance(status, dict) else None
+    if not isinstance(feeds_map, dict):
+        return [], 0
+    past: dict[str, tuple[dict, float]] = {}
+    unnamed = 0
+    for key, entry in feeds_map.items():
+        content = _finite(entry.get("feed_age_s")) if isinstance(entry, dict) else None
+        if content is None or content < FEED_STALE_AFTER_S:
+            continue
+        if key in PRODUCTION_FEED_NAMES:
+            past[key] = (entry, content)
+        else:
+            unnamed += 1
+    ordered = [(name, *past[name]) for name in PRODUCTION_FEED_NAMES if name in past]
+    return ordered, unnamed
+
+
+def _poll_error(status: dict, name: str, entry: dict) -> str:
+    """Why the feed's last poll carries an error, or "" when it carries none, from its own
+    last_error and its family block's `failed` (_FEED_FAMILY_HEALTH). A field missing or of
+    another shape is never read as clean: what it cannot show to be clean is an error."""
+    if "last_error" not in entry:
+        return "it shows no last_error"
+    if entry["last_error"] is not None:
+        return "its last_error is set"
+    family = _FEED_FAMILY_HEALTH.get(name)
+    if family is None:
+        return ""
+    block = status.get(family)
+    failed = block.get("failed") if isinstance(block, dict) else None
+    if not isinstance(failed, list):
+        return f"{family} unreadable"
+    if failed:
+        return f"{family} names {len(failed)} failing"
+    return ""
+
+
+def _railroad_systems(
+    fetch: Fetcher, sleep: Callable[[float], None], url: str
+) -> tuple[tuple[str, ...], int, str]:
+    """The railroad systems /api/railroads serves with content past the app's cutoff, in
+    RAILROAD_SYSTEMS' order; how many more it serves past it under a name outside that set;
+    and why it could not be read, or "".
+
+    A system's content age is its block's fetched_at (that system's last decode) less its
+    feed_timestamp (its content clock), the per-system form of feed_age_s. Metro-North's
+    clock is null by the app's policy (feeds.RAILROAD_FRESHNESS_SYSTEMS), so it is never
+    past the cutoff here. Which system production holds old content for is read off what
+    production serves rather than off that constant, since the deployment may run another
+    revision than this monitor."""
+    res, detail = _fetch_retrying(fetch, url, sleep)
+    if res is None:
+        return (), 0, f"/api/railroads unreachable ({detail})"
+    try:
+        body = json.loads(res.content)
+    except (ValueError, UnicodeDecodeError):
+        return (), 0, "/api/railroads non-JSON"
+    blocks = body.get("systems") if isinstance(body, dict) else None
+    if not isinstance(blocks, dict):
+        return (), 0, "/api/railroads serves no systems"
+    past: set[str] = set()
+    unnamed = 0
+    for key, block in blocks.items():
+        if not isinstance(block, dict):
+            continue
+        decoded, clock = _finite(block.get("fetched_at")), _finite(block.get("feed_timestamp"))
+        if decoded is None or clock is None or decoded - clock < FEED_STALE_AFTER_S:
+            continue
+        if key in RAILROAD_SYSTEMS:
+            past.add(key)
+        else:
+            unnamed += 1
+    return tuple(system for system in RAILROAD_SYSTEMS if system in past), unnamed, ""
+
+
+def _stale_label(name: str, systems: tuple[str, ...], unnamed: int, unread: str) -> str:
+    """The feed as the line names it: its name, and for railroads which system, or why no
+    system is named."""
+    if name != "railroads":
+        return name
+    if unread:
+        return f"{name} (no system named: {unread})"
+    parts = [*systems, *([f"{unnamed} with an unrecognized name"] if unnamed else [])]
+    if not parts:
+        return f"{name} (no system past the cutoff on /api/railroads)"
+    return f"{name} ({', '.join(parts)})"
+
+
+def _read_stale(
+    fetch: Fetcher,
+    sleep: Callable[[float], None],
+    status: object,
+    railroads_url: str | None,
+) -> tuple[tuple[StaleFeed, ...], int]:
+    """The feeds past the app's cutoff as production serves them, and how many more under
+    a name outside the closed set. /api/railroads is read only when railroads is among
+    them: it is the one feed production attributes to a system, the LIRR or Metro-North."""
+    payload = status if isinstance(status, dict) else {}
+    past, unnamed = _past_the_cutoff(payload)
+    stale = []
+    for name, entry, content in past:
+        systems: tuple[str, ...] = ()
+        unnamed_systems, unread = 0, ""
+        if name == "railroads":
+            if railroads_url:
+                systems, unnamed_systems, unread = _railroad_systems(fetch, sleep, railroads_url)
+            else:
+                unread = "/api/railroads not read"
+        poll = _finite(entry.get("age_s"))
+        stale.append(
+            StaleFeed(
+                name=name,
+                label=_stale_label(name, systems, unnamed_systems, unread),
+                poll_age_s=None if poll is None or poll < 0 else poll,
+                content_age_s=content,
+                poll_error=_poll_error(payload, name, entry),
+                systems=systems,
+                unnamed_systems=unnamed_systems,
+            )
+        )
+    return tuple(stale), unnamed
+
+
+def _stale_clause(stale: tuple[StaleFeed, ...], unnamed: int) -> str | None:
+    """What production:healthz adds when it reports feed-content-stale: each feed past the
+    app's cutoff with its poll age and its content age at that poll, both as production
+    serves them, and a count of any under a name outside the closed set. None when
+    /api/status serves none past it, which leaves the line exactly as it was."""
+    shown = [
+        f"{feed.label} polled {feed.poll_age_s:.1f}s ago with content {feed.content_age_s:.1f}s old"
+        if feed.poll_age_s is not None
+        else f"{feed.label} with content {feed.content_age_s:.1f}s old, its poll age unreadable"
+        for feed in stale
+    ]
+    if unnamed:
+        shown.append(f"{_plural(unnamed, 'feed')} with an unrecognized name")
+    if not shown:
+        return None
+    return f"content past the app's {int(FEED_STALE_AFTER_S)}s cutoff: " + ", ".join(shown)
 
 
 # 503 is /healthz ANSWERING, not failing to. The probe replies 503 exactly when it
@@ -3075,6 +3332,20 @@ def _check_production_health(
     health_url: str,
     unmapped_routes: object = None,
 ) -> Result:
+    """The production:healthz line with no /api/status payload to name feeds from:
+    _production_health's Result, whose docstring says what the line is."""
+    return _production_health(fetch, sleep, health_url, unmapped_routes)[0]
+
+
+def _production_health(
+    fetch: Fetcher,
+    sleep: Callable[[float], None],
+    health_url: str,
+    unmapped_routes: object = None,
+    *,
+    status: object = None,
+    railroads_url: str | None = None,
+) -> tuple[Result, HealthReading | None]:
     """The /healthz classification, surfaced rather than re-derived.
 
     THE PROBE CLASSIFIES, THIS REPORTS. Every band lives in the app, beside the
@@ -3096,16 +3367,27 @@ def _check_production_health(
     them, read from /api/status's subway_unmapped_routes, which run_all hands over as
     `unmapped_routes`; the names are printed only when they look like a route id and a
     group key, under the rule above, and counted otherwise.
+
+    THE LINE NAMES THE FEED when it reports feed-content-stale (claude/monitor-upstream-
+    quiet). The code says only that some feed's content is old, and run 496's line said
+    nothing more while the LIRR was the one. So each feed /api/status (`status`, the
+    payload check_production already parsed) serves with content past the app's own cutoff
+    is named, with its poll age and its content age, and for railroads the system,
+    read off /api/railroads (`railroads_url`) only then (_read_stale). The rules above
+    hold: the cutoff is the app's constant, not a band of this file's, so the verdict
+    stays the probe's, and only names from the closed sets are printed, anything else
+    counted. The second half of the return is what the line read (HealthReading), for the
+    alarm's verdict (upstream_only); None when /healthz gave no classification to read.
     """
     res, detail = _fetch_health(fetch, health_url, sleep)
     if res is None:
-        return Result("production:healthz", FAIL, f"/healthz unreachable ({detail})")
+        return Result("production:healthz", FAIL, f"/healthz unreachable ({detail})"), None
     try:
         body = json.loads(res.content)
     except (ValueError, UnicodeDecodeError) as exc:
-        return Result("production:healthz", FAIL, f"/healthz non-JSON ({_sanitize(exc)})")
+        return Result("production:healthz", FAIL, f"/healthz non-JSON ({_sanitize(exc)})"), None
     if not isinstance(body, dict):
-        return Result("production:healthz", FAIL, "/healthz returned non-object JSON")
+        return Result("production:healthz", FAIL, "/healthz returned non-object JSON"), None
 
     codes = body.get("degraded")
     if codes is None:
@@ -3120,16 +3402,31 @@ def _check_production_health(
             "/healthz publishes no 'degraded' key, so this deployment predates the health "
             "classification and its degraded states are UNWATCHED. Redeploy from a revision "
             "that includes it.",
-        )
+        ), None
     if not isinstance(codes, list) or any(not isinstance(code, str) for code in codes):
-        return Result("production:healthz", FAIL, "/healthz 'degraded' is not a list of strings")
+        return Result(
+            "production:healthz", FAIL, "/healthz 'degraded' is not a list of strings"
+        ), None
 
     known = [code for code in PRODUCTION_HEALTH_CODES if code in codes]
     unknown = len([code for code in codes if code not in PRODUCTION_HEALTH_CODES])
+    stale: tuple[StaleFeed, ...] = ()
+    unnamed = 0
+    if "feed-content-stale" in known:
+        stale, unnamed = _read_stale(fetch, sleep, status, railroads_url)
+    reading = HealthReading(
+        failing=tuple(code for code in known if code not in _WARN_HEALTH_CODES),
+        unknown=unknown,
+        stale=stale,
+        unnamed=unnamed,
+    )
     if known or unknown:
         parts = []
         if known:
             parts.append("degraded: " + ", ".join(known))
+            clause = _stale_clause(stale, unnamed)
+            if clause is not None:
+                parts.append(clause)
             # A code whose name reads like an outage and is not one gets its
             # sentence, so the job summary answers "what do I do about this"
             # without the reader having to know the vocabulary.
@@ -3140,8 +3437,8 @@ def _check_production_health(
             # Counted, never quoted. See the docstring.
             parts.append(f"{unknown} unrecognized code(s), newer than this monitor")
         failing = bool(unknown) or any(code not in _WARN_HEALTH_CODES for code in known)
-        return Result("production:healthz", FAIL if failing else WARN, "; ".join(parts))
-    return Result("production:healthz", PASS, "no degraded states reported")
+        return Result("production:healthz", FAIL if failing else WARN, "; ".join(parts)), reading
+    return Result("production:healthz", PASS, "no degraded states reported"), reading
 
 
 # A subway route id as the feeds and routes.txt spell them ("1", "6X", "GS", "SI"). The
@@ -3269,6 +3566,35 @@ def check_production(
     upstream_njt_identity: njt_feed.IdentityReport | None = None,
     upstream_njt_refused: bool = False,
 ) -> list[Result]:
+    """The production section's lines, _production's Result list: what each line is, and
+    why, is said there."""
+    return _production(
+        fetch,
+        sleep,
+        now,
+        status_url,
+        skip=skip,
+        stale_s=stale_s,
+        fail_s=fail_s,
+        upstream_subway_headers=upstream_subway_headers,
+        upstream_njt_identity=upstream_njt_identity,
+        upstream_njt_refused=upstream_njt_refused,
+    )[0]
+
+
+def _production(
+    fetch: Fetcher,
+    sleep: Callable[[float], None],
+    now: float,
+    status_url: str | None,
+    *,
+    skip: bool = False,
+    stale_s: float = PRODUCTION_FEED_STALE_S,
+    fail_s: float = PRODUCTION_FEED_FAIL_S,
+    upstream_subway_headers: dict[str, float | None] | None = None,
+    upstream_njt_identity: njt_feed.IdentityReport | None = None,
+    upstream_njt_refused: bool = False,
+) -> tuple[list[Result], HealthReading | None]:
     """The live deployment via MONITOR_STATUS_URL (either form, see
     _resolve_status_url). Returns a line each for: reachability (FAIL on
     non-200/non-JSON/non-object), each static group's state (FAIL unless ready),
@@ -3305,13 +3631,17 @@ def check_production(
     never have, because it is invisible precisely when it matters. So an unset
     variable is now a FAIL, and the legitimate reasons to have no deployment to
     check (a fork, a local dispatch run) get an EXPLICIT opt-out that says so out
-    loud in the summary."""
+    loud in the summary.
+
+    THE SECOND HALF OF THE RETURN is what production:healthz read (HealthReading), which
+    run_all hands the alarm's verdict (upstream_only); None when the section read no
+    classification (skipped, unset, /api/status unreadable) or /healthz gave none."""
     if skip:
         return [
             Result(
                 "production", WARN, "production checks explicitly skipped (MONITOR_SKIP_PRODUCTION)"
             )
-        ]
+        ], None
     # .strip() in the emptiness test too: a variable set to whitespace is set as far
     # as Actions is concerned but names no deployment, and without this it would pass
     # here and then request the nonsense URL "/api/status".
@@ -3326,21 +3656,21 @@ def check_production(
                 "Actions -> Variables. To run without a deployment on purpose, set "
                 "MONITOR_SKIP_PRODUCTION=1.",
             )
-        ]
+        ], None
     url = _resolve_status_url(status_url)
     res, detail = _fetch_retrying(fetch, url, sleep)
     if res is None:
-        return [Result("production:status", FAIL, f"/api/status unreachable ({detail})")]
+        return [Result("production:status", FAIL, f"/api/status unreachable ({detail})")], None
     try:
         data = json.loads(res.content)
     except (ValueError, UnicodeDecodeError) as exc:
-        return [Result("production:status", FAIL, f"/api/status non-JSON ({_sanitize(exc)})")]
+        return [Result("production:status", FAIL, f"/api/status non-JSON ({_sanitize(exc)})")], None
     if not isinstance(data, dict):
         # Valid JSON but not an object (null, a list, a bare number/string from a
         # proxy or error page). Fail only this line rather than letting the later
         # data.get(...) raise and abort the whole run, discarding every other
         # check's Result.
-        return [Result("production:status", FAIL, "/api/status returned non-object JSON")]
+        return [Result("production:status", FAIL, "/api/status returned non-object JSON")], None
 
     results = [Result("production:status", PASS, "/api/status reachable")]
 
@@ -3481,11 +3811,18 @@ def check_production(
     # been made from the first payload, so a slow or flapping second probe can only
     # add a line rather than change one.
     results.append(_check_production_served_at(fetch, sleep, data, url))
-    results.append(
-        _check_production_health(
-            fetch, sleep, _resolve_health_url(status_url), data.get("subway_unmapped_routes")
-        )
+    # The healthz line is handed the payload above to name the feeds past the app's cutoff
+    # from, and the railroads URL to say which system; its reading rides out for the
+    # alarm's verdict.
+    health, reading = _production_health(
+        fetch,
+        sleep,
+        _resolve_health_url(status_url),
+        data.get("subway_unmapped_routes"),
+        status=data,
+        railroads_url=_resolve_railroads_url(status_url),
     )
+    results.append(health)
     # 15c, and LAST for the same reason the F1 pair comes after the payload lines:
     # it is another READ of the deployment, not another field of the one already
     # parsed. /api/status publishes nothing at all about route geometry, which is
@@ -3506,7 +3843,7 @@ def check_production(
     results.append(
         _check_production_board_contributors(board, board_problem, upstream_subway_headers)
     )
-    return results
+    return results, reading
 
 
 def _check_production_alerts(data: dict) -> Result:
@@ -4509,10 +4846,21 @@ def _check_production_board_contributors(
 def run_all(
     fetch: Fetcher, sleep: Callable[[float], None], now: float, env: dict[str, str]
 ) -> list[Result]:
+    """Every check's Result, _run_all's first half: how the run is ordered is said there."""
+    return _run_all(fetch, sleep, now, env)[0]
+
+
+def _run_all(
+    fetch: Fetcher, sleep: Callable[[float], None], now: float, env: dict[str, str]
+) -> tuple[list[Result], UpstreamVerdict]:
     """Run every check and return the full result list. Statics run first because
     each yields the parsed tables the matching realtime decoder needs; a failed
     static passes an empty table on, so the realtime decode still runs (just
-    without resolving stops) rather than being skipped."""
+    without resolving stops) rather than being skipped.
+
+    And the alarm's verdict on the run (upstream_only), which main() hands the push file.
+    This is the one place its inputs meet: production:healthz's reading, this run's own
+    reads of the subway's and the LIRR's headers, and the run's clock."""
     results: list[Result] = []
 
     subway_res, subway = check_subway_static(fetch, sleep, now)
@@ -4563,7 +4911,10 @@ def run_all(
         fetch, sleep, now, (subway or {}).get("stops", {})
     )
     results.append(subway_realtime)
-    results.append(check_railroad_realtime(fetch, sleep, now, railroad))
+    # THE LIRR HEADER IS KEPT TOO, for the alarm's verdict: when production says the
+    # railroads' content is old, it is what says whether the LIRR itself publishes it so.
+    railroad_realtime, railroad_headers = _railroad_realtime(fetch, sleep, now, railroad)
+    results.append(railroad_realtime)
     results.append(check_path_realtime(fetch, sleep, now, (path or {}).get("stops", {})))
     results.append(check_ferry_realtime(fetch, sleep, now, (ferry or {}).get("trips", {})))
     results.append(check_alerts_realtime(fetch, sleep, now))
@@ -4591,7 +4942,7 @@ def run_all(
     # MONITOR_SKIP_PRODUCTION is read as "set to anything non-empty", the usual
     # shell-variable convention, so =1, =true, or =yes all work and only an unset or
     # empty value means "do check production".
-    results += check_production(
+    production, reading = _production(
         fetch,
         sleep,
         now,
@@ -4601,7 +4952,12 @@ def run_all(
         upstream_njt_identity=njt_identity,
         upstream_njt_refused=njt_archive_refused,
     )
-    return results
+    results += production
+    # Keyed by production's feed names, and only the two this run reads a content clock
+    # of in the way production dates that feed: every other feed has no direct read here,
+    # so it can never be called upstream-only.
+    direct = {"subways": subway_headers, "railroads": railroad_headers}
+    return results, upstream_only(results, reading, direct, now)
 
 
 def format_lines(results: list[Result]) -> str:
@@ -4619,15 +4975,149 @@ def format_summary_table(results: list[Result]) -> str:
     return "\n".join(lines) + "\n"
 
 
+class UpstreamVerdict(NamedTuple):
+    """The alarm's verdict on a run (upstream_only): whether it is upstream-only, its
+    reasons (feed by feed why it is, or each reason it is not), and, when it is, the feeds
+    it names."""
+
+    quiet: bool
+    reasons: tuple[str, ...]
+    feeds: tuple[StaleFeed, ...]
+
+
+def _direct_read(
+    feed: StaleFeed, headers: Mapping[str, float | None] | None, now: float
+) -> tuple[bool, str]:
+    """Whether this run's own read of the feed's upstream also finds its content past the
+    app's cutoff, and what that read found.
+
+    For railroads it is each system production names, by its header, which is the clock
+    production dates that system by; a system this run has no dated read of, or one
+    production names under a name outside the closed set, cannot be compared. For any
+    other feed it is the oldest header this run read of it, as production folds its
+    groups' headers with min() (feeds/subway.py). Ages are taken against the run's clock,
+    which this run's fetches come after, so they can only read young: an error toward
+    loud. The edge is the app's: past means FEED_STALE_AFTER_S or more."""
+    cutoff = int(FEED_STALE_AFTER_S)
+    if not headers:
+        return False, "this run has no direct read of it"
+    if feed.name == "railroads":
+        if not feed.systems:
+            return False, "production names no system to compare with this run's read"
+        if feed.unnamed_systems:
+            unread = _plural(feed.unnamed_systems, "system")
+            return False, f"production names {unread} this run has no read of"
+        reads = []
+        for system in feed.systems:
+            clock = headers.get(system)
+            if clock is None:
+                return False, f"this run has no dated read of {system}'s header"
+            age = now - clock
+            read = f"this run's own read of {system}'s header is {int(age)}s old"
+            if age < FEED_STALE_AFTER_S:
+                return False, f"{read}, inside the app's {cutoff}s"
+            reads.append(read)
+        return True, " and ".join(reads)
+    dated = [clock for clock in headers.values() if clock is not None]
+    if not dated:
+        return False, "this run has no dated read of it"
+    age = now - min(dated)
+    read = f"this run's own read of its oldest header is {int(age)}s old"
+    if age < FEED_STALE_AFTER_S:
+        return False, f"{read}, inside the app's {cutoff}s"
+    return True, read
+
+
+def upstream_only(
+    results: list[Result],
+    reading: HealthReading | None,
+    upstream: Mapping[str, Mapping[str, float | None]],
+    now: float,
+) -> UpstreamVerdict:
+    """Whether a run is UPSTREAM-ONLY, and why or why not. Pure: the run's results, what
+    production:healthz read (HealthReading, None when it read no classification), this
+    run's own reads of upstream content clocks keyed by production's feed names, and the
+    run's clock.
+
+    THE CASE. Since about 05:54 UTC on 2026-12-06 the LIRR's public feed has published in
+    snapshots about ten minutes apart. Production polls it correctly and reports
+    feed-content-stale, so every scheduled run was red and pushed at high priority for
+    something nobody here can fix. Ben chose quiet for that shape on 2026-12-06: the run
+    stays red and its lines are unchanged, the push goes at ntfy's low priority with a
+    title that says so, and no issue is opened (monitor_push, monitor_issue).
+
+    UPSTREAM-ONLY WHEN ALL OF THESE HOLD, and loud otherwise, with every one that fails
+    named:
+      1. production:healthz is the run's only FAIL;
+      2. that line's failing codes are exactly feed-content-stale, with no unrecognized
+         code (a WARN code beside it fails nothing, as a run of WARNs pushes nothing);
+      3. for every feed /api/status serves past the app's cutoff, production's poll is
+         fresh (under FEED_STALE_AFTER_S) and carries no error, and a feed served under a
+         name outside the closed set fails this;
+      4. this run's own read of that feed's upstream also finds its content past the
+         cutoff (_direct_read). Where this run has no direct read of it (path, ferry, NJ
+         Transit and buses today), it is not upstream-only.
+    So the run is quiet only when production is doing its job and the upstream itself,
+    read from outside, is the one publishing old content."""
+    cutoff = int(FEED_STALE_AFTER_S)
+    loud: list[str] = []
+    fails = [r.name for r in results if r.status == FAIL]
+    others = [name for name in fails if name != "production:healthz"]
+    if others:
+        loud.append("a FAIL besides production:healthz: " + ", ".join(others))
+    if "production:healthz" not in fails:
+        loud.append("production:healthz is not a FAIL")
+    if reading is None:
+        loud.append("production:healthz has no classification to read")
+        return UpstreamVerdict(False, tuple(loud), ())
+    besides = [code for code in reading.failing if code != "feed-content-stale"]
+    if besides:
+        loud.append("production:healthz also fails on " + ", ".join(besides))
+    if "feed-content-stale" not in reading.failing:
+        loud.append("production:healthz does not report feed-content-stale")
+    if reading.unknown:
+        loud.append(f"production:healthz reports {_plural(reading.unknown, 'unrecognized code')}")
+    if reading.unnamed:
+        loud.append(f"{_plural(reading.unnamed, 'feed')} past the cutoff with an unrecognized name")
+    if not reading.stale and not reading.unnamed:
+        loud.append(f"/api/status names no feed past the app's {cutoff}s cutoff")
+    quiet: list[str] = []
+    for feed in reading.stale:
+        problems = []
+        if feed.poll_age_s is None:
+            problems.append("production's poll age is unreadable")
+        elif feed.poll_age_s >= FEED_STALE_AFTER_S:
+            problems.append(
+                f"production's poll is {feed.poll_age_s:.1f}s old, past the app's {cutoff}s"
+            )
+        if feed.poll_error:
+            problems.append(f"production's poll carries an error ({feed.poll_error})")
+        corroborated, read = _direct_read(feed, upstream.get(feed.name), now)
+        if not corroborated:
+            problems.append(read)
+        if problems:
+            loud.append(f"{feed.label}: " + "; ".join(problems))
+        else:
+            quiet.append(
+                f"{feed.label}: production's poll is fresh and carries no error, and {read}"
+            )
+    if loud:
+        return UpstreamVerdict(False, tuple(loud), ())
+    return UpstreamVerdict(True, tuple(quiet), reading.stale)
+
+
 # THE PUSH'S HAND-OFF (backend/scripts/monitor_push.py, the design's Q5 (a)). The workflow
 # names a file under runner.temp here, and its last step, which runs only when the job has
 # failed, reads the FAILs from it and pushes them to the operator's phone.
 PUSH_FILE_VAR = "MONITOR_PUSH_FILE"
 
 
-def push_file_body(results: list[Result]) -> str | None:
+def push_file_body(results: list[Result], verdict: UpstreamVerdict | None = None) -> str | None:
     """The run's FAILs, name and detail in the monitor's order, and its counts, as JSON
-    for the push step; None when nothing FAILed.
+    for the push step; None when nothing FAILed. And, only when the run is upstream-only
+    (`verdict`, upstream_only's), that verdict: the feeds it names and its reasons, under
+    "upstream_only", which the push sends at low priority and the issue step answers with
+    no issue. A loud run's file carries no such key, so it is byte for byte what it was.
 
     None writes no file, and the absence is half the hand-off: the push step reads a
     missing file as a run that never got this far, so a file must exist exactly when the
@@ -4645,16 +5135,20 @@ def push_file_body(results: list[Result]) -> str | None:
     fails = [r for r in results if r.status == FAIL]
     if not fails:
         return None
-    return json.dumps(
-        {
-            "fails": [{"name": r.name, "detail": r.detail} for r in fails],
-            "counts": {
-                "fail": len(fails),
-                "warn": sum(1 for r in results if r.status == WARN),
-                "checks": len(results),
-            },
+    body: dict[str, object] = {
+        "fails": [{"name": r.name, "detail": r.detail} for r in fails],
+        "counts": {
+            "fail": len(fails),
+            "warn": sum(1 for r in results if r.status == WARN),
+            "checks": len(results),
+        },
+    }
+    if verdict is not None and verdict.quiet:
+        body["upstream_only"] = {
+            "feeds": [{"name": feed.name, "systems": list(feed.systems)} for feed in verdict.feeds],
+            "reasons": list(verdict.reasons),
         }
-    )
+    return json.dumps(body)
 
 
 def _write_push_file(path: str, body: str) -> None:
@@ -4679,14 +5173,14 @@ def main() -> int:
     env = dict(os.environ)
     now = time.time()
     fetch = make_httpx_fetcher()
-    results = run_all(fetch, time.sleep, now, env)
+    results, verdict = _run_all(fetch, time.sleep, now, env)
 
     sys.stdout.write(format_lines(results))
 
     # Straight after the lines, before the job summary: a summary file that cannot be
     # written stops main() with a traceback, and the push should still carry the FAILs.
     push_path = env.get(PUSH_FILE_VAR)
-    push_body = push_file_body(results)
+    push_body = push_file_body(results, verdict)
     if push_path and push_body is not None:
         _write_push_file(push_path, push_body)
 

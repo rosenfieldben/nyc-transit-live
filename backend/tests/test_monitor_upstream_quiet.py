@@ -466,11 +466,12 @@ def test_a_line_without_feed_content_stale_reads_no_feed():
 
 
 def test_a_healthz_with_nothing_to_classify_has_no_reading():
-    fetch = Fetch({HEALTH: [503, 503]})
+    # 500, not 503: a 503 is /healthz answering (_HEALTH_ANSWERED).
+    fetch = Fetch({HEALTH: [500, 500]})
     line, reading = cm._production_health(
         fetch, NO_SLEEP, HEALTH, None, status=_status(), railroads_url=RAILROADS
     )
-    assert line == cm.Result("production:healthz", cm.FAIL, "/healthz unreachable (HTTP 503)")
+    assert line == cm.Result("production:healthz", cm.FAIL, "/healthz unreachable (HTTP 500)")
     assert reading is None
 
 

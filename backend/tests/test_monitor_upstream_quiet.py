@@ -1234,6 +1234,13 @@ _QUIET_BLOCK = {
             },
             id="a-feed-named-twice",
         ),
+        # The mutation round's survivors at 55be606: each case below breaks one rule alone,
+        # where the cases above broke two and so hid the first.
+        pytest.param(
+            {**_QUIET_BLOCK, "feeds": [{"name": "trams", "systems": []}]},
+            id="name-outside-the-set-with-no-system",
+        ),
+        pytest.param({"feeds": [], "reasons": []}, id="no-feeds-and-no-reasons"),
     ],
 )
 def test_a_verdict_not_as_the_monitor_writes_it_is_loud(block):
@@ -1259,6 +1266,13 @@ def test_a_verdict_not_as_the_monitor_writes_it_is_loud(block):
             id="two-fails",
         ),
         pytest.param([{"name": "production:feeds", "detail": "x"}], id="another-fail"),
+        pytest.param(
+            [
+                {"name": "production:healthz", "detail": RUN_496_LINE},
+                {"name": "production:njt-schedule", "detail": "x"},
+            ],
+            id="healthz-then-another",
+        ),
     ],
 )
 def test_a_verdict_beside_other_fails_is_loud(fails):

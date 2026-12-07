@@ -900,6 +900,11 @@ class NjtFeedHealth(BaseModel):
     number_mismatches: int | None = None  # of those, the train contradicts the join
     no_identity: int | None = None  # neither a trip_id nor an entity.id
     repeated_identity: int | None = None  # an identity an earlier entity already has
+    # THE GENERATION THESE COUNTS WERE DECODED UNDER (Release 2, Step 1; the design's 3.5),
+    # by its content digest (static_archives.njt.generation.content). Null on a failed
+    # poll, which decoded nothing. Beside the counts because a swap changes what they
+    # measure: the same trains counted against another publication.
+    generation: str | None = None
 
 
 # AirTrain JFK: a static-only mode (no realtime feed exists). The whole dataset

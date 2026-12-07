@@ -34,6 +34,7 @@ import path_static
 import pollers
 import railroad_static
 import static_data
+import static_refresh
 from feeds import alerts, buses, ferry, path, railroad, subway
 from feeds import njt as njt_feed
 
@@ -79,6 +80,9 @@ EXPECTED_DEFAULTS: dict[str, object] = {
     # The one base the mint cooldown ladder starts from, for a failed mint and a
     # refused fresh token alike (njt_auth.MINT_COOLDOWN_BASE_S, arithmetic beside it).
     "NJT_MINT_COOLDOWN_BASE_S": 600.0,
+    # NJ Transit's static refresh period (Release 2, Step 1; the design's Q2): six hours,
+    # not jittered, from a check's end.
+    "NJT_REFRESH_PERIOD_S": 21600.0,
     # Timing.
     "POLL_INTERVAL_S": 20,
     "ALERT_POLL_INTERVAL_S": 60,
@@ -187,6 +191,7 @@ def test_static_archive_urls_unchanged():
 
 def test_timing_constants_unchanged():
     assert pollers.POLL_INTERVAL_S == 20
+    assert static_refresh.NJT_PERIOD_S == 21600
     assert pollers.ALERT_POLL_INTERVAL_S == 60
     assert cache.FEED_RETENTION_MAX_S == 600
     assert main.STATIC_RETRY_S == 300

@@ -83,7 +83,7 @@ import static_data  # noqa: E402
 import static_shared  # noqa: E402
 from cache import _sanitize_upstream as _sanitize  # noqa: E402
 from feeds import njt as njt_feed  # noqa: E402
-from static_shared import archive_content_digest  # noqa: E402
+from static_shared import archive_content_digest, archive_trailing_bytes  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Result model
@@ -1757,47 +1757,6 @@ def _unparseable(exc: BaseException, refusal: str | None, system: str, prefix: s
 # already downloads every archive, NJ Transit's on the run's one token, so printing what
 # it got costs no mint and no request. The four public lines print the same, which the
 # design's Step 5 compares with what production holds.
-
-# The zip format's end-of-central-directory record: a four-byte signature, 22 bytes in
-# all, followed by the archive comment it declares. How far back from the last byte
-# zipfile searches for it is the running interpreter's, and is no constant here
-# (archive_trailing_bytes).
-_EOCD_SIGNATURE = b"PK\x05\x06"
-_EOCD_SIZE = 22
-
-
-def archive_trailing_bytes(raw: bytes) -> int | None:
-    """How many bytes follow the archive's end, 0 for none; None exactly when zipfile, on
-    the interpreter running this, cannot open the bytes.
-
-    THE END IS WHERE zipfile FINDS IT, asked of zipfile itself. Its end record is the last
-    end-record signature in the bytes: zipfile takes either the last 22 bytes, when they
-    are a record that declares no comment, or the last signature in a window that reaches
-    the final byte. The archive ends after that record and the comment zipfile read with
-    it (ZipFile.comment), which a comment declared longer than what follows cuts short.
-    Clamped at 0 for a signature inside a record zipfile took from the last 22 bytes.
-
-    NO WINDOW OF OUR OWN. How far back zipfile searches differs between patch releases of
-    one minor version: on 3.12.3 the final (1 << 16) + 22 = 65,558 bytes, so an archive
-    followed by 65,536 bytes opens there, and on 3.12.13 and 3.14.3 the final 65,557, so
-    it does not (Claude's pass at 2339e1e; the design's "Open at the build", item 12). A
-    window written here would disagree with the zipfile beside it on one of them, and the
-    line would print a content beside trailing=unreadable. Opening the bytes keeps the
-    two in step: both are None or neither is.
-
-    WHY IT IS PRINTED. A complete archive with bytes after it opens, and the app promotes
-    it today: 2.7's case T4 is the archive followed by NJ Transit's 33-byte invalid-token
-    JSON. The design's Q13 has a refresh refuse one, and nobody has measured whether the
-    real API archive ever carries any."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            comment = len(zf.comment)
-    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
-        return None
-    # zipfile found an end record, so a signature is there to find.
-    at = raw.rfind(_EOCD_SIGNATURE)
-    return max(len(raw) - (at + _EOCD_SIZE + comment), 0)
-
 
 # How much of one publisher's string a line prints. An ETag is a quoted hash and a
 # Last-Modified an HTTP date, both far shorter; a broken or hostile one must not flood the

@@ -108,6 +108,8 @@ import re
 import time
 import zipfile
 from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import IO
@@ -115,10 +117,13 @@ from typing import IO
 import env_seams
 import njt_auth
 import route_geometry
+import static_shared
 from feeds.shared import NYC_TZ
 from static_routes import fold_stop_routes
 from static_shared import (
+    DOWNLOAD_DEADLINE_S,
     UNREADABLE_AT_LOAD,
+    ArchiveIdentity,
     StaticValidationError,
     cache_is_fresh,
     cached_archive_draws,
@@ -129,6 +134,7 @@ from static_shared import (
     require_members,
     require_parsed,
     staged_fetch,
+    validate_archive,
 )
 
 logger = logging.getLogger(__name__)
@@ -590,6 +596,107 @@ def latest_service_date(calendar_dates: dict[str, set[str]]) -> str | None:
     contract monitor all read the same number from the same code."""
     latest = max((max(days) for days in calendar_dates.values() if days), default=None)
     return latest
+
+
+_SERVICE_REMOVED = "2"
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _parse_calendar_removals(raw: IO[bytes]) -> dict[str, set[str]]:
+    """calendar_dates.txt -> service_id -> {YYYYMMDD} of REMOVED service days, the rows
+    _parse_calendar_dates leaves out. Read only to say whether a calendar.txt service runs on
+    a day (ServiceCalendar), which a removal can cancel; the service span never reads them."""
+    dates: dict[str, set[str]] = defaultdict(set)
+    reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+    for row in reader:
+        service_id = (row.get("service_id") or "").strip()
+        exception = (row.get("exception_type") or "").strip()
+        if not service_id or exception != _SERVICE_REMOVED:
+            continue
+        date = _service_day(row.get("date") or "")
+        if date is not None:
+            dates[service_id].add(date)
+    return dict(dates)
+
+
+def _parse_calendar_weeks(raw: IO[bytes]) -> dict[str, tuple[str, str, tuple[bool, ...]]]:
+    """calendar.txt -> service_id -> (start_date, end_date, Monday to Sunday). A row with a
+    start or end that is not a real calendar day contributes nothing, as _parse_calendar's
+    end dates do not (_service_day)."""
+    weeks: dict[str, tuple[str, str, tuple[bool, ...]]] = {}
+    reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+    for row in reader:
+        service_id = (row.get("service_id") or "").strip()
+        start = _service_day(row.get("start_date") or "")
+        end = _service_day(row.get("end_date") or "")
+        if not service_id or start is None or end is None:
+            continue
+        weeks[service_id] = (
+            start,
+            end,
+            tuple((row.get(day) or "").strip() == "1" for day in _WEEKDAYS),
+        )
+    return weeks
+
+
+@dataclass(frozen=True)
+class ServiceCalendar:
+    """Which days a publication schedules any service on, kept with its generation so a
+    later refresh can ask it of the live one (the design's Q12 (a): a refresh refuses a
+    candidate that schedules no service on today's Eastern date while the live generation
+    does).
+
+    BOTH GTFS SHAPES, for service_span's reason. NJ Transit ships no calendar.txt, so today
+    `added` is the whole answer; a publication that adopted the ordinary shape would
+    otherwise run on no day this could name, and every such candidate would be refused.
+    Kept compact rather than as the parse: the day set and each weekly pattern with its own
+    removals, not the 8,000-row table (Q14 drops the parse).
+    """
+
+    added: frozenset[str]
+    weekly: tuple[tuple[str, str, tuple[bool, ...], frozenset[str]], ...]
+
+    def runs_on(self, day: str) -> bool:
+        """Whether any service runs on `day`, a YYYYMMDD date."""
+        if day in self.added:
+            return True
+        if not self.weekly:
+            return False
+        weekday = datetime.strptime(day, "%Y%m%d").weekday()
+        return any(
+            start <= day <= end and days[weekday] and day not in removed
+            for start, end, days, removed in self.weekly
+        )
+
+    def first_day(self) -> str | None:
+        """The first day any service is scheduled: the generation's `service_from`."""
+        starts = [start for start, _end, days, _removed in self.weekly if any(days)]
+        return min([*self.added, *starts], default=None)
+
+
+def service_calendar(zf: zipfile.ZipFile) -> ServiceCalendar:
+    """The archive's ServiceCalendar, through read_or_refuse as service_span reads the same
+    members, so a member that cannot be read is refused under its own name."""
+    added = read_or_refuse(
+        lambda: parse_member(zf, "calendar_dates.txt", _parse_calendar_dates),
+        "calendar_dates.txt",
+    )
+    removed = read_or_refuse(
+        lambda: parse_member(zf, "calendar_dates.txt", _parse_calendar_removals),
+        "calendar_dates.txt",
+    )
+    weeks: dict[str, tuple[str, str, tuple[bool, ...]]] = {}
+    if "calendar.txt" in zf.namelist():
+        weeks = read_or_refuse(
+            lambda: parse_member(zf, "calendar.txt", _parse_calendar_weeks), "calendar.txt"
+        )
+    return ServiceCalendar(
+        added=frozenset(day for days in added.values() for day in days),
+        weekly=tuple(
+            (start, end, days, frozenset(removed.get(service_id, ())))
+            for service_id, (start, end, days) in sorted(weeks.items())
+        ),
+    )
 
 
 def _today(now: float | None = None) -> str:
@@ -1229,14 +1336,192 @@ def build_njt_route_shapes(
     return built
 
 
-async def load_njt_static(*, now: float | None = None) -> dict:
-    """Ensure/refresh the NJ Transit GTFS zip and parse it.
+# ---------------------------------------------------------------------------
+# The generation (Release 2, Step 1; the design's 3.1 and 4.1)
+# ---------------------------------------------------------------------------
 
-    Returns {stops, routes, trips, stop_times, calendar_dates} on success, or {} on
-    any failure. Lenient by design, matching load_path_static and
-    load_ferry_static: a download or parse failure logs and yields an EMPTY result
-    rather than raising, because the warmup owns retrying, and NJ Transit is a
-    single system so the caller reads an empty result as the whole group failing.
+
+@dataclass(frozen=True)
+class NjtGeneration:
+    """Everything NJ Transit's readers read, built from one publication and assigned in ONE
+    statement, `app.state.static["njt"] = gen` (static_refresh.assign_njt).
+
+    WHY ONE OBJECT. Until Step 1 the warmup assigned seven app.state fields one at a time
+    with builders between them, which was safe only because nothing ever assigned them
+    twice: a builder that raised on a second build left new fields beside old ones (3 new
+    and 4 old when build_njt_route_shapes raised, the design's 2.4.9), and a poll held at
+    its await read one publication's stops beside another's trips. A generation is built
+    whole off the loop, so a builder that raises assigns nothing, and a reader that takes
+    the reference once reads one publication however long it awaits.
+
+    FROZEN BY CONVENTION BELOW THE TOP. The dataclass is frozen; the tables in it are the
+    builders' plain dicts and lists, which readers serve and decode against and nothing
+    writes into. `stop_schedule` is kept until the branch that reads it (Q14, Ben's answer);
+    the whole parse is not kept (Q14). `calendar` is what Q12 (a) asks of the live
+    generation at a later refresh.
+    """
+
+    identity: ArchiveIdentity
+    stops: dict[str, dict]
+    station_routes: dict[str, list[str]]
+    routes: list[dict]
+    trips: dict[str, dict]
+    lines: dict[str, str]
+    stop_schedule: dict[str, list[dict]]
+    calendar: ServiceCalendar
+
+
+def _feed_version(zf: zipfile.ZipFile) -> str | None:
+    """feed_info.txt's feed_version where the archive has one, for identity only. NJ
+    Transit's publication ships no feed_info.txt (2.2), and an unreadable one says nothing
+    a gate needs, so any failure reads as none."""
+    if "feed_info.txt" not in zf.namelist():
+        return None
+    try:
+        with zf.open("feed_info.txt") as raw:
+            for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig")):
+                version = (row.get("feed_version") or "").strip()
+                return version or None
+    except Exception:  # noqa: BLE001 - identity only: an unreadable member names no version
+        return None
+    return None
+
+
+def generation_from_parse(
+    data: dict, *, identity: ArchiveIdentity, calendar: ServiceCalendar
+) -> NjtGeneration:
+    """The six derived structures the warmup used to build inline after the parse
+    (backend/warmups.py:448-473 at e96e4cc), built in the same order from the same tables
+    and returned as one generation. Pure."""
+    # Routes-per-station index (H5): what /api/njt-stops merges onto each marker.
+    station_routes = derive_njt_stop_routes(data["trips"], data["stop_times"])
+    return NjtGeneration(
+        identity=identity,
+        station_routes=station_routes,
+        # ONLY A CALLED-AT STOP IS A STATION (2026-11-06, the publication behind #426); see
+        # served_stops for why a filter that leaves nothing filters nothing.
+        stops=served_stops(data["stops"], station_routes),
+        # Route lines (15c). .get("shapes"): an archive without shapes.txt parses to no
+        # geometry and the routes list comes up empty rather than the build failing.
+        routes=build_njt_route_shapes(data["trips"], data.get("shapes") or {}, data["routes"]),
+        trips=build_njt_trip_index(data["trips"]),
+        lines=build_njt_line_names(data["routes"]),
+        stop_schedule=build_njt_stop_schedule(data["trips"], data["stop_times"]),
+        calendar=calendar,
+    )
+
+
+def build_njt_generation(
+    path: Path,
+    *,
+    degraded_members: dict[str, str] | None = None,
+    clock: Callable[[], float] = time.time,
+) -> NjtGeneration:
+    """THE PURE BUILDER (the design's 3.1 and 4.1): one NJ Transit generation from the
+    archive at `path`, the staged download or the cache a cold start serves.
+
+    It reads only the file at `path`, once; writes no app.state; opens no socket; reads no
+    module-path constant; and takes the clock it stamps `built_at` with. It runs in a worker
+    thread (asyncio.to_thread), so the serving loop keeps running through a parse that held
+    it for 2,813.1 ms inline (the design's 2.1). It raises whatever the parse or a builder
+    raises (UNREADABLE_AT_LOAD for bytes that changed after their gate, ValueError from the
+    geometry builder on a nonfinite coordinate, F09): at a cold start that is a failed
+    attempt the warmup retries, and in a refresh it is a refusal that keeps the live
+    generation (3.1, 3.3).
+
+    `degraded_members` are the gate's, which the builder cannot see: the decorative gate's
+    verdict on this archive (static_shared.staged_fetch's two-mode rule, or a refresh's).
+    """
+    raw = path.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        data = _parse_open(zf)
+        # The gate's own span, so the valid-through date the operator reads and the one the
+        # gate judged cannot differ (the design's 4.1).
+        through = service_span(zf)
+        calendar = service_calendar(zf)
+        feed_version = _feed_version(zf)
+    identity = static_shared.archive_identity(
+        "njt",
+        raw,
+        built_at=0.0,
+        degraded_members=degraded_members,
+        feed_version=feed_version,
+        service_from=calendar.first_day(),
+        service_through=through,
+    )
+    generation = generation_from_parse(data, identity=identity, calendar=calendar)
+    return replace(generation, identity=replace(identity, built_at=clock()))
+
+
+def refresh_gates(stage: Path, raw: bytes, live: NjtGeneration, *, now: float) -> dict[str, str]:
+    """Every gate a refresh runs on a candidate, in order; the degraded members it promotes
+    with, or StaticValidationError (the design's 3.3).
+
+    1. The always-gate a cold start runs, validate_njt_publication, its calendar guard at
+       `now` included.
+    2. The decorative gate, validate_njt_geometry, in REPLACING mode while the live
+       generation's lines draw (its degraded_members do not name shapes.txt): a candidate
+       whose lines draw nothing is refused and the live lines keep serving (F08's rule).
+       Where the live generation was itself promoted without its lines, a candidate no
+       worse is promoted with the member named degraded, as a cold start promotes one.
+    3. Q12 (a), a refresh's alone: a candidate that schedules no service on today's Eastern
+       date while the live generation does is refused. The cold start's rule is unchanged.
+    4. The framing refusals, a refresh's alone: bytes after the archive's end (Q13), bytes
+       before its start and a member named twice (the design's items 13 and 14).
+    The always-gate goes first, so a candidate a cold start would refuse is refused for the
+    cold start's reason; bytes zipfile cannot open are refused there, as "not a readable
+    zip archive", the one refusal that reaches no content.
+    """
+    validate_archive(stage, lambda zf: validate_njt_publication(zf, now=now))
+    degraded: dict[str, str] = {}
+    try:
+        validate_archive(stage, validate_njt_geometry)
+    except StaticValidationError as exc:
+        if "shapes.txt" not in live.identity.degraded_members:
+            raise
+        degraded[exc.member or "archive"] = str(exc)
+    today = _today(now)
+    if live.calendar.runs_on(today):
+        with zipfile.ZipFile(stage) as zf:
+            candidate = service_calendar(zf)
+        if not candidate.runs_on(today):
+            raise StaticValidationError(
+                f"schedules no service today ({today}), where the schedule serving does"
+            )
+    static_shared.refuse_in_a_refresh(raw)
+    return degraded
+
+
+async def fetch_borrowed(
+    borrowed: njt_auth.BorrowedToken, *, deadline_s: float = DOWNLOAD_DEADLINE_S
+) -> bytes:
+    """THE REFRESH'S TRANSFER: one getGTFS POST on a borrowed token, under the whole-transfer
+    deadline (the design's 3.4).
+
+    NOT _download_via_token, whose njt_post mints when the token is absent or over-age,
+    confirms on any 200 and re-mints once on a refusal (njt_auth.py:1432-1461). This posts
+    once on the token the pollers are being served and does none of those: a refresh spends
+    no mint of its own, and leaves the token's state as the pollers left it. The body is
+    returned, not written: the refresh hashes it and writes its stage off the loop.
+    """
+    async with asyncio.timeout(deadline_s):
+        return await njt_auth.njt_post_borrowed(NJT_STATIC_URL, {}, borrowed)
+
+
+async def load_njt_static(*, now: float | None = None) -> NjtGeneration | None:
+    """Ensure/refresh the NJ Transit GTFS zip and build its generation: the cold start's
+    load, which the warmup assigns (warmups._warm_njt_static).
+
+    Returns the NjtGeneration on success, or None on a download or read failure. Lenient by
+    design, matching load_path_static and load_ferry_static: a download failure logs and
+    yields None rather than raising, because the warmup owns retrying, and NJ Transit is a
+    single system so the caller reads None as the whole group failing. A builder that
+    RAISES (the geometry builder on a nonfinite coordinate, F09) raises out of here, and
+    the warmup's own catch reads it as a failed attempt and retries; until Step 1 that
+    builder ran outside the catch and its raise ended the warmup with the group "loading".
+
+    THE PARSE AND THE BUILD RUN IN A WORKER THREAD (build_njt_generation), where they held
+    the serving loop for 2,813.1 ms inline (the design's 2.1).
 
     ONE EXCEPTION TO THE LENIENCY, AND IT IS THE POINT OF THE 15a CREDENTIALS
     DECISION: absent credentials raise NjtNotConfigured, before the cache is
@@ -1288,7 +1573,7 @@ async def load_njt_static(*, now: float | None = None) -> dict:
         except Exception as exc:
             if not usable:
                 logger.warning("NJ Transit static GTFS download failed (%s); no cached copy", exc)
-                return {}
+                return None
             # Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age
             # policy exists to pick up upstream's corrections, so it yields to
             # validity rather than dropping a working system. The cached archive
@@ -1297,8 +1582,14 @@ async def load_njt_static(*, now: float | None = None) -> dict:
             logger.warning(
                 "NJ Transit static GTFS re-download failed (%s); using the cached copy", exc
             )
+    # The decorative verdict on the archive being loaded: what staged_fetch recorded when
+    # it promoted a download, or what the cached check recorded of the cache it serves
+    # (static_shared._record and _record_degraded). The builder cannot see it.
+    degraded = static_shared.archive_status().get("njt", {}).get("degraded_members", {})
     try:
-        data = _parse_zip(zip_path)
+        generation = await asyncio.to_thread(
+            build_njt_generation, zip_path, degraded_members=degraded
+        )
     except UNREADABLE_AT_LOAD as exc:
         # The residual below the CACHED-archive validator. Reaching here means the
         # bytes on disk were fully parseable when they were promoted and are not now
@@ -1331,27 +1622,26 @@ async def load_njt_static(*, now: float | None = None) -> dict:
         # _parse_shapes_member and degrades to no route lines.
         logger.warning("Cached NJ Transit static GTFS is unparseable (%s); discarding", exc)
         zip_path.unlink(missing_ok=True)
-        return {}
-    if not data["stop_times"]:
-        # The member is required (so it is present) and the gate, at the cached check
-        # as at a promotion, requires it to parse to something, so this is a backstop
-        # for a cache that changed after its check. The group stays ready because
-        # stops still place markers; what degrades is the routes-per-station index
-        # and the scheduled stop schedule, both of which come up empty. Worth one
-        # line so an operator can tell a degraded index from a code bug. Same
-        # treatment as load_path_static's stop_times warning.
+        return None
+    if not generation.stop_schedule:
+        # stop_times.txt is required (so it is present) and the gate, at the cached check
+        # as at a promotion, requires it to parse to something, so this is a backstop for
+        # a cache that changed after its check. The group stays ready because stops still
+        # place markers; what degrades is the routes-per-station index and the scheduled
+        # stop schedule, both empty. Worth one line so an operator can tell a degraded
+        # index from a code bug. Same treatment as load_path_static's stop_times warning.
         logger.warning(
             "NJ Transit stop_times.txt has no usable rows; "
             "routes-per-station and the scheduled stop schedule will be empty"
         )
     logger.info(
-        "Loaded NJ Transit static GTFS: %d stops, %d routes, %d trips, "
-        "%d trips with stop_times, %d shapes, service through %s",
-        len(data["stops"]),
-        len(data["routes"]),
-        len(data["trips"]),
-        len(data["stop_times"]),
-        len(data["shapes"]),
-        latest_service_date(data["calendar_dates"]) or "(none)",
+        "Loaded NJ Transit static GTFS: %d stations, %d route lines, %d trips, "
+        "service %s to %s, content %s",
+        len(generation.stops),
+        len(generation.routes),
+        len(generation.trips),
+        generation.identity.service_from or "(none)",
+        generation.identity.service_through or "(none)",
+        (generation.identity.content or "(none)")[:12],
     )
-    return data
+    return generation

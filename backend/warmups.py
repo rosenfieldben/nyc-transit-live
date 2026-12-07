@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 from collections.abc import Callable
 
 from fastapi import FastAPI
@@ -34,6 +35,7 @@ import njt_auth
 import njt_static
 import path_static
 import railroad_static
+import static_refresh
 
 # Log through the "main" logger (not __name__) so the transition logs and the
 # tests' caplog(logger="main") targeting are unchanged by the split.
@@ -330,7 +332,7 @@ async def _warm_path_static(app: FastAPI) -> None:
 async def _warm_ferry_static(app: FastAPI) -> None:
     """Load the NYC Ferry static GTFS in the background, retrying on the
     STATIC_RETRY_SCHEDULE_S backoff. Exactly the PATH single-system pattern: load_ferry_static
-    is lenient ({} on any failure, no raise), and an empty result means the
+    is lenient (None on any failure, no raise), and an empty result means the
     only system failed, so the group stays failed and retries. That keeps the
     endpoint contract honest: while failed they serve [] under no-cache ("ask
     again later"), and ready-with-cache-headers is only reached with real data.
@@ -419,8 +421,13 @@ async def _warm_njt_static(app: FastAPI) -> None:
             # attempt may contain up to three POSTs (a mint, a rejected fetch, a
             # re-mint and its retry), which is exactly the kind of multi-request
             # attempt the 300s ceiling was sized for.
+            # The memory the attempt's build is read between (Q6): the load builds inside
+            # it, so at a cold start the readings bracket the whole attempt, download
+            # included, and the high-water mark after it holds the build's peak whatever
+            # else the attempt did.
+            before = static_refresh.read_memory()
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
-                data = await njt_static.load_njt_static()
+                generation = await njt_static.load_njt_static()
         except njt_auth.NjtNotConfigured as exc:
             # Belt and braces with the pre-check above. Reaching here means the
             # credentials went away between the check and the load, which no
@@ -429,9 +436,13 @@ async def _warm_njt_static(app: FastAPI) -> None:
             _set_static_status(app, "njt_static_status", "not-configured", exc)
             return
         except Exception as exc:
+            # A BUILDER THAT RAISES LANDS HERE (F09's NJ Transit half): the parse and the
+            # build run inside load_njt_static since Step 1, so the geometry builder's
+            # ValueError on a nonfinite coordinate is a failed attempt the rungs retry,
+            # where it used to escape the warmup after half the tables were assigned.
             attempt = await _fail_and_wait(app, "njt_static_status", exc, attempt)
             continue
-        if not data.get("stops"):
+        if generation is None or not generation.stops:
             attempt = await _fail_and_wait(
                 app,
                 "njt_static_status",
@@ -439,37 +450,19 @@ async def _warm_njt_static(app: FastAPI) -> None:
                 attempt,
             )
             continue
-        app.state.njt_static = data
-        # Routes-per-station index (H5): the field /api/njt-stops merges onto each
-        # marker. Each station carries the route ids its trips run under, which is
-        # what the feed actually says (see derive_njt_stop_routes): MAIN and BERG at
-        # Port Jervis in the 2026-08-05 probe, route 6 "Port Jervis Line" from the
-        # 2026-11-06 publication.
-        station_routes = njt_static.derive_njt_stop_routes(data["trips"], data["stop_times"])
-        app.state.njt_station_routes = station_routes
-        # ONLY A CALLED-AT STOP IS A STATION (2026-11-06, the publication behind #426):
-        # 65 of its 229 stops are light-rail rows no trip calls at. Filtered here, not in
-        # the parse, which app.state.njt_static and the contract monitor keep whole; see
-        # njt_static.served_stops for the numbers and for why a filter that leaves nothing
-        # filters nothing.
-        app.state.njt_stops = njt_static.served_stops(data["stops"], station_routes)
-        # Route lines (15c), built here from the tables the load already parsed, the
-        # same place and the same way the railroad block builds its own. Empty when
-        # the publication carried no shapes.txt: the group still reaches ready,
-        # because lines are additive and stations and trains do not depend on them.
-        # .get("shapes"): a zip cached before 15c parses without the table, so the
-        # builder sees no geometry and the routes list comes up empty rather than
-        # the load failing on a key that a pre-15c cache never had.
-        app.state.njt_routes = njt_static.build_njt_route_shapes(
-            data["trips"], data.get("shapes") or {}, data["routes"]
-        )
-        # 15b's join target (trip_id -> route, headsign, train number) and the
-        # panel era's scheduled calls per stop. Built here, from the tables the
-        # load already parsed, so neither later phase re-reads the zip.
-        app.state.njt_trips = njt_static.build_njt_trip_index(data["trips"])
-        app.state.njt_lines = njt_static.build_njt_line_names(data["routes"])
-        app.state.njt_stop_schedule = njt_static.build_njt_stop_schedule(
-            data["trips"], data["stop_times"]
-        )
+        # ONE ASSIGNMENT (Release 2, Step 1; the design's 3.1): the generation readers take,
+        # built whole off the loop by load_njt_static, so no reader can see one
+        # publication's stops beside another's trips and a builder that raises assigns
+        # nothing. The status is derived from it (static_refresh.njt_static_status); the
+        # stored string is set for the log line and for the states before the first.
+        promoted = static_refresh.assign_njt(app, generation, now=time.time())
         _set_static_status(app, "njt_static_status", "ready")
+        # THE ARCHIVE'S FIRST `promoted` CHECK (3.9), from whose instant the refresh
+        # worker's 6 h timer runs. The warmup then returns, as it always has: the worker
+        # owns NJ Transit from here.
+        worker = getattr(app.state, "static_refresh", None)
+        if worker is not None:
+            worker.cold_start_promoted(
+                promoted, static_refresh.build_memory(before, static_refresh.read_memory())
+            )
         return

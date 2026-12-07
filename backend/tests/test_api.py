@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 import httpx
+import njt_generations
 import pytest
 
 import bus_static
@@ -3225,6 +3226,11 @@ async def test_every_warmup_failure_path_advances_the_schedule(monkeypatch, warm
     async def railroad_empty():
         return {"LIRR": None, "MNR": None}
 
+    async def njt_none():
+        # NJ Transit's loader returns its generation, or None for a failed load (Release 2,
+        # Step 1), where the other single-system loaders return an empty dict.
+        return None
+
     if patch == "subway_raise":
         monkeypatch.setattr(app_module, "load_subway_stops", raiser)
     elif patch == "railroad_raise":
@@ -3247,7 +3253,7 @@ async def test_every_warmup_failure_path_advances_the_schedule(monkeypatch, warm
         monkeypatch.setattr(
             app_module.njt_static,
             "load_njt_static",
-            raiser if patch == "njt_raise" else empty_dict,
+            raiser if patch == "njt_raise" else njt_none,
         )
 
     app = _fake_app(**{field: "loading"})
@@ -5450,6 +5456,16 @@ def _njt_unconfigured(monkeypatch):
     monkeypatch.delenv("NJT_PASSWORD", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_njt_generation(monkeypatch):
+    """THE SHARED APP HOLDS NO NJ TRANSIT GENERATION unless a test installs one. Since
+    Release 2, Step 1 its status is derived from the generation, so one a test left on
+    app_module.app would read "ready" in every test after it; monkeypatch restores this
+    map, and a generation a test installs through it, when each test ends."""
+    monkeypatch.setattr(app_module.app.state, "static", {}, raising=False)
+    monkeypatch.setattr(app_module.app.state, "njt_rows_generation", None, raising=False)
+
+
 async def test_njt_stops_503_while_loading(client):
     app_module.app.state.njt_static_status = "loading"
     res = await client.get("/api/njt-stops")
@@ -5458,11 +5474,14 @@ async def test_njt_stops_503_while_loading(client):
 
 
 async def test_njt_stops_served_with_max_age_when_ready(client):
-    app_module.app.state.njt_static_status = "ready"
-    app_module.app.state.njt_stops = NJT_STOPS
     # Port Jervis stations report MAIN/BERG, which is what the feed says: Port
     # Jervis has no route id of its own (see njt_static.derive_njt_stop_routes).
-    app_module.app.state.njt_station_routes = {"109": ["1"], "112": ["1", "13"]}
+    njt_generations.install(
+        app_module.app.state,
+        njt_generations.from_tables(
+            stops=NJT_STOPS, station_routes={"109": ["1"], "112": ["1", "13"]}
+        ),
+    )
     res = await client.get("/api/njt-stops")
     assert res.status_code == 200
     assert res.json() == [
@@ -5531,8 +5550,7 @@ async def test_njt_routes_503_while_loading(client):
 
 
 async def test_njt_routes_served_with_max_age_when_ready(client):
-    app_module.app.state.njt_static_status = "ready"
-    app_module.app.state.njt_routes = NJT_ROUTES
+    njt_generations.install(app_module.app.state, njt_generations.from_tables(routes=NJT_ROUTES))
     res = await client.get("/api/njt-routes")
     assert res.status_code == 200
     assert res.json() == NJT_ROUTES
@@ -5554,8 +5572,7 @@ async def test_njt_routes_served_with_max_age_when_ready(client):
 async def test_njt_routes_serve_an_empty_list_when_the_publication_had_no_shapes(client):
     """A 200 with [], not a 503 and not an error: shapes.txt is optional, so a
     publication without it is a ready group with nothing to draw."""
-    app_module.app.state.njt_static_status = "ready"
-    app_module.app.state.njt_routes = []
+    njt_generations.install(app_module.app.state, njt_generations.from_tables(routes=[]))
     res = await client.get("/api/njt-routes")
     assert res.status_code == 200
     assert res.json() == []
@@ -5594,30 +5611,36 @@ async def test_status_publishes_the_njt_group_state(client):
 
 async def test_njt_static_warmup_loading_to_ready(monkeypatch):
     _njt_configured(monkeypatch)
+    loaded = njt_generations.from_parse(NJT_STATIC_DATA)
 
     async def fake_load():
-        return NJT_STATIC_DATA
+        return loaded
 
     monkeypatch.setattr(app_module.njt_static, "load_njt_static", fake_load)
     app = _fake_app(njt_static_status="loading")
     await app_module._warm_njt_static(app)
 
     assert app.state.njt_static_status == "ready"
-    assert app.state.njt_stops == NJT_STATIC_DATA["stops"]
-    # The full tables stay on app.state for 15b to consume without re-parsing, the
-    # way ferry_static's trip -> route map waited for 14b.
-    assert app.state.njt_static["calendar_dates"] == {"SVC1": {"20270501"}}
+    # ONE GENERATION, ASSIGNED WHOLE (Release 2, Step 1): the loader's own object, its
+    # promoted_at stamped at the assignment, and NO WHOLE PARSE beside it (Q14), where
+    # this test used to assert app.state.njt_static["calendar_dates"] for 15b. 15b joins
+    # against the trip index below, which is all the parse it ever read.
+    held = app.state.static["njt"]
+    assert held.identity.content == loaded.identity.content
+    assert held.identity.promoted_at is not None
+    assert not hasattr(app.state, "njt_static")
+    assert held.stops == NJT_STATIC_DATA["stops"]
     # And the derived indexes 15b and the panel era read.
-    assert app.state.njt_station_routes == {"112": ["1"], "109": ["1"]}
-    assert app.state.njt_trips["T1"]["short_name"] == "3800"
+    assert held.station_routes == {"112": ["1"], "109": ["1"]}
+    assert held.trips["T1"]["short_name"] == "3800"
     # The names a train with no stop to name is told by (feeds.njt._destination).
-    assert app.state.njt_lines == {"1": "Northeast Corridor"}
-    assert [call["trip_id"] for call in app.state.njt_stop_schedule["112"]] == ["T1"]
-    # 15c's route lines are built here too, from the same already-parsed tables.
+    assert held.lines == {"1": "Northeast Corridor"}
+    assert [call["trip_id"] for call in held.stop_schedule["112"]] == ["T1"]
+    # 15c's route lines are built with the rest, from the same already-parsed tables.
     # NJT_STATIC_DATA carries no shapes at all, which is a real publication shape
     # (shapes.txt is optional) and the one that proves the warmup still reaches
     # ready: an empty routes list, never a failed group.
-    assert app.state.njt_routes == []
+    assert held.routes == []
 
 
 async def test_njt_static_warmup_builds_route_lines_when_the_publication_has_shapes(monkeypatch):
@@ -5628,22 +5651,24 @@ async def test_njt_static_warmup_builds_route_lines_when_the_publication_has_sha
     _njt_configured(monkeypatch)
 
     async def fake_load():
-        return {
-            **NJT_STATIC_DATA,
-            "trips": {"T1": {**NJT_STATIC_DATA["trips"]["T1"], "shape_id": "s1"}},
-            # A REAL BEND, not three collinear points: the builder simplifies before
-            # it draws, and a midpoint on the straight line between its neighbours
-            # is exactly what simplification is for. Bending it keeps this test
-            # about the wiring rather than about the tolerance.
-            "shapes": {"s1": [[40.7, -74.0], [40.71, -74.05], [40.72, -74.02]]},
-        }
+        return njt_generations.from_parse(
+            {
+                **NJT_STATIC_DATA,
+                "trips": {"T1": {**NJT_STATIC_DATA["trips"]["T1"], "shape_id": "s1"}},
+                # A REAL BEND, not three collinear points: the builder simplifies before
+                # it draws, and a midpoint on the straight line between its neighbours
+                # is exactly what simplification is for. Bending it keeps this test
+                # about the wiring rather than about the tolerance.
+                "shapes": {"s1": [[40.7, -74.0], [40.71, -74.05], [40.72, -74.02]]},
+            }
+        )
 
     monkeypatch.setattr(app_module.njt_static, "load_njt_static", fake_load)
     app = _fake_app(njt_static_status="loading")
     await app_module._warm_njt_static(app)
 
     assert app.state.njt_static_status == "ready"
-    assert app.state.njt_routes == [
+    assert app.state.static["njt"].routes == [
         {
             "route": "1",
             "name": "Northeast Corridor",
@@ -5704,7 +5729,7 @@ async def test_njt_static_warmup_empty_result_is_failed_then_recovers(monkeypatc
     gate = {"ok": False}
 
     async def gated_load():
-        return NJT_STATIC_DATA if gate["ok"] else {}
+        return njt_generations.from_parse(NJT_STATIC_DATA) if gate["ok"] else None
 
     monkeypatch.setattr(app_module.njt_static, "load_njt_static", gated_load)
     app = _fake_app(njt_static_status="loading")
@@ -5721,7 +5746,7 @@ async def test_njt_static_warmup_empty_result_is_failed_then_recovers(monkeypatc
                 break
             await asyncio.sleep(0.005)
         assert app.state.njt_static_status == "ready"
-        assert app.state.njt_stops == NJT_STATIC_DATA["stops"]
+        assert app.state.static["njt"].stops == NJT_STATIC_DATA["stops"]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -5805,8 +5830,10 @@ async def test_njt_light_rail_rows_no_trip_calls_at_stay_in_the_parse_and_are_no
     """THE RULE, END TO END. A stop no scheduled trip calls at is absent from
     /api/njt-stops and is "Unknown NJ Transit stop" on /api/njt-arrivals, while the two
     Penn stations the trip calls at are served with their route. AND THE PARSE IS WHOLE:
-    app.state.njt_static still carries both light-rail rows, because the contract
-    monitor shares that parser and has to see the publication as published.
+    the parse the builder reads (njt_static._parse_open) still carries both light-rail
+    rows, because the contract monitor shares that parser and has to see the publication
+    as published. Since Release 2, Step 1 no whole parse is kept on app.state (Q14), so
+    that half is asserted on the builder's parse of the same archive.
 
     Through the REAL loader from a cached archive that is fresh and valid, so nothing is
     downloaded and no request is allowed. That is what makes the whole-parse assertion
@@ -5833,12 +5860,6 @@ async def test_njt_light_rail_rows_no_trip_calls_at_stay_in_the_parse_and_are_no
     app = app_module.app
     for name, value in (
         ("njt_static_status", "loading"),
-        ("njt_static", {}),
-        ("njt_stops", {}),
-        ("njt_station_routes", {}),
-        ("njt_routes", []),
-        ("njt_trips", {}),
-        ("njt_stop_schedule", {}),
         ("njt_arrivals", {}),
     ):
         monkeypatch.setattr(app.state, name, value, raising=False)
@@ -5849,8 +5870,14 @@ async def test_njt_light_rail_rows_no_trip_calls_at_stay_in_the_parse_and_are_no
     assert app.state.njt_static_status == "ready"
     # NOT VACUOUS: both light-rail rows really are in the parsed archive, and no trip
     # calls at either of them, which is the world the rule is about.
-    assert set(app.state.njt_static["stops"]) == {"105", "107", "26326", "42545"}
-    assert set(app.state.njt_station_routes) == {"105", "107"}
+    with zipfile.ZipFile(zip_path) as zf:
+        assert set(app_module.njt_static._parse_open(zf)["stops"]) == {
+            "105",
+            "107",
+            "26326",
+            "42545",
+        }
+    assert set(app.state.static["njt"].station_routes) == {"105", "107"}
 
     res = await client.get("/api/njt-stops")
     assert res.status_code == 200
@@ -5878,15 +5905,15 @@ async def test_an_njt_load_whose_stop_times_came_up_empty_still_serves_every_par
     _njt_configured(monkeypatch)
 
     async def fake_load():
-        return {**NJT_STATIC_DATA, "stop_times": {}}
+        return njt_generations.from_parse({**NJT_STATIC_DATA, "stop_times": {}})
 
     monkeypatch.setattr(app_module.njt_static, "load_njt_static", fake_load)
     app = _fake_app(njt_static_status="loading")
     await app_module._warm_njt_static(app)
 
     assert app.state.njt_static_status == "ready"
-    assert app.state.njt_station_routes == {}
-    assert app.state.njt_stops == NJT_STATIC_DATA["stops"]
+    assert app.state.static["njt"].station_routes == {}
+    assert app.state.static["njt"].stops == NJT_STATIC_DATA["stops"]
 
 
 async def test_an_njt_load_whose_trips_call_at_no_parsed_stop_still_serves_every_parsed_stop(
@@ -5907,18 +5934,19 @@ async def test_an_njt_load_whose_trips_call_at_no_parsed_stop_still_serves_every
     }
 
     async def fake_load():
-        return {**NJT_STATIC_DATA, "stops": renumbered}
+        return njt_generations.from_parse({**NJT_STATIC_DATA, "stops": renumbered})
 
     monkeypatch.setattr(app_module.njt_static, "load_njt_static", fake_load)
     app = _fake_app(njt_static_status="loading")
     await app_module._warm_njt_static(app)
 
     assert app.state.njt_static_status == "ready"
+    held = app.state.static["njt"]
     # NOT VACUOUS: the index is not empty (so this is not the empty-index case above),
     # and it names no parsed stop, so the called-at rule alone would serve nothing.
-    assert app.state.njt_station_routes == {"112": ["1"], "109": ["1"]}
-    assert not set(app.state.njt_station_routes) & set(renumbered)
-    assert app.state.njt_stops == renumbered
+    assert held.station_routes == {"112": ["1"], "109": ["1"]}
+    assert not set(held.station_routes) & set(renumbered)
+    assert held.stops == renumbered
 
 
 # ---------------------------------------------------------------------------

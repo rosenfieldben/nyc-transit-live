@@ -24,6 +24,7 @@ import zipfile
 from pathlib import Path
 
 import httpx
+import njt_generations
 import pytest
 import test_q9_departed_rows as q9
 from google.protobuf.message import DecodeError
@@ -574,7 +575,9 @@ def world(monkeypatch):
     publication. Assigned rather than patched, because Q9 patched these names (PR #130)."""
     clock = inspect.unwrap(q9.world)(monkeypatch)
     state = app_module.app.state
-    state.njt_stops, state.njt_trips, state.njt_lines = STOPS, OLDER, LINES
+    # One generation holding the OLDER publication's tables (Release 2, Step 1), on the
+    # map q9's world patched, so it is restored with the rest.
+    state.static["njt"] = njt_generations.from_tables(stops=STOPS, trips=OLDER, lines=LINES)
     clock[0] = NOW
     return clock
 
@@ -638,6 +641,8 @@ async def test_a_rider_is_served_the_newer_publications_words(world, monkeypatch
         "number_mismatches": 106,
         "no_identity": 0,
         "repeated_identity": 0,
+        # The generation the counts were decoded under (Release 2, Step 1): the world's.
+        "generation": "test-generation",
     }
 
 
@@ -761,9 +766,10 @@ async def test_no_failed_poll_ages_a_run_or_ends_it(world, monkeypatch, failure)
                 entry, wedged(), pollers._feed_degrader(app_module.app, "njt", entry)
             )
         elif failure == "static not ready":
-            state.njt_static_status = "loading"
+            # No generation held: the status derived from it reads "loading".
+            held = state.static.pop("njt")
             await pollers._refresh_njt(app_module.app, None)
-            state.njt_static_status = "ready"
+            state.static["njt"] = held
         else:
             await _poll(monkeypatch, failure, at=NOW + at, clock=world)
 

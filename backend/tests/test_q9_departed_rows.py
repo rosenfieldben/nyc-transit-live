@@ -17,6 +17,7 @@ all of them; the failed poll at T+40 drops exactly the one whose time has passed
 from __future__ import annotations
 
 import httpx
+import njt_generations
 import pytest
 
 import main as app_module
@@ -53,10 +54,15 @@ def world(monkeypatch):
         "ferry_stops": {"18": {"id": "18", "name": "East 34th Street", "lat": 40.7, "lon": -73.9}},
         "ferry_arrivals": {},
         "ferry_feed_health": None,
-        "njt_static_status": "ready",
-        "njt_stops": {"105": {"name": "New York Penn Station", "lat": 40.75, "lon": -73.99}},
-        "njt_trips": {},
-        "njt_lines": {},
+        # NJ Transit ready to poll: a held generation (Release 2, Step 1), from which the
+        # status is derived, and no rows decoded under any generation yet.
+        "static": {
+            "njt": njt_generations.from_tables(
+                stops={"105": {"name": "New York Penn Station", "lat": 40.75, "lon": -73.99}}
+            )
+        },
+        "njt_rows_generation": None,
+        "njt_trip_update_body": None,
         "njt_arrivals": {},
         "njt_feed_health": None,
         "njt_behind_run": None,

@@ -18,6 +18,7 @@ import asyncio
 import json
 
 import httpx
+import njt_generations
 import pytest
 from google.protobuf.message import DecodeError
 
@@ -543,9 +544,9 @@ async def _run_njt_refresh(monkeypatch, cache, raiser=None, *, fetch=None):
     canary claim about what reaches /api/status is only worth making if the message
     was produced by the code that produces it in production."""
     app = app_module.app
-    monkeypatch.setattr(app.state, "njt_static_status", "ready", raising=False)
-    monkeypatch.setattr(app.state, "njt_stops", {"109": {}}, raising=False)
-    monkeypatch.setattr(app.state, "njt_trips", {"T1": {}}, raising=False)
+    # A held generation (Release 2, Step 1), from which "ready" is derived.
+    generation = njt_generations.from_tables(stops={"109": {}}, trips={"T1": {}})
+    monkeypatch.setattr(app.state, "static", {"njt": generation}, raising=False)
     entry = cache["njt"]
     # A healthy previous generation, exactly as a successful poll leaves it.
     entry.update(

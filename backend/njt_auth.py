@@ -91,6 +91,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -493,6 +494,45 @@ class NjtUpstreamError(RuntimeError):
     Kept separate from NjtAuthError precisely because the probe's 500 makes the two
     look alike on the wire. A NjtUpstreamError never triggers a mint.
     """
+
+
+class NjtUsageLimitError(NjtUpstreamError):
+    """getGTFS answered a static refresh's borrowed POST with a usage-limit refusal.
+
+    A FAILURE, NOT A DEFERRAL (the design's Q2): the refresh records it as `failed` with
+    GTFS_USAGE_LIMIT_MESSAGE, waits for its timer and climbs no rungs. Its message is that
+    constant and never the body, the F3 rule mint() keeps for getToken's refusal.
+    """
+
+
+class NjtTokenRefused(RuntimeError):
+    """getGTFS refused the token a static refresh borrowed: the refresh's `deferred`.
+
+    NOT AN NjtAuthError, on purpose. Every poller arm that catches NjtAuthError reads it as
+    the account's credentials or mint budget, and this is neither: the refresh borrowed a
+    token the pollers are being served, posted it once, and does nothing more with it (no
+    invalidate, no re-mint). Only njt_post_borrowed raises it and only the refresh catches
+    it, so no other arm can mistake it for a refusal of its own token.
+    """
+
+
+# What a static refresh records when getGTFS refuses it for a usage limit. getGTFS's own
+# form of that refusal is not probed; it is sniffed with getToken's (is_mint_quota_error),
+# the shape the design's witness models it on (njt_auth.py:140-143 at e96e4cc).
+GTFS_USAGE_LIMIT_MESSAGE = "NJ Transit getGTFS usage limit reached"
+
+
+class BorrowedToken(NamedTuple):
+    """A token a static refresh borrowed, and which mint it came from.
+
+    `mint` is the cache's count of successful mints when this token was stored, so two
+    tokens of different mints differ here even if NJ Transit ever issued one string twice,
+    which nothing has measured. The refresh posts a refused token once and waits for a token
+    whose (token, mint) differs (the design's Q18).
+    """
+
+    token: str
+    mint: int
 
 
 # A transport takes (url, form fields, timeout) and returns (status, body). Injected
@@ -976,6 +1016,9 @@ class TokenCache:
         # DAILY_MINT_LIMIT. Asserting conservation on `mints` alone is blind to
         # exactly the worst path: a loop that mints unsuccessfully forever.
         self.mints = 0
+        # WHICH MINT THE HELD TOKEN CAME FROM (BorrowedToken.mint): `mints` as it stood when
+        # the token was stored, 0 for a token no mint of this cache issued.
+        self._token_mint = 0
         self.mint_requests = 0
         # WHETHER THE MOST RECENT MINT ATTEMPT WAS REFUSED FOR THE DAILY CAP, and
         # nothing more than that: not a count, not a timestamp, not a prediction
@@ -1036,6 +1079,28 @@ class TokenCache:
         """The cached token without minting, ignoring the age ceiling. For tests and
         for logging: a caller deciding whether to USE a token wants _live_token."""
         return self._token
+
+    def borrow(self) -> BorrowedToken | None:
+        """The token the pollers are being served, for a static refresh to post once, or
+        None when there is none to borrow. NEVER MINTS (the design's 3.4).
+
+        WHAT "BEING SERVED" MEANS is what get() would hand a poller now without a POST of
+        its own: the live token, under MAX_TOKEN_AGE_S (_live_token); or, while a hold
+        runs, the held token whatever its age (_serve_through_cooldown), since the pollers
+        use that one throughout the hold and borrowing it mints nothing (5.1 item 25,
+        reversed). Outside a hold an over-age token is not borrowed: the next poll re-mints
+        it, as it would anyway, and the refresh borrows the new one after that poll.
+
+        A PURE READ, like cooldown_remaining(): no lock, no allowance spent, no mint
+        counted, and the freshness bookkeeping (_fresh, _unconfirmed) untouched, so a
+        borrow leaves the token's state exactly as the pollers left it.
+        """
+        token = self._live_token()
+        if token is None and self.cooldown_remaining() is not None:
+            token = self._token
+        if token is None:
+            return None
+        return BorrowedToken(token, self._token_mint)
 
     def invalidate(self, stale: str | None = None) -> None:
         """Drop the cached token, but only if it is still `stale` (see the class
@@ -1337,6 +1402,7 @@ class TokenCache:
             self._unconfirmed = token
             self.mints += 1
             self._token = token
+            self._token_mint = self.mints
             self._minted_at = self._clock()
             self._fresh = (token, self._minted_at)
             return token
@@ -1459,6 +1525,42 @@ async def njt_post(
     accepted = _body_or_raise(status, body)
     token_cache.confirm(token)
     return accepted
+
+
+async def njt_post_borrowed(
+    url: str,
+    form: dict[str, str] | None,
+    borrowed: BorrowedToken,
+    *,
+    transport: Transport | None = None,
+    env: dict[str, str] | None = None,
+    timeout_s: float = REQUEST_TIMEOUT_S,
+) -> bytes:
+    """POST `form` to `url` ONCE with a borrowed token: the static refresh's door (the
+    design's 3.4 and 4.1).
+
+    What njt_post does and this does not, each for a reason:
+      - NO get(_mint). The token is the one the pollers are being served (TokenCache.borrow);
+        a refresh never mints, so its getToken count is zero by construction.
+      - NO confirm on a 200. confirm runs before the body is validated, so a cut
+        close-delimited 200 would count as the token's acceptance (2.7). A borrowed post
+        leaves the token's state as the pollers left it.
+      - NO invalidate, NO reject_fresh and NO re-mint on a refusal. A refusal raises
+        NjtTokenRefused, the refresh's `deferred`; the trains poll meets any refusal of
+        its own and re-mints as it does today.
+      - A usage-limit refusal raises NjtUsageLimitError, a failure (Q2). It is sniffed first:
+        the two refusals share their status and are told apart by the body.
+    Any other non-200, and any transport failure, raise NjtUpstreamError as njt_post's do.
+    """
+    if not is_configured(env):
+        raise NjtNotConfigured(f"{NOT_CONFIGURED_WHY}; NJ Transit is not configured")
+    post = transport or _httpx_post
+    status, body = await _post(post, url, dict(form or {}), borrowed.token, timeout_s)
+    if is_mint_quota_error(status, body):
+        raise NjtUsageLimitError(GTFS_USAGE_LIMIT_MESSAGE)
+    if is_auth_error(status, body):
+        raise NjtTokenRefused(f"NJ Transit refused the borrowed token (HTTP {status})")
+    return _body_or_raise(status, body)
 
 
 async def _post(

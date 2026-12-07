@@ -716,9 +716,10 @@ async def test_a_good_download_parses_and_promotes(monkeypatch, tmp_path):
 
     data = await njt_static.load_njt_static(now=NOW)
 
-    assert set(data["stops"]) == {"109", "112", "38", "125"}
-    assert len(data["routes"]) == 4
-    assert njt_static.latest_service_date(data["calendar_dates"]) == _ny_date(NOW, 60)
+    # The loader returns the generation it built (Release 2, Step 1), not the parse.
+    assert set(data.stops) == {"109", "112", "38", "125"}
+    assert len(data.lines) == 4
+    assert data.identity.service_through == _ny_date(NOW, 60)
     assert (tmp_path / "gtfs_njt.zip").exists(), "a validated publication must be promoted"
     # THE TOKEN WENT THROUGH THE DOOR. One mint, then the archive request carrying
     # the token as a FORM FIELD, which is the only shape RailData answers.
@@ -735,7 +736,7 @@ async def test_a_bad_publication_is_rejected_and_nothing_is_promoted(monkeypatch
     bad = _zip_bytes(_members(**{"stops.txt": headers_only}))
     monkeypatch.setattr(njt_auth, "_httpx_post", _fake_transport(bad))
 
-    assert await njt_static.load_njt_static(now=NOW) == {}
+    assert await njt_static.load_njt_static(now=NOW) is None
     assert not zip_path.exists(), "a rejected publication must never reach the cache path"
 
 
@@ -763,7 +764,7 @@ async def test_a_failed_download_keeps_serving_the_cached_archive(monkeypatch, t
     monkeypatch.setattr(njt_auth, "_httpx_post", failing)
 
     data = await njt_static.load_njt_static(now=NOW)
-    assert set(data["stops"]) == {"109", "112", "38", "125"}
+    assert set(data.stops) == {"109", "112", "38", "125"}
     assert zip_path.read_bytes() == good, "the cached archive must be byte-untouched"
 
 
@@ -783,7 +784,7 @@ async def test_an_expired_cached_archive_is_treated_as_absent(monkeypatch, tmp_p
     data = await njt_static.load_njt_static(now=NOW)
     # The fresh (valid) publication replaced it, which only happens if the expired
     # cache was treated as absent rather than as fresh-by-mtime.
-    assert njt_static.latest_service_date(data["calendar_dates"]) == _ny_date(NOW, 60)
+    assert data.identity.service_through == _ny_date(NOW, 60)
 
 
 # ---------------------------------------------------------------------------
@@ -1786,9 +1787,8 @@ async def test_a_shapes_txt_that_will_not_inflate_costs_the_lines_and_nothing_el
 
     data = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
-    assert len(data["stops"]) == 164
-    assert data["shapes"] == {}
-    assert njt_static.build_njt_route_shapes(data["trips"], data["shapes"], data["routes"]) == []
+    assert len(data.stops) == 164
+    assert data.routes == []
     assert zip_path.read_bytes() == publication, "a servable publication is promoted"
 
 
@@ -1897,8 +1897,9 @@ def njt_published(monkeypatch, tmp_path):
     static_shared.reset_archive_status()
 
 
-def _drawn(data: dict) -> list:
-    return njt_static.build_njt_route_shapes(data["trips"], data["shapes"], data["routes"])
+def _drawn(generation: njt_static.NjtGeneration) -> list:
+    """The route lines a loaded generation draws (njt_static.build_njt_route_shapes)."""
+    return generation.routes
 
 
 @golden_shapes
@@ -1921,7 +1922,7 @@ async def test_a_shapes_txt_that_draws_nothing_is_refused_over_lines_that_draw(n
 
     data = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
-    assert len(data["stops"]) == 164 and len(_drawn(data)) == 11
+    assert len(data.stops) == 164 and len(_drawn(data)) == 11
     assert cache.read_bytes() == good
     entry = static_shared.archive_status()["njt"]
     assert entry["last_promoted_at"] is None and entry["failed_downloads"] == 1
@@ -1946,7 +1947,7 @@ async def test_a_shapes_txt_that_draws_nothing_is_promoted_and_named_on_a_cold_s
 
     data = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
-    assert len(data["stops"]) == 164 and _drawn(data) == []
+    assert len(data.stops) == 164 and _drawn(data) == []
     assert njt_published["cache"].read_bytes() == publication
     entry = static_shared.archive_status()["njt"]
     assert entry["last_promoted_at"] is not None and entry["last_download_error"] is None
@@ -1955,7 +1956,7 @@ async def test_a_shapes_txt_that_draws_nothing_is_promoted_and_named_on_a_cold_s
 
     again = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
-    assert len(again["stops"]) == 164 and _drawn(again) == []
+    assert len(again.stops) == 164 and _drawn(again) == []
     assert njt_published["cache"].read_bytes() == publication, "nothing discarded"
     assert njt_published["calls"] == ["getToken", "getGTFS"], "one mint, one download"
 
@@ -2021,8 +2022,8 @@ async def test_a_shapes_txt_that_will_not_open_costs_the_lines_and_nothing_else(
 
     data = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
-    assert len(data["stops"]) == 164
-    assert data["shapes"] == {}
+    assert len(data.stops) == 164
+    assert data.routes == []
     assert zip_path.read_bytes() == publication, "a servable publication is promoted and kept"
 
 
@@ -2048,14 +2049,14 @@ async def test_a_cached_archive_whose_required_member_will_not_inflate_is_discar
     calls: list = []
     monkeypatch.setattr(njt_auth, "_httpx_post", _fake_transport(good, calls))
 
-    assert await njt_static.load_njt_static(now=_FIXTURE_NOW) == {}
+    assert await njt_static.load_njt_static(now=_FIXTURE_NOW) is None
     assert not zip_path.exists(), "an archive the load cannot read must not stay the cache"
     assert calls == []
 
     data = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
     assert [url.rsplit("/", 1)[-1] for url, _form in calls] == ["getToken", "getGTFS"]
-    assert len(data["stops"]) == 164
+    assert len(data.stops) == 164
 
 
 # THE CACHES THE LIGHT CHECK CALLED USABLE (the ledger's live-list aside on the A02
@@ -2108,7 +2109,7 @@ async def test_a_cache_the_residual_arm_cannot_name_is_refused_at_the_check(
 
     data = await njt_static.load_njt_static(now=NOW)
 
-    assert set(data["stops"]) == {"109", "112", "38", "125"}
+    assert set(data.stops) == {"109", "112", "38", "125"}
     assert [url.rsplit("/", 1)[-1] for url, _form in calls] == ["getToken", "getGTFS"]
     assert zip_path.read_bytes() == good
 
@@ -2139,6 +2140,6 @@ async def test_the_cached_check_validates_off_the_serving_loop(monkeypatch, tmp_
 
     data = await njt_static.load_njt_static(now=NOW)
 
-    assert set(data["stops"]) == {"109", "112", "38", "125"}
+    assert set(data.stops) == {"109", "112", "38", "125"}
     assert threads, "the cached check must have run the validator"
     assert threading.get_ident() not in threads

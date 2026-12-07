@@ -34,6 +34,7 @@ import ferry_static
 import njt_static
 import path_static
 import railroad_static
+import static_refresh
 
 # The moved wiring, re-exported into main's namespace (see the module docstring
 # and __all__). cache is a leaf; warmups/pollers read their swappable deps back
@@ -255,22 +256,13 @@ async def lifespan(app: FastAPI):
     app.state.ferry_routes = []
     app.state.ferry_station_routes = {}  # {stop_id: [route_id]} (H5)
     app.state.ferry_static_status = "loading"
-    # NJ Transit Rail static (15a; realtime is 15b, route lines and the map 15c).
-    # Own app.state fields, never merged into a shared namespace: NJT stop ids are
-    # small integers with 84.9% overlap against our other feeds, and route ids
-    # overlap the LIRR's at 75%. njt_static holds the full parsed tables so 15b
-    # joins realtime without re-parsing, the way ferry_static's trip map did.
-    app.state.njt_static = {}  # {stops, routes, trips, shapes, stop_times, calendar_dates} or {}
-    app.state.njt_stops = {}  # the SERVED stations: the called-at stops (njt_static.served_stops)
-    # Per-route polylines (15c). [] rather than {} because that is what
-    # /api/njt-routes serves, and [] is also the honest steady state for a
-    # publication that carried no shapes.txt: the group is ready and there is
-    # nothing to draw.
-    app.state.njt_routes = []
-    app.state.njt_station_routes = {}  # {stop_id: [route_id]} (H5)
-    app.state.njt_trips = {}  # {trip_id: {route_id, headsign, short_name}} for 15b
-    app.state.njt_lines = {}  # {route_id: rider-facing name} (njt_static.build_njt_line_names)
-    app.state.njt_stop_schedule = {}  # {stop_id: [scheduled call]} for the panel era
+    # THE GENERATIONS (Release 2, Step 1; the design's 3.1): one immutable object per
+    # archive, keyed as static_archives is, replaced by one assignment. NJ Transit's
+    # tables live in app.state.static["njt"] (njt_static.NjtGeneration) and nowhere else,
+    # so a reader that takes it once reads one publication. Empty until the cold start's
+    # first assignment; a reader finds no entry and answers as `loading` does. The other
+    # archives keep their own fields until Step 4.
+    app.state.static = {}
     # FOUR states, not three: "loading" | "ready" | "failed" | "not-configured".
     # A deployment with no NJT credentials reaches the fourth without touching the
     # network at all, and that is a configuration choice rather than an outage, so
@@ -287,6 +279,16 @@ async def lifespan(app: FastAPI):
     # /healthz raises njt-schedule-behind from; a failed poll, and a decode with too few
     # trains to say, leave it alone.
     app.state.njt_behind_run = None
+    # WHICH GENERATION THE LIVE NJ TRANSIT ROWS WERE DECODED UNDER (3.1's live-state rule):
+    # the trains in feed_cache["njt"], njt_arrivals, njt_feed_health and njt_behind_run,
+    # all written with it in one block of the trains poll. A board names its rows from
+    # this generation and never the newest, and a behind run under another is no run.
+    app.state.njt_rows_generation = None
+    # The trains poll's latest trip-update body and when it decoded it
+    # (feeds.njt.TripUpdateBody), kept for the refresh's interlock (Q21, 4.3).
+    app.state.njt_trip_update_body = None
+    # Set by a swap so the poll loop's sleep ends early (3.1); see pollers._poll_feeds.
+    app.state.poll_wake = asyncio.Event()
     # AirTrain JFK is a committed static fixture (data/airtrain_jfk.json), not a
     # network download, so it loads SYNCHRONOUSLY here and is ready the instant the
     # server accepts requests (no warmup task, no "loading" state, no 503). Loading
@@ -349,6 +351,12 @@ async def lifespan(app: FastAPI):
     # network call, so an unconfigured deployment costs one scheduled coroutine and
     # nothing else; the rest of the app is entirely unaffected either way.
     app.state.njt_static_task = asyncio.create_task(_warm_njt_static(app))
+    # THE REFRESH WORKER (Release 2, Step 1): one task, one check at a time, NJ Transit's
+    # alone until Step 4. It does nothing until the NJ Transit warmup has assigned the
+    # first generation, and with no credentials there never is one, so an unconfigured
+    # deployment's worker sleeps for the life of the process.
+    app.state.static_refresh = static_refresh.RefreshWorker(app)
+    app.state.static_refresh_task = asyncio.create_task(app.state.static_refresh.run())
     app.state.feed_poll_task = asyncio.create_task(_poll_feeds(app))
     # Service alerts poll on their own slower loop, independent of the position poll.
     app.state.alert_poll_task = asyncio.create_task(_poll_alerts(app))
@@ -372,6 +380,9 @@ async def lifespan(app: FastAPI):
     # Cancelling an already-finished task (which the not-configured NJT warmup is,
     # almost immediately) is a no-op, and awaiting it below simply returns.
     app.state.njt_static_task.cancel()
+    # A check's build runs in a worker thread, which cannot be stopped; cancelling the
+    # worker abandons a build in flight at its await, and the thread finishes on its own.
+    app.state.static_refresh_task.cancel()
     # Await all so cleanup (e.g. the poller's client close) finishes before
     # shutdown proceeds; the stop event bounds how long the build task runs.
     for task in (
@@ -383,6 +394,7 @@ async def lifespan(app: FastAPI):
         app.state.path_static_task,
         app.state.ferry_static_task,
         app.state.njt_static_task,
+        app.state.static_refresh_task,
     ):
         with contextlib.suppress(asyncio.CancelledError):
             await task

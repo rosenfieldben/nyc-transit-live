@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 import bus_static
 import njt_auth
 import static_data
+import static_refresh
 import static_shared
 from cache import FEED_RETENTION_MAX_S, FEED_STALE_AFTER_S, OPERATOR_STALE_AFTER_S, _feed_age
 from feeds import (
@@ -192,7 +193,7 @@ async def get_status(request: Request, response: Response) -> dict:
         # reading "failed" would go looking for a broken upstream; one reading
         # "not-configured" knows the answer is a secret nobody set, and a
         # deployment that MEANT to run NJT can see at a glance that it is not.
-        "njt_static": getattr(app.state, "njt_static_status", None),
+        "njt_static": static_refresh.njt_static_status(app.state),
         # NJ TRANSIT MINTING, beside the group state rather than inside it (Audit 5,
         # F05). The group state answers "can I serve NJ Transit"; this answers "why
         # am I not asking NJ Transit for a token right now", which since F05 is a
@@ -256,6 +257,20 @@ def _railroad_positions(app) -> dict[str, dict]:
         for system, block in sorted((entry.get("systems") or {}).items())
         if block.get("positions") is not None
     }
+
+
+def _njt_behind_run(state: object) -> njt_feed.BehindRun | None:
+    """The behind run /healthz may name: the one held under the generation the process
+    holds. A run decoded under another generation names a schedule the process no longer
+    serves (3.1's live-state rule), so it is no run here, and the next decode under the
+    held generation starts one if the trains contradict it too."""
+    run = getattr(state, "njt_behind_run", None)
+    if run is None:
+        return None
+    rows = getattr(state, "njt_rows_generation", None)
+    if rows is not None and rows is not static_refresh.njt_generation(state):
+        return None
+    return run
 
 
 def _njt_mint_cooldown() -> dict | None:
@@ -736,7 +751,7 @@ def _served_arrival_systems(state: object) -> dict[str, _ServedSystem]:
         ("ferry", "ferry_arrivals", FERRY_SYSTEM),
         ("njt", "njt_arrivals", njt_feed.SYSTEM),
     ):
-        if name == "njt" and getattr(state, "njt_static_status", None) == "not-configured":
+        if name == "njt" and static_refresh.njt_static_status(state) == "not-configured":
             continue
         blocks, attempt = family(name)
         systems[name] = _ServedSystem(
@@ -823,7 +838,7 @@ async def healthz(request: Request) -> JSONResponse:
             and not _draws_a_line(getattr(app.state, "subway_routes", None) or [])
         ),
         subway_route_unmapped=bool(_unmapped_subway_routes(app.state)),
-        njt_schedule_behind=njt_feed.behind_past_hold(getattr(app.state, "njt_behind_run", None)),
+        njt_schedule_behind=njt_feed.behind_past_hold(_njt_behind_run(app.state)),
     )
     reasons = [_HEALTH_REASONS[code] for code in codes if code in HEALTH_GATING_CODES]
     # The service-alerts feed is deliberately NOT a health input. Alerts are a

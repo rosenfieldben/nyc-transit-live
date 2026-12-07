@@ -123,6 +123,9 @@ async def test_nj_transit_not_configured_is_never_named_and_reports_no_poll(worl
     # Assigned, not patched: the world fixture patched this name, and a second patch of one
     # app.state name on one MonkeyPatch raises at the undo under pytest 9.2 (PR #130).
     app_module.app.state.njt_static_status = "not-configured"
+    # A deployment that is not configured holds no generation, and since Release 2, Step 1
+    # the status is derived from the one held: the world's comes out of the map it patched.
+    app_module.app.state.static.pop("njt")
     for at in (T, T + 3600, T + 86_400):
         world[0] = at
         await pollers._refresh_njt(app_module.app, None)
@@ -161,6 +164,8 @@ async def test_nj_transit_feed_health_is_served(world, monkeypatch):
         "number_mismatches": 4,
         "no_identity": 2,
         "repeated_identity": 1,
+        # The generation the counts were decoded under (Release 2, Step 1): the world's.
+        "generation": "test-generation",
     }
     monkeypatch.setattr(app_module, "fetch_njt_trains", down)
     world[0] = T + 20
@@ -174,6 +179,8 @@ async def test_nj_transit_feed_health_is_served(world, monkeypatch):
         "number_mismatches": None,
         "no_identity": None,
         "repeated_identity": None,
+        # A failed poll decoded nothing, so it names no generation (Release 2, Step 1).
+        "generation": None,
     }
 
 

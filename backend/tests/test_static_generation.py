@@ -332,8 +332,13 @@ async def _ticked(run) -> float:
     stop = asyncio.Event()
 
     async def ticker():
-        while not stop.is_set():
+        # A STAMP AFTER THE STOP TOO, as a09's _ticker takes one: a stall at the very end of
+        # `run` (the cold start's build is its load's last step) ends only when the ticker
+        # next runs, and a ticker that left without stamping would never measure it.
+        while True:
             stamps.append(time.perf_counter())
+            if stop.is_set():
+                return
             await asyncio.sleep(0.001)
 
     beat = asyncio.create_task(ticker())
@@ -353,7 +358,7 @@ async def test_a_build_runs_off_the_serving_loop(tmp_path, live, monkeypatch, pa
     timed alone, the quarter leaving room for a garbage collection on the worker thread.
     Inline, NJ Transit's build held the loop for 2,813.1 ms (verify_m4a.py part D). Through
     the refresh's check and through the cold start's load (mutation 4 at either)."""
-    heavy = archive(_heavy_members(8))
+    heavy = archive(_heavy_members(16))
     stage = tmp_path / "timed.zip"
     stage.write_bytes(heavy)
     alone = []

@@ -859,7 +859,14 @@ print()
 # never sees a coordinate, so it is pinned here BY FILE: the check below now asserts
 # that it is the only call site, and a finite check anywhere else (the fix this
 # finding asks for, or anything else) still turns the record red.
-FINITE_SITES_KNOWN = {"backend/env_seams.py": 1}
+#
+# AMENDED ON claude/monitor-upstream-quiet, the same way. The contract monitor's _finite
+# (backend/scripts/contract_monitor.py) refuses a NaN or Infinity in the ages and clocks
+# it reads off /api/status and /api/railroads, which Python's json accepts, so that one
+# cannot pass for a fresh poll and quiet the alarm. It is a script that runs in the
+# monitor's workflow, not in the app, and it reads served ages, never a coordinate, so
+# it is pinned by file too: the fix this finding asks for still turns the record red.
+FINITE_SITES_KNOWN = {"backend/env_seams.py": 1, "backend/scripts/contract_monitor.py": 1}
 finite_sites = {
     str(path.relative_to(REPO)): n
     for path in tracked_backend_modules()
@@ -890,7 +897,8 @@ check(
 check(
     finite_sites == FINITE_SITES_KNOWN,
     "no finite check exists anywhere in the backend but the configuration parser "
-    "env_seams.positive_seconds, which never sees a coordinate",
+    "env_seams.positive_seconds and the contract monitor's reading of served ages, "
+    "neither of which sees a coordinate",
     f"math.isfinite/isnan/isinf call sites={finite_sites}",
 )
 check(

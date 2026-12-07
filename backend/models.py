@@ -995,6 +995,54 @@ class StaticGtfsStatus(BaseModel):
     age_s: float
 
 
+class ArchiveIdentityStatus(BaseModel):
+    """Which publication a generation was built from (static_shared.ArchiveIdentity, the
+    design's 3.1), as static_archives.<archive>.generation publishes it."""
+
+    archive: str
+    sha256: str
+    content: str | None  # the comparison: a digest of each member's name, CRC-32 and size
+    size: int
+    etag: str | None
+    last_modified: str | None
+    feed_version: str | None
+    service_from: str | None  # YYYYMMDD, the first scheduled day
+    service_through: str | None  # YYYYMMDD, the last; the gate's own span
+    degraded_members: dict[str, str]
+    trailing_bytes: int  # bytes after the archive's end a cold start promoted (Q13)
+    built_at: float
+    promoted_at: float | None
+    boroughs: dict[str, ArchiveIdentityStatus | None] | None = None  # the bus index's, Step 4
+
+
+class InterlockDecode(BaseModel):
+    """One of the interlock's two decodes: three of IdentityReport.counts()' five keys."""
+
+    joined: int
+    checked: int
+    number_mismatches: int
+
+
+class InterlockCounts(BaseModel):
+    """What the refresh's interlock judged by (the design's Q21, its third and fourth
+    rulings): the body's trip updates and each decode's counts, all three null where it had
+    no trip-update body the trains poll decoded within OBS_MAX_S."""
+
+    trip_updates: int | None
+    live: InterlockDecode | None
+    candidate: InterlockDecode | None
+
+
+class BuildMemory(BaseModel):
+    """The process's resident memory and its high-water mark before and after one build,
+    in kB as /proc/self/status prints them (the design's Q6); null off Linux."""
+
+    vm_rss_kb_before: int | None
+    vm_rss_kb_after: int | None
+    vm_hwm_kb_before: int | None
+    vm_hwm_kb_after: int | None
+
+
 class StaticArchiveStatus(BaseModel):
     """One GTFS static archive's download honesty (C5).
 
@@ -1020,6 +1068,41 @@ class StaticArchiveStatus(BaseModel):
     # describing the archive still serving. ADDITIVE, so a client of the older shape
     # reads it as absent.
     degraded_members: dict[str, str] = {}
+    # ------------------------------------------------------------------------------
+    # THE REFRESH'S FIELDS (Release 2, Step 1; the design's 3.5 and 4.5), published for
+    # NJ Transit from the cold start's first assignment on, and null on every other archive
+    # until Step 4 builds its refresh. ADDITIVE, as degraded_members is. For NJ Transit,
+    # last_promoted_at is REDEFINED as the instant the generation readers hold was assigned
+    # (generation.promoted_at), and degraded_members is that generation's own.
+    # The identity of the generation readers hold: F07's version (content, sha256), loaded
+    # time (promoted_at) and valid-through date (service_through).
+    generation: ArchiveIdentityStatus | None = None
+    last_checked_at: float | None = None  # when the last check ENDED (the rulings' item 2)
+    # unchanged | promoted | refused | failed | deferred | held_back
+    last_check: str | None = None
+    # cold-start | timer | validity in Step 1 (behind | miss | stop come with Step 2); a
+    # held-back check's rung and a deferred check's re-run carry the trigger they retry
+    last_check_trigger: str | None = None
+    # Why the last check did not promote, sanitized as last_download_error is
+    # (static_shared.describe_failure); null after unchanged and promoted.
+    last_refresh_error: str | None = None
+    # Refused and failed checks since the last good one (unchanged, promoted, held_back);
+    # a deferral neither counts nor resets it. Null where the archive has no refresh.
+    consecutive_failures: int | None = None
+    # The timer (6 h from the last check's end) or a held-back check's rung: F07's "next
+    # refresh". Null while a deferred check waits for an event rather than a time.
+    next_check_at: float | None = None
+    # When the interlock first held back the candidate held_back_content names, and that
+    # candidate's content; both null when no hold is current (the design's second ruling).
+    held_back_since: float | None = None
+    held_back_content: str | None = None
+    # What the interlock judged by at the last check (the third ruling); its three members
+    # null when it had no usable trip-update body (the fourth); null itself when the last
+    # check judged nothing.
+    interlock_counts: InterlockCounts | None = None
+    # The process's resident memory around the last check that built (Q6): VmRSS and VmHWM
+    # before and after, in kB, each null where /proc/self/status is absent.
+    last_build_memory: BuildMemory | None = None
 
 
 class SubwayFeedHealth(BaseModel):
@@ -1172,8 +1255,14 @@ class StatusResponse(BaseModel):
     # "ready, serving an archive from Tuesday, three failed publications since".
     # A key appears once its archive has been downloaded in this process, or once a
     # cached check found the cache without its decorative member (its degraded_members
-    # say which), so on a boot with a warm cache the map holds only those.
+    # say which), and NJ Transit's ("njt") whenever a generation is held, so on a boot
+    # with a warm cache the map holds only those (Release 2, Step 1; the other archives
+    # publish their generations from Step 4).
     static_archives: dict[str, StaticArchiveStatus] = {}
+    # The interpreter serving this (sys.version), so the day-one read records production's
+    # patch release, which decides how far zipfile looks for an archive's end (the design's
+    # "Open at the build", item 12). Defaulted so earlier fixtures validate unchanged.
+    python_version: str | None = None
     # Alert feed health (None only before the lifespan sets it, e.g. a bare test app).
     # Defaulted so pre-alerts /api/status callers and fixtures validate unchanged;
     # the live handler always populates it.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Mapping
 from typing import NamedTuple
@@ -222,7 +223,13 @@ async def get_status(request: Request, response: Response) -> dict:
         # archive keeps serving past MAX_AGE_DAYS. The contract monitor needs none
         # of this: it watches the same publications from the upstream side, so the
         # two vantage points stay independent on purpose.
-        "static_archives": static_shared.archive_status(),
+        "static_archives": _static_archives(app.state),
+        # THE INTERPRETER'S VERSION (the design's "Open at the build", item 12): zipfile's
+        # search for an archive's end record reaches a different distance on different patch
+        # releases of one minor version, so whether a body followed by 65,536 bytes opens,
+        # and so whether a refresh reaches its content, is the running interpreter's. The
+        # deployment pins "3.12" and no more (nixpacks.toml); the day-one read records which.
+        "python_version": sys.version,
         "subway_feeds": getattr(app.state, "subway_feed_health", None),
         # The route-to-group table's check (Amendment 1, Q1): the routes it lacks, by name,
         # for the code /healthz raises over them (models.HEALTH_SUBWAY_ROUTE_UNMAPPED).
@@ -257,6 +264,18 @@ def _railroad_positions(app) -> dict[str, dict]:
         for system, block in sorted((entry.get("systems") or {}).items())
         if block.get("positions") is not None
     }
+
+
+def _static_archives(state: object) -> dict[str, dict]:
+    """static_archives: each archive's download record (static_shared.archive_status), and
+    NJ Transit's as Step 1 publishes it, with its generation and its refresh's fields
+    (static_refresh.njt_archive_entry, the design's 3.5). The other archives gain theirs
+    in Step 4; their entries carry the new fields as null."""
+    archives = static_shared.archive_status()
+    njt = static_refresh.njt_archive_entry(state, archives.get(static_refresh.NJT))
+    if njt is not None:
+        archives[static_refresh.NJT] = njt
+    return archives
 
 
 def _njt_behind_run(state: object) -> njt_feed.BehindRun | None:

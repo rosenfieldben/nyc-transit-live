@@ -48,23 +48,73 @@ Half (b), the NJ Transit side:
      fixture publication parsed by the REAL njt_static._parse_open, and the exact
      exception (type, message, raising line) is printed.
   7. The REAL warmup backend/warmups.py::_warm_njt_static is driven as an asyncio
-     task against the real app object. Final task state, the exception, the
-     njt_static_status string and the live /api/njt-stops response are printed.
+     task against the real app object, over a stand-in load_njt_static that runs the
+     REAL builder (njt_static.build_njt_generation, in asyncio.to_thread as the real
+     loader runs it) over step 6's publication with its nan, written to a temp file.
+     Where the builder is called from, what each attempt raised and through which
+     frames, the warmup's own log line, whether the task is still running after three
+     failed attempts, the derived status, what app.state holds, and the live
+     /api/njt-stops, /api/njt-routes and /api/status answers are printed. FIXED on
+     claude/release2-step1-njt-refresh: see BEFORE AND AFTER below.
+  8. Since Step 1 a running process also builds NJ Transit generations, in its refresh
+     (backend/static_refresh.py::check_njt). The same publication is offered as a
+     candidate to the real app holding a generation built from the clean fixture: the
+     refresh gates' verdict on it alone, the check's outcome and record, the generation
+     held after it, the cache directory and the served endpoints are printed (the
+     design's 5.1 item 40).
+
+BEFORE AND AFTER, half (b) step 7. docs/design/static-refresh.md, section 6's last
+paragraph: F09 rides "Step 1 for NJ Transit's builder"; its 5.1 item 40: the builder
+"raising on a nonfinite coordinate ... is a refusal that keeps the live generation".
+  BEFORE (this script's record at e96e4cc, measured by step 7 on the tree at that
+  commit): build_njt_route_shapes was called at warmups.py:463, after the warmup's try
+  (line 415) and its 'except Exception' (431). The warmup task terminated with
+  "ValueError: cannot convert float NaN to integer" escaping there (raised at
+  route_geometry.py:345), so no retry was scheduled; njt_static_status stayed "loading"
+  forever; /api/njt-stops and /api/njt-routes answered 503 and /api/status njt_static
+  "loading"; and partial state was published before the raise (njt_stops and
+  njt_station_routes, 164 each, while njt_routes, njt_trips and njt_stop_schedule were
+  never assigned).
+  AFTER, asserted below: build_njt_route_shapes is called from
+  njt_static.generation_from_parse, which build_njt_generation calls, which
+  load_njt_static runs in asyncio.to_thread at the warmup's own awaited call inside its
+  try. The builder's ValueError lands in the warmup's 'except Exception', which logs the
+  failed load and retries (_fail_and_wait): the task is still running after three failed
+  attempts. The derived status (static_refresh.njt_static_status) reads "failed"; no
+  generation is held and no other app.state field is assigned, so no partial table is
+  published; /api/njt-stops and /api/njt-routes answer [] under no-cache and /api/status
+  njt_static reads "failed". Step 8: a refresh offered the same publication reads
+  "refused", keeps the live generation (the same object) and serves it on.
+
+RECORDED DISPOSITION: PARTLY. Half (a), and half (b) steps 5 and 6, reproduce as the audit
+recorded them: the finite and range checks the parsers lack are not built on
+claude/release2-step1-njt-refresh (5.1 item 40), so nan still parses and the builder still
+raises. Half (b) step 7, the NJ Transit warmup, is FIXED there.
 
 WHAT IS INJECTED (everything else is production code or committed fixture bytes):
   * the nonfinite coordinate tokens in the CSV rows listed above,
-  * njt_static.load_njt_static, replaced by a coroutine that returns the
-    fixture publication parsed above (this is what keeps the run hermetic: no
-    download, no NJT host, NO MINT),
+  * njt_static.load_njt_static, replaced by a coroutine that runs the REAL
+    njt_static.build_njt_generation in asyncio.to_thread, as load_njt_static does once
+    its archive is on disk, over the poisoned publication written to a temp file (this
+    is what keeps the run hermetic: no download, no NJT host, NO MINT),
   * njt_auth.is_configured, replaced by a lambda returning True so the warmup
     does not take its not-configured short circuit. NO NJT credential is set,
     read or invented anywhere in this file.
+  * main.STATIC_RETRY_S, shrunk to 0.05 s: the documented ceiling every rung of the
+    warmup's retry schedule is capped at, so three retries take a fraction of a second.
   * the app.state fields backend/main.py's lifespan would set, assigned directly
     because the lifespan (which would start pollers and downloads) is not run.
+  * step 8 only: njt_static.NJT_STATIC_ZIP, pointed into the temp directory (a refresh
+    writes its stage beside the cache file), and a static_refresh.RefreshIO whose clock
+    is the instant recorded in the committed njt_tu_expected.json, whose fetch returns
+    the poisoned bytes without a socket, and whose borrow returns a placeholder
+    BorrowedToken: no NJ Transit token, read by nothing but the injected fetch, which
+    ignores it.
 
 HERMETIC: a socket guard installed below fails the run if anything attempts a
 connect or a DNS lookup. No wall-clock dependence: the subway decoder is driven
-at the `now` recorded in the committed subway_1_7_s_expected.json, not today.
+at the `now` recorded in the committed subway_1_7_s_expected.json, and the refresh
+at the one in njt_tu_expected.json, not today.
 
 EXIT: 0 while every recorded behavior still holds, 1 with the failing checks named.
 """
@@ -72,8 +122,10 @@ EXIT: 0 while every recorded behavior still holds, 1 with the failing checks nam
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
+import logging
 import math
 import re
 import shutil
@@ -132,6 +184,8 @@ import httpx  # noqa: E402
 import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
 import static_data  # noqa: E402
+import static_refresh  # noqa: E402
+import static_shared  # noqa: E402
 
 # CONTAINMENT, ASSERTED NOW THAT THE BACKEND HAS BEEN IMPORTED. env_seams ran
 # load_dotenv during those imports, so this is where the credentials it may have
@@ -637,133 +691,487 @@ check(
 
 
 # ---------------------------------------------------------------------------
-# Half (b) step 7: the real warmup.
+# Half (b) step 7: the real warmup. FIXED on claude/release2-step1-njt-refresh.
 # ---------------------------------------------------------------------------
 rule("F09 (b2)  the real warmup backend/warmups.py::_warm_njt_static with that publication")
 
-warm_lines = (BACKEND / "warmups.py").read_text().splitlines()
-warm_def_line = next(
-    n for n, line in enumerate(warm_lines, 1) if line.startswith("async def _warm_njt_static(")
+BRANCH = "claude/release2-step1-njt-refresh"
+# THIS ARM'S RECORD AT e96e4cc, measured by this section as it stood there, on the tree at
+# that commit (the script itself is unchanged since). Literals, because the code they
+# describe is gone: each is what a regression would bring back, printed beside the
+# measurement that replaced it.
+BEFORE_BUILD_CALL = (
+    "build_njt_route_shapes called at warmups.py:463, after the try at 415 and its "
+    "'except Exception' at 431"
 )
+BEFORE_TASK = (
+    "done: ValueError: cannot convert float NaN to integer escaped at warmups.py:463 "
+    "(raised at route_geometry.py:345); no retry was scheduled"
+)
+BEFORE_STATUS = "'loading', forever: nothing calls a finished task again"
+BEFORE_ENDPOINTS = "/api/njt-stops 503, /api/njt-routes 503, /api/status njt_static 'loading'"
+BEFORE_PARTIAL = (
+    "njt_stops (164) and njt_station_routes (164) published before the raise; njt_routes, "
+    "njt_trips and njt_stop_schedule never assigned"
+)
+print("BEFORE (this arm's record at e96e4cc):")
+print(f"   the builder call   : {BEFORE_BUILD_CALL}")
+print(f"   the warmup task    : {BEFORE_TASK}")
+print(f"   njt_static_status  : {BEFORE_STATUS}")
+print(f"   the endpoints      : {BEFORE_ENDPOINTS}")
+print(f"   app.state          : {BEFORE_PARTIAL}")
+print()
+
+
+def top_level_span(lines: list[str], header: str) -> tuple[int, int]:
+    """(first, last) 1-based lines of the top-level def that starts with `header`: up to
+    the next line at column 0 that does not close the def's own signature."""
+    first = next(n for n, line in enumerate(lines, 1) if line.startswith(header))
+    last = next(
+        (
+            n - 1
+            for n, line in enumerate(lines, 1)
+            if n > first and line and not line[0].isspace() and not line.startswith(")")
+        ),
+        len(lines),
+    )
+    return first, last
+
+
+def lines_with(lines: list[str], span: tuple[int, int], needle: str) -> list[int]:
+    return [n for n in range(span[0], span[1] + 1) if needle in lines[n - 1]]
+
+
+# WHERE THE BUILDER RUNS NOW. The BEFORE located build_njt_route_shapes in warmups.py after
+# the warmup's except; Step 1 moved every builder into the generation, so the source fact
+# that is true now is the call chain from the warmup's try down to the builder.
+warm_lines = (BACKEND / "warmups.py").read_text().splitlines()
+warm_span = top_level_span(warm_lines, "async def _warm_njt_static(")
 try_line = next(
-    n for n, line in enumerate(warm_lines, 1) if n > warm_def_line and line.strip() == "try:"
+    n for n in range(warm_span[0], warm_span[1] + 1) if warm_lines[n - 1].strip() == "try:"
+)
+load_line = next(
+    n
+    for n in range(try_line, warm_span[1] + 1)
+    if "await njt_static.load_njt_static(" in warm_lines[n - 1]
 )
 except_line = next(
-    n for n, line in enumerate(warm_lines, 1) if n > try_line and "except Exception as exc:" in line
-)
-build_call_line = next(
     n
-    for n, line in enumerate(warm_lines, 1)
-    if n > except_line and "njt_static.build_njt_route_shapes(" in line
+    for n in range(try_line, warm_span[1] + 1)
+    if "except Exception as exc:" in warm_lines[n - 1]
+)
+fail_line = next(
+    n
+    for n in range(except_line, warm_span[1] + 1)
+    if "await _fail_and_wait(app, \"njt_static_status\", exc, attempt)" in warm_lines[n - 1]
+)
+handlers_between = [
+    n for n in range(except_line + 1, fail_line) if warm_lines[n - 1].lstrip().startswith("except ")
+]
+builder_in_warmup = lines_with(warm_lines, warm_span, "build_njt_route_shapes(")
+
+njt_lines = (BACKEND / "njt_static.py").read_text().splitlines()
+gfp_span = top_level_span(njt_lines, "def generation_from_parse(")
+bng_span = top_level_span(njt_lines, "def build_njt_generation(")
+load_span = top_level_span(njt_lines, "async def load_njt_static(")
+builder_in_gfp = lines_with(njt_lines, gfp_span, "build_njt_route_shapes(")
+gfp_in_bng = [
+    n for n in lines_with(njt_lines, bng_span, "generation_from_parse(") if n != bng_span[0]
+]
+to_thread_in_load = [
+    n
+    for n in lines_with(njt_lines, load_span, "await asyncio.to_thread(")
+    if "build_njt_generation," in njt_lines[n] or "build_njt_generation," in njt_lines[n - 1]
+]
+print("AFTER (measured now):")
+print(
+    f"   warmups.py          : try at line {try_line}, load_njt_static awaited at line "
+    f"{load_line}, its 'except Exception' at line {except_line}, _fail_and_wait at line "
+    f"{fail_line}; build_njt_route_shapes( appears in _warm_njt_static at lines "
+    f"{builder_in_warmup}"
 )
 print(
-    f"warmups.py: try at line {try_line}, its 'except Exception' at line {except_line}, "
-    f"build_njt_route_shapes called at line {build_call_line} (outside that block)"
+    f"   njt_static.py       : load_njt_static runs asyncio.to_thread(build_njt_generation) "
+    f"at line(s) {to_thread_in_load}; build_njt_generation calls generation_from_parse at "
+    f"{gfp_in_bng}; generation_from_parse calls build_njt_route_shapes at {builder_in_gfp}"
 )
+
+check(
+    try_line < load_line < except_line < fail_line
+    and not handlers_between
+    and builder_in_warmup == []
+    and len(to_thread_in_load) == 1
+    and len(gfp_in_bng) == 1
+    and len(builder_in_gfp) == 1,
+    "AFTER: the builder runs inside the warmup's try: build_njt_route_shapes is called from "
+    "njt_static.generation_from_parse, which build_njt_generation calls, which "
+    "load_njt_static runs in asyncio.to_thread at the warmup's own awaited call",
+    f"BEFORE: {BEFORE_BUILD_CALL}. AFTER: load_njt_static awaited at warmups.py:{load_line} "
+    f"between try {try_line} and except {except_line} (then _fail_and_wait at {fail_line}); "
+    f"builder calls left in the warmup {builder_in_warmup}",
+)
+
+
+def archive_bytes(members_map: dict[str, str]) -> bytes:
+    """The same deflated zip zip_of opens, as the bytes a file on disk carries."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in members_map.items():
+            zf.writestr(name, text)
+    return buf.getvalue()
+
 
 poisoned = inject_shape_lat("nan")
 poisoned.pop("_injection")
-warmup_publication = njt_static._parse_open(zip_of(poisoned))
+# Under TMPDIR, which the run sets to a fresh directory: nothing is written in the checkout
+# or in the backend's data directory.
+SCRATCH = Path(tempfile.mkdtemp(prefix="f09_njt_"))
+POISONED_RAW = archive_bytes(poisoned)
+POISONED_ZIP = SCRATCH / "poisoned_gtfs_njt.zip"
+POISONED_ZIP.write_bytes(POISONED_RAW)
+load_calls: list[dict] = []
 
 
 async def _injected_load(*args, **kwargs):
-    """Stands in for njt_static.load_njt_static. THIS IS THE HERMETIC SEAM: it
-    returns the fixture publication parsed above, so no download, no NJT host and
-    NO MINT is ever touched."""
-    return warmup_publication
+    """Stands in for njt_static.load_njt_static. THIS IS THE HERMETIC SEAM, and it runs
+    the REAL build: what load_njt_static does once its archive is on disk,
+    asyncio.to_thread(build_njt_generation, path, degraded_members=...), over the
+    poisoned publication written to a temp file. No download, no NJT host, NO MINT.
+    Whatever the builder raises leaves this coroutine as it leaves load_njt_static; it
+    is recorded on the way out, never swallowed."""
+    call: dict = {"exception": None}
+    load_calls.append(call)
+    try:
+        return await asyncio.to_thread(
+            njt_static.build_njt_generation, POISONED_ZIP, degraded_members={}
+        )
+    except Exception as exc:
+        call["exception"] = exc
+        raise
 
 
 njt_static.load_njt_static = _injected_load
 njt_auth.is_configured = lambda env=None: True  # no credential is set or read
+# THE RETRY CLOCK, SHRUNK. main.STATIC_RETRY_S is the documented ceiling every rung of
+# STATIC_RETRY_SCHEDULE_S is capped at (warmups._rung), so 0.05 s makes the whole
+# 15/30/60/300 s schedule 0.05 s, and "it retries" is measured in a fraction of a second
+# rather than read off the source. The schedule's shape is not what this arm measures.
+main.STATIC_RETRY_S = 0.05
 
-# The njt fields backend/main.py's lifespan sets before the warmup runs.
-app.state.njt_static = {}
-app.state.njt_stops = {}
-app.state.njt_routes = []
-app.state.njt_station_routes = {}
-app.state.njt_trips = {}
-app.state.njt_stop_schedule = {}
+
+class _LogCapture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(f"{record.levelname} {record.getMessage()}")
+
+
+# The warmup logs through the "main" logger (warmups.logger): its failure line is the
+# warmup's own word that the exception reached its catch.
+warm_log = _LogCapture()
+logging.getLogger("main").addHandler(warm_log)
+
+# The njt fields backend/main.py's lifespan sets before the warmup runs, since Step 1: the
+# generations map (empty until the first assignment) and the stored status string.
+app.state.static = {}
 app.state.njt_static_status = "loading"
+state_before_warmup = dict(app.state._state)
+static_before_warmup = dict(app.state.static)
+ATTEMPTS = 3
+_MISSING = object()
 
 
 async def _drive_warmup() -> dict:
     task = asyncio.create_task(warmups._warm_njt_static(app))
-    try:
-        await asyncio.wait_for(asyncio.shield(task), timeout=30)
-    except BaseException:  # noqa: BLE001 - the task's own exception is the measurement
-        pass
-    result = {
+    loop = asyncio.get_running_loop()
+    give_up = loop.time() + 30
+
+    def failed_attempts() -> int:
+        return sum(call["exception"] is not None for call in load_calls)
+
+    while failed_attempts() < ATTEMPTS and not task.done() and loop.time() < give_up:
+        await asyncio.sleep(0.01)
+    result: dict = {
+        "failed_attempts": failed_attempts(),
         "done": task.done(),
-        "cancelled": task.cancelled(),
         "exception": task.exception() if task.done() and not task.cancelled() else None,
+        "stored_status": getattr(app.state, "njt_static_status", None),
+        "derived_status": static_refresh.njt_static_status(app.state),
+        "held": static_refresh.njt_generation(app.state),
+        "state_after": dict(app.state._state),
+        "static_after": dict(getattr(app.state, "static", None) or {}),
     }
     result["stops_response"] = await _get("/api/njt-stops")
     result["routes_response"] = await _get("/api/njt-routes")
     result["status_response"] = await _get("/api/status")
+    result["done_after_requests"] = task.done()
+    # This script ends the retry loop; nothing in the warmup would.
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
+    result["cancelled_by_this_script"] = task.cancelled()
     return result
 
 
+# The warmup's failure line also reaches stderr through the app's own log handler; flushing
+# first keeps it after the lines above when both streams go to one file.
+sys.stdout.flush()
 warm = asyncio.run(_drive_warmup())
-exc = warm["exception"]
-frames = traceback.extract_tb(exc.__traceback__) if exc is not None else []
-warm_frame = next((f for f in frames if f.filename.endswith("warmups.py")), None)
+attempt_errors = [call["exception"] for call in load_calls if call["exception"] is not None]
+first_error = attempt_errors[0] if attempt_errors else None
+first_frames = traceback.extract_tb(first_error.__traceback__) if first_error is not None else []
+build_path = [
+    f"{Path(f.filename).name}:{f.lineno} {f.name}"
+    for f in first_frames
+    if Path(f.filename).name in ("njt_static.py", "route_geometry.py")
+]
+path_names = [entry.split(" ")[-1] for entry in build_path]
+assigned_by_warmup = sorted(
+    key
+    for key in set(state_before_warmup) | set(warm["state_after"])
+    if state_before_warmup.get(key, _MISSING) is not warm["state_after"].get(key, _MISSING)
+)
+old_fields_present = sorted(
+    key
+    for key in warm["state_after"]
+    if key
+    in (
+        "njt_static",
+        "njt_stops",
+        "njt_routes",
+        "njt_station_routes",
+        "njt_trips",
+        "njt_lines",
+        "njt_stop_schedule",
+    )
+)
+WARM_FAILURE_PREFIX = (
+    "WARNING njt_static_status failed to load (cannot convert float NaN to integer); retrying in"
+)
+warm_failure_lines = [line for line in warm_log.lines if line.startswith(WARM_FAILURE_PREFIX)]
+status_body = json.loads(warm["status_response"].text)
+stops_r, routes_r = warm["stops_response"], warm["routes_response"]
 
 print()
-print(f"warmup task done            : {warm['done']}")
-print(f"warmup task cancelled       : {warm['cancelled']}")
-print(f"warmup task exception       : {type(exc).__name__}: {exc}" if exc else "no exception")
-if warm_frame:
-    print(f"   escaped the warmup at    : warmups.py:{warm_frame.lineno}  {warm_frame.line}")
-if frames:
-    print(f"   originally raised at     : {Path(frames[-1].filename).name}:{frames[-1].lineno}")
-print(f"app.state.njt_static_status : {app.state.njt_static_status!r}")
-print(f"app.state.njt_stops         : {len(app.state.njt_stops)} stops (published before the raise)")
-print(f"app.state.njt_station_routes: {len(app.state.njt_station_routes)} entries (same)")
-print(f"app.state.njt_routes        : {app.state.njt_routes} (never assigned)")
-print(f"app.state.njt_trips         : {app.state.njt_trips} (never assigned)")
-print(f"app.state.njt_stop_schedule : {app.state.njt_stop_schedule} (never assigned)")
-print(
-    f"GET /api/njt-stops          : {warm['stops_response'].status_code} "
-    f"{warm['stops_response'].text}"
-)
-print(
-    f"GET /api/njt-routes         : {warm['routes_response'].status_code} "
-    f"{warm['routes_response'].text}"
-)
-print(
-    "GET /api/status njt_static  : "
-    f"{json.loads(warm['status_response'].text).get('njt_static')!r}"
-)
-print("no retry is scheduled: the task object is finished, so nothing will ever call it again.")
+print(f"stand-in load_njt_static calls : {len(load_calls)}, each the real build_njt_generation "
+      "in asyncio.to_thread over the poisoned archive")
+print(f"attempts that raised           : {len(attempt_errors)}, every one "
+      f"{sorted({f'{type(e).__name__}: {e}' for e in attempt_errors})}")
+print("   attempt 1's raise, through  : " + " -> ".join(build_path))
+print("the warmup's own log (logger 'main'):")
+for line in warm_log.lines:
+    print(f"   {line}")
+print(f"warmup task done after {warm['failed_attempts']} failed attempts: {warm['done']}"
+      f"   (BEFORE: {BEFORE_TASK})")
+print(f"   still running after the requests below: {not warm['done_after_requests']}; "
+      f"cancelled by this script: {warm['cancelled_by_this_script']}")
+print(f"app.state.njt_static_status (stored)  : {warm['stored_status']!r}")
+print(f"static_refresh.njt_static_status      : {warm['derived_status']!r}   "
+      f"(BEFORE: {BEFORE_STATUS})")
+print(f"generation held, app.state.static     : {warm['held']!r}, {warm['static_after']!r}")
+print(f"app.state fields the warmup assigned  : {assigned_by_warmup}")
+print(f"pre-Step-1 table fields on app.state  : {old_fields_present}   (BEFORE: {BEFORE_PARTIAL})")
+print(f"GET /api/njt-stops   : {stops_r.status_code} cache-control="
+      f"{stops_r.headers.get('cache-control')!r} {stops_r.text}")
+print(f"GET /api/njt-routes  : {routes_r.status_code} cache-control="
+      f"{routes_r.headers.get('cache-control')!r} {routes_r.text}")
+print(f"GET /api/status      : njt_static {status_body.get('njt_static')!r}, "
+      f"static_archives.njt {(status_body.get('static_archives') or {}).get('njt')!r}")
+print(f"   (BEFORE: {BEFORE_ENDPOINTS})")
 
 check(
-    warm["done"] and isinstance(exc, ValueError) and str(exc) == "cannot convert float NaN to integer",
-    "the warmup task terminates with the geometry ValueError",
-    f"done={warm['done']} exception={type(exc).__name__ if exc else None}: {exc}",
+    len(attempt_errors) >= ATTEMPTS
+    and all(
+        isinstance(e, ValueError) and str(e) == "cannot convert float NaN to integer"
+        for e in attempt_errors
+    )
+    and path_names[:3]
+    == ["build_njt_generation", "generation_from_parse", "build_njt_route_shapes"]
+    and bool(build_path)
+    and build_path[-1].startswith("route_geometry.py:"),
+    "AFTER: every attempt's real build raises the geometry ValueError, out of "
+    "build_njt_generation via generation_from_parse and build_njt_route_shapes",
+    f"BEFORE: the same ValueError, raised inside the warmup itself. AFTER: "
+    f"{len(attempt_errors)} attempts raised it, through {' -> '.join(build_path)}",
 )
 check(
-    warm_frame is not None and warm_frame.lineno == build_call_line,
-    "the exception escapes at the build_njt_route_shapes call, outside the catch/retry block",
-    f"escaped at warmups.py:{warm_frame.lineno if warm_frame else None}, "
-    f"try/except spans {try_line}-{except_line}",
+    len(warm_failure_lines) >= 1,
+    "AFTER: the ValueError lands in the warmup's catch: the warmup logs the failed load "
+    "with the builder's message and a scheduled retry",
+    f"BEFORE: it escaped the warmup, outside the catch/retry block. AFTER: {warm_failure_lines}",
 )
 check(
-    app.state.njt_static_status == "loading",
-    'the status string is still "loading" after the task has died',
-    f"status={app.state.njt_static_status!r}",
+    warm["failed_attempts"] >= ATTEMPTS
+    and not warm["done"]
+    and not warm["done_after_requests"]
+    and warm["exception"] is None
+    and warm["cancelled_by_this_script"],
+    f"AFTER: the warmup task is NOT done after {ATTEMPTS} failed attempts: it retries "
+    "(_fail_and_wait) until this script cancels it",
+    f"BEFORE: {BEFORE_TASK}. AFTER: done={warm['done']} after "
+    f"{warm['failed_attempts']} failed attempts, cancelled by this script="
+    f"{warm['cancelled_by_this_script']}",
 )
 check(
-    warm["stops_response"].status_code == 503
-    and json.loads(warm["status_response"].text).get("njt_static") == "loading",
-    "the endpoints keep answering 503 'still loading' and /api/status agrees, forever",
-    f"njt-stops={warm['stops_response'].status_code}, "
-    f"status.njt_static={json.loads(warm['status_response'].text).get('njt_static')!r}",
+    warm["derived_status"] == "failed" and warm["stored_status"] == "failed",
+    'AFTER: the derived status reads "failed", not "loading"',
+    f"BEFORE: {BEFORE_STATUS}. AFTER: static_refresh.njt_static_status="
+    f"{warm['derived_status']!r} (stored {warm['stored_status']!r})",
 )
 check(
-    len(app.state.njt_stops) > 0 and app.state.njt_routes == [] and app.state.njt_trips == {},
-    "partial application state was published before the failed construction",
-    f"{len(app.state.njt_stops)} stops live while routes/trips/schedule stayed empty",
+    stops_r.status_code == 200
+    and stops_r.json() == []
+    and stops_r.headers.get("cache-control") == "no-cache"
+    and routes_r.status_code == 200
+    and routes_r.json() == []
+    and routes_r.headers.get("cache-control") == "no-cache"
+    and status_body.get("njt_static") == "failed",
+    "AFTER: /api/njt-stops and /api/njt-routes answer [] under no-cache, and /api/status "
+    "njt_static agrees: failed",
+    f"BEFORE: {BEFORE_ENDPOINTS}. AFTER: njt-stops {stops_r.status_code} {stops_r.text} "
+    f"({stops_r.headers.get('cache-control')}), njt-routes {routes_r.status_code} "
+    f"{routes_r.text} ({routes_r.headers.get('cache-control')}), status.njt_static="
+    f"{status_body.get('njt_static')!r}",
 )
+check(
+    warm["held"] is None
+    and "njt" not in warm["static_after"]
+    and warm["state_after"].get("static") is state_before_warmup["static"]
+    and static_before_warmup == warm["static_after"] == {}
+    and assigned_by_warmup == ["njt_static_status"]
+    and old_fields_present == [],
+    "AFTER: no generation is held and nothing else on app.state was assigned, so no partial "
+    "table is published",
+    f"BEFORE: {BEFORE_PARTIAL}. AFTER: app.state.static={warm['static_after']!r}, fields "
+    f"assigned={assigned_by_warmup}, pre-Step-1 table fields present={old_fields_present}",
+)
+
+
+# ---------------------------------------------------------------------------
+# Half (b) step 8: the same publication offered to a running process's refresh.
+# ---------------------------------------------------------------------------
+rule("F09 (b3)  since Step 1: the same publication as a refresh candidate (check_njt)")
+
+BEFORE_REFRESH = "no refresh existed: NJ Transit's static loaded once per process (F07)"
+# The fixture's own recorded instant (the capture the golden decode is taken at), inside
+# the fixture's service span, so the calendar gate judges the same day on every run.
+REFRESH_NOW = json.loads((FIXTURES / "njt_tu_expected.json").read_text())["now"]
+# A refresh writes its stage beside the cache file and renames it over the cache only on a
+# promotion, so the cache path is pointed into the scratch directory.
+njt_static.NJT_STATIC_ZIP = SCRATCH / "cache" / "gtfs_njt.zip"
+CLEAN_ZIP = SCRATCH / "clean_gtfs_njt.zip"
+CLEAN_ZIP.write_bytes(archive_bytes(members))
+held_live = static_refresh.assign_njt(
+    app, njt_static.build_njt_generation(CLEAN_ZIP, clock=lambda: REFRESH_NOW), now=REFRESH_NOW
+)
+
+# THE GATES ALONE, on a stage of their own: they pass the candidate, so a refusal below is
+# the builder's raise (5.1 item 40) and not a gate's.
+gate_stage = SCRATCH / "gate_stage.zip"
+gate_stage.write_bytes(POISONED_RAW)
+try:
+    njt_static.refresh_gates(gate_stage, POISONED_RAW, held_live, now=REFRESH_NOW)
+    gate_verdict = "passed"
+except static_shared.StaticValidationError as exc:
+    gate_verdict = f"refused: {exc}"
+
+fetches: list = []
+
+
+async def _fetch_poisoned(borrowed):
+    """getGTFS's stand-in: the poisoned bytes, no socket."""
+    fetches.append(borrowed)
+    return POISONED_RAW
+
+
+async def _no_sleep(_seconds: float) -> None:
+    await asyncio.sleep(0)
+
+
+refresh_io = static_refresh.RefreshIO(
+    clock=lambda: REFRESH_NOW,
+    # A placeholder the injected fetch ignores: it is no NJ Transit token and it never
+    # leaves this process. check_njt defers without something to borrow.
+    borrow=lambda: njt_auth.BorrowedToken("placeholder-not-a-token", 0),
+    fetch=_fetch_poisoned,
+    memory=lambda: {"vm_rss_kb": None, "vm_hwm_kb": None},
+    rand=lambda: 0.5,
+    sleep=_no_sleep,
+)
+refresh_record = static_refresh.ArchiveRefresh()
+state_before_check = dict(app.state._state)
+static_before_check = dict(app.state.static)
+outcome = asyncio.run(
+    static_refresh.check_njt(app, refresh_record, static_refresh.TIMER, refresh_io)
+)
+state_after_check = dict(app.state._state)
+assigned_by_check = sorted(
+    key
+    for key in set(state_before_check) | set(state_after_check)
+    if state_before_check.get(key, _MISSING) is not state_after_check.get(key, _MISSING)
+)
+cache_dir = njt_static.NJT_STATIC_ZIP.parent
+cache_left = sorted(p.name for p in cache_dir.iterdir()) if cache_dir.exists() else []
+served_stops = asyncio.run(_get("/api/njt-stops"))
+served_routes = asyncio.run(_get("/api/njt-routes"))
+
+print(f"live generation        : built from the clean fixture, {len(held_live.stops)} stops, "
+      f"{len(held_live.routes)} routes, content {held_live.identity.content[:12]}")
+print(f"candidate              : the poisoned publication of (b2), content "
+      f"{(static_shared.archive_content_digest(POISONED_RAW) or '')[:12]}")
+print(f"njt_static.refresh_gates on the candidate alone: {gate_verdict}")
+print(f"check_njt outcome      : {outcome!r}   (BEFORE: {BEFORE_REFRESH})")
+print(f"   last_refresh_error  : {refresh_record.last_refresh_error!r}, consecutive_failures "
+      f"{refresh_record.consecutive_failures}, getGTFS stand-in calls {len(fetches)}")
+print(f"generation held after  : the same object as before: "
+      f"{app.state.static.get('njt') is held_live}")
+print(f"app.state fields the check assigned: {assigned_by_check}")
+print(f"cache directory after  : {cache_left} (the stage removed, the cache never written)")
+print(f"GET /api/njt-stops     : {served_stops.status_code}, {len(served_stops.json())} stops, "
+      f"cache-control={served_stops.headers.get('cache-control')!r}")
+print(f"GET /api/njt-routes    : {served_routes.status_code}, {len(served_routes.json())} routes")
+
+check(
+    gate_verdict == "passed",
+    "AFTER: every refresh gate passes the poisoned candidate: the parsers still accept nan, "
+    "so what refuses it is the builder",
+    f"BEFORE: {BEFORE_REFRESH}. AFTER: njt_static.refresh_gates {gate_verdict}",
+)
+check(
+    outcome == "refused"
+    and refresh_record.last_check == "refused"
+    and refresh_record.last_refresh_error == "ValueError"
+    and refresh_record.consecutive_failures == 1
+    and len(fetches) == 1,
+    'AFTER: a refresh offered the same publication reads "refused", the builder\'s '
+    "ValueError its recorded reason (5.1 item 40)",
+    f"BEFORE: {BEFORE_REFRESH}. AFTER: outcome={outcome!r}, last_refresh_error="
+    f"{refresh_record.last_refresh_error!r}, consecutive_failures="
+    f"{refresh_record.consecutive_failures}",
+)
+check(
+    app.state.static.get("njt") is held_live
+    and static_before_check == dict(app.state.static)
+    and assigned_by_check == []
+    and cache_left == [],
+    "AFTER: the refusal keeps the live generation, the same object, assigns nothing else on "
+    "app.state and writes no cache file",
+    f"BEFORE: {BEFORE_REFRESH}. AFTER: same object={app.state.static.get('njt') is held_live}, "
+    f"fields assigned={assigned_by_check}, cache directory={cache_left}",
+)
+check(
+    served_stops.status_code == 200
+    and len(served_stops.json()) == len(held_live.stops) > 0
+    and served_routes.status_code == 200
+    and len(served_routes.json()) == len(held_live.routes) > 0,
+    "AFTER: the endpoints keep serving the live generation's stations and lines",
+    f"BEFORE: {BEFORE_REFRESH}. AFTER: njt-stops {served_stops.status_code} with "
+    f"{len(served_stops.json())} stops, njt-routes {served_routes.status_code} with "
+    f"{len(served_routes.json())} routes",
+)
+shutil.rmtree(SCRATCH, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -927,9 +1335,16 @@ if failed:
 
 print()
 print(
-    "DISPOSITION: PARTLY VERIFIED. Both halves reproduce (HTTP 200 with lat:null from the real "
-    "app; ValueError: cannot convert float NaN to integer kills the real NJT warmup task while "
-    "its status stays 'loading'), but Leaflet coerces null to zero only for a null LONGITUDE: a "
-    "null LATITUDE yields a null LatLng that throws when projected, and inf raises OverflowError "
-    "rather than ValueError."
+    f"DISPOSITION: PARTLY VERIFIED, THE NJ TRANSIT WARMUP HALF FIXED ({BRANCH}). The rest still "
+    "reproduces: HTTP 200 with lat:null from the real app, nan/inf/-inf accepted by the subway "
+    "and NJT parsers, and ValueError: cannot convert float NaN to integer from the real NJT "
+    "geometry builder (inf raises OverflowError rather than ValueError); Leaflet coerces null "
+    "to zero only for a null LONGITUDE, while a null LATITUDE yields a null LatLng that throws "
+    "when projected. FIXED: BEFORE (e96e4cc) that ValueError escaped the real NJT warmup at "
+    "warmups.py:463, outside its catch/retry block, ending the task with 164 stops published "
+    "and the status 'loading' forever. AFTER, the builder runs inside load_njt_static in the "
+    "warmup's try: the raise is a failed attempt the warmup retries, the status reads "
+    "'failed', no generation is held and nothing is published (/api/njt-stops and "
+    "/api/njt-routes serve [] under no-cache), and a refresh offered the same publication "
+    "reads 'refused' and keeps the live generation."
 )

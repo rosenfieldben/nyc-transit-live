@@ -1053,18 +1053,30 @@ def test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines(
         assert "trains" in app.get("/api/njt-trains")
         assert app.status()["njt_static"] == "ready"
 
-    # THE HEAL IS A LATER START, NOT THIS PROCESS: warmups._warm_njt_static returns once
-    # the group is ready and never re-downloads, so the good publication is picked up by
-    # the next lifetime, over an archive aged past the refresh threshold.
+    # THE HEAL IS A LATER START HERE, because each lifetime of this tier lasts seconds: a
+    # running process re-checks NJ Transit since Release 2, Step 1, but its refresh worker's
+    # first check comes one timer period, six hours, after the cold start's assignment. So
+    # the good publication is picked up by the next lifetime, over an archive aged past
+    # the refresh threshold.
     harness.age_archives()
     harness.sim.set_publication("njt", "good")
     with harness.launch() as app:
+        # THE GENERATION HELD, NOT last_promoted_at: since Release 2, Step 1 that is the
+        # instant the held generation was assigned (the design's 3.5), set as soon as the
+        # cached archive is, so it no longer says a download was promoted. A generation
+        # whose lines draw does.
         app.await_status(
-            lambda s: s["static_archives"].get("njt", {}).get("last_promoted_at") is not None,
+            lambda s: (
+                (s["static_archives"].get("njt", {}).get("generation") or {}).get(
+                    "degraded_members"
+                )
+                == {}
+            ),
             "the good publication to be promoted over the archive without lines",
         )
         app.await_status(lambda s: s["njt_static"] == "ready", "NJ Transit on it")
         assert app.status()["static_archives"]["njt"]["degraded_members"] == {}
+        good = app.status()["static_archives"]["njt"]["generation"]["sha256"]
         lines = app.get("/api/njt-routes")
         assert lines, "a good publication draws its lines"
 
@@ -1077,7 +1089,13 @@ def test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines(
         )
         app.await_status(lambda s: s["njt_static"] == "ready", "the cache to keep serving")
         entry = app.status()["static_archives"]["njt"]
-        assert entry["last_promoted_at"] is None
+        # NO DOWNLOAD REPLACED THE CACHE: the generation held is the good publication the
+        # last lifetime promoted, built from the cache at this start. Until Release 2, Step 1
+        # last_promoted_at was the instant of a download's rename and read null here; it is
+        # the instant the held generation was assigned now (the design's 3.5), so the claim
+        # is read from the generation itself.
+        assert entry["generation"]["sha256"] == good
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert entry["last_download_error"] == f"invalid archive: {absent}"
         assert entry["degraded_members"] == {}
         assert app.get("/api/njt-routes") == lines, "the lines riders had keep drawing"
@@ -1116,12 +1134,19 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
     harness.age_archives()
     harness.sim.set_publication("njt", "good")
     with harness.launch() as app:
+        # The generation held, not last_promoted_at, as in the test above (3.5).
         app.await_status(
-            lambda s: s["static_archives"].get("njt", {}).get("last_promoted_at") is not None,
+            lambda s: (
+                (s["static_archives"].get("njt", {}).get("generation") or {}).get(
+                    "degraded_members"
+                )
+                == {}
+            ),
             "the good publication to be promoted at the next start",
         )
         app.await_status(lambda s: s["njt_static"] == "ready", "NJ Transit on it")
         assert app.status()["static_archives"]["njt"]["degraded_members"] == {}
+        good = app.status()["static_archives"]["njt"]["generation"]["sha256"]
         lines = app.get("/api/njt-routes")
         assert lines, "a good publication draws its lines"
         assert sorted(stop["id"] for stop in app.get("/api/njt-stops")) == stations
@@ -1135,7 +1160,10 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
         )
         app.await_status(lambda s: s["njt_static"] == "ready", "the cache to keep serving")
         entry = app.status()["static_archives"]["njt"]
-        assert entry["last_promoted_at"] is None
+        # No download replaced the cache: the held generation is the good one, read from
+        # the generation as in the test above (last_promoted_at redefined, 3.5).
+        assert entry["generation"]["sha256"] == good
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert entry["last_download_error"].startswith(
             "invalid archive: shapes.txt is not readable"
         )
@@ -1210,6 +1238,57 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
         )
         assert entry["degraded_members"] == {}
         assert _railroad_index(app, "LIRR") == index, "the index riders had keeps serving"
+
+
+def test_njt_refresh_beside_both_pollers_spends_no_mint(harness):
+    """A REFRESH IN A RUNNING PROCESS, BESIDE BOTH NJ TRANSIT POLLERS (Release 2, Step 1; the
+    design's 4.8), the simulator's mint count asserted.
+
+    The refresh worker's timer is compressed to 4 s (NJT_REFRESH_PERIOD_S, C6), so the real
+    backend process runs refresh checks against the simulator's getGTFS while the trains
+    poller and the alerts poller post on the same token every 2 s. A refresh BORROWS the
+    token the pollers are served and never mints (3.4): across the checks the simulator
+    still counts the one getToken POST the cold start sent, and each check reads the
+    publication it already holds as unchanged, by content, whatever the zip's bytes.
+
+    Hermetic counterparts: backend/tests/test_static_generation.py's token cases, and the
+    budget witness docs/reviews/audit-2026-10-12/a06_njt_refresh_budget.py.
+    """
+    harness.sim.set_publication("njt", "good")
+    with harness.launch(NJT_REFRESH_PERIOD_S="4") as app:
+        app.await_status(lambda s: s["njt_static"] == "ready", "NJ Transit on a cold start")
+        app.await_status(
+            lambda s: s["feeds"].get("njt", {}).get("fetched_at") is not None,
+            "the trains poller's first decode",
+        )
+        fetched = harness.sim.await_fetched("njt", 1)
+        assert harness.sim.mint_requests() == 1, "the cold start's one mint"
+        status = app.await_status(
+            lambda s: (
+                s["static_archives"]["njt"]["last_check_trigger"] == "timer"
+                and s["static_archives"]["njt"]["last_check"] == "unchanged"
+            ),
+            "a refresh check at the compressed timer",
+        )
+        first = status["static_archives"]["njt"]["last_checked_at"]
+        app.await_status(
+            lambda s: (
+                (s["static_archives"]["njt"]["last_checked_at"] or 0) > first
+                and s["static_archives"]["njt"]["last_check"] == "unchanged"
+            ),
+            "a second refresh check",
+        )
+        assert harness.sim.await_fetched("njt", fetched + 2) >= fetched + 2, (
+            "each check downloads the publication: it is NJ Transit's only comparison"
+        )
+        entry = app.status()["static_archives"]["njt"]
+        assert harness.sim.mint_requests() == 1, (
+            "a refresh borrows the pollers' token and never mints, got "
+            f"{harness.sim.mint_requests()} getToken POSTs"
+        )
+        assert entry["consecutive_failures"] == 0
+        assert entry["generation"]["content"] is not None
+        assert entry["next_check_at"] > entry["last_checked_at"]
 
 
 def test_njt_token_expiry_costs_exactly_one_extra_mint(harness):

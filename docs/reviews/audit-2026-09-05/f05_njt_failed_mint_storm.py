@@ -60,6 +60,20 @@ has accepted, because the same branch stopped a fresh token (never accepted, min
 moments ago) from buying one (the next would be refused the same way); a token
 minted within the attempt is that case, A2's second line, at one mint.
 
+AMENDED ON claude/release2-step1-njt-refresh (Release 2, Step 1; the design's 6.1), and
+no number moved. NJ Transit's tables left app.state for ONE frozen generation,
+app.state.static["njt"], and its status is now DERIVED from it
+(static_refresh.njt_static_status): "ready" exactly when a generation is held, else the
+stored "failed" or "not-configured", else "loading". So the feed poller's gate reads
+the generation, and a stored "ready" beside none opens nothing. Section C's drives now
+hold what production holds: a "ready" drive holds a generation with the same tables the
+seeding wrote before (one stop, no trips), the three not-ready drives hold none beside
+the stored string the warmup writes, and every warmup drive starts cold, with none
+held. C4's stand-in returns a generation built by the real
+njt_static.generation_from_parse from the same parse it used to return, because
+load_njt_static returns a generation (or None) now. The status C1, C2 and C4 report is
+the derived one, read where the poller reads it.
+
 SO EVERY NUMBER BELOW IS NOW A BEFORE AND AN AFTER, measured the same way, and
 the script fails if the AFTER stops holding. The "before" figures are not
 retyped from the audit: they are the count of scheduled attempts the same drive
@@ -193,6 +207,8 @@ import main as main_module  # noqa: E402
 import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
 import pollers  # noqa: E402
+import static_refresh  # noqa: E402
+import static_shared  # noqa: E402
 import warmups  # noqa: E402
 from feeds import alerts as alerts_feed  # noqa: E402
 
@@ -735,6 +751,39 @@ async def section_fanout() -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
+def seeded_njt_generation() -> njt_static.NjtGeneration:
+    """The tables a "ready" drive holds, as the one generation the poller now takes
+    (amended on claude/release2-step1-njt-refresh). The same tables seed_feed_cache wrote
+    to app.state before, one stop and no trips, and nothing else; built whole here rather
+    than through the parse, so the poller sees exactly these and no derivation of them.
+    The identity is of bytes this script names, because no archive is involved."""
+    return njt_static.NjtGeneration(
+        identity=static_shared.archive_identity("njt", b"f05-seeded-tables", built_at=0.0),
+        stops={"109": {}},
+        station_routes={},
+        routes=[],
+        trips={},
+        lines={},
+        stop_schedule={},
+        calendar=njt_static.ServiceCalendar(added=frozenset(), weekly=()),
+    )
+
+
+def hold_njt_generation(app, generation: njt_static.NjtGeneration | None) -> None:
+    """Hold `generation` the way readers take it, or hold none when it is None.
+
+    Through static_refresh.assign_njt, the one statement production assigns by, at the
+    seeded fetched_at rather than the wall clock, so no timeline here reads today's date.
+    Dropping is a pop, because main_module.app's state outlives each drive and a drive
+    that must start with none held cannot inherit the last section's."""
+    if generation is not None:
+        static_refresh.assign_njt(app, generation, now=1000.0)
+        return
+    static = getattr(app.state, "static", None)
+    if static is not None:
+        static.pop(static_refresh.NJT, None)
+
+
 def seed_feed_cache() -> dict:
     app = main_module.app
     app.state.feed_cache = {"njt": cache_module._fresh_entry()}
@@ -746,8 +795,10 @@ def seed_feed_cache() -> dict:
         error=None,
         systems={"njt": {"fetched_at": 1000.0, "ok": True, "retained_since": None, "routes": None}},
     )
-    app.state.njt_stops = {"109": {}}
-    app.state.njt_trips = {}
+    # BEFORE: app.state.njt_stops = {"109": {}} and app.state.njt_trips = {}. AFTER
+    # (claude/release2-step1-njt-refresh): those fields are gone, so the same two tables
+    # are held as the generation the poller takes once per poll.
+    hold_njt_generation(app, seeded_njt_generation())
     app.state.njt_arrivals = {}
     app.state.njt_feed_health = None
     return entry
@@ -766,7 +817,17 @@ async def drive_feed_poller(polls: int, status: str, mint_response: tuple[int, b
     install(fake)
     app = main_module.app
     entry = seed_feed_cache()
+    # THE GATE IS THE GENERATION NOW (amended on claude/release2-step1-njt-refresh).
+    # BEFORE: the tables were seeded beside every status and the stored string alone
+    # opened or shut the poll. AFTER: the status is derived from the generation, so the
+    # two cannot disagree: "ready" is the seeded generation held, and "failed",
+    # "loading" and "not-configured" are none held beside the stored string the warmup
+    # writes. What the poller's gate reads is read back and reported, so a drive whose
+    # set-up missed the state it names cannot pass for one that reached it.
+    if status != "ready":
+        hold_njt_generation(app, None)
     app.state.njt_static_status = status
+    gate = static_refresh.njt_static_status(app.state)
     before = cache.mint_requests
     try:
         for i in range(polls):
@@ -777,7 +838,7 @@ async def drive_feed_poller(polls: int, status: str, mint_response: tuple[int, b
         uninstall()
     return {
         "polls": polls,
-        "status": status,
+        "status": gate,
         "getToken_posts": fake.token_posts,
         "cache_delta": cache.mint_requests - before,
         "error": entry["error"],
@@ -847,6 +908,11 @@ async def drive_warmup(max_attempts: int, mint_response: tuple[int, bytes]) -> d
     fake = FakeRailData(mint=mint_response, clock=clock)
     install(fake)
     app = main_module.app
+    # A COLD START, none held (amended on claude/release2-step1-njt-refresh). BEFORE: the
+    # stored "loading" was the whole of it. AFTER: the status is derived from the
+    # generation, and a drive that inherited an earlier section's would read "ready"
+    # through a warmup that is failing.
+    hold_njt_generation(app, None)
     app.state.njt_static_status = "loading"
     delays: list[float] = []
     real_sleep = asyncio.sleep
@@ -878,7 +944,7 @@ async def drive_warmup(max_attempts: int, mint_response: tuple[int, bytes]) -> d
         "getToken_posts": fake.token_posts,
         "cache_delta": cache.mint_requests - before,
         "delays": delays,
-        "status": app.state.njt_static_status,
+        "status": static_refresh.njt_static_status(app.state),
         "attempts": len(delays),
         "elapsed_s": clock.now,
         "gaps": fake.gaps(),
@@ -893,17 +959,34 @@ async def drive_warmup_to_ready() -> dict:
     fake = FakeRailData(mint=(500, REAL_500))
     install(fake)
     app = main_module.app
+    # A COLD START, none held, as in drive_warmup: so a "ready" read at the end is the
+    # warmup's own assignment and nothing an earlier section left behind.
+    hold_njt_generation(app, None)
     app.state.njt_static_status = "loading"
 
+    # THE STAND-IN RETURNS A GENERATION (amended on claude/release2-step1-njt-refresh).
+    # BEFORE: it returned this parse, and the warmup's builders made the tables from it.
+    # AFTER: load_njt_static builds the generation itself and returns it (or None), so the
+    # stand-in returns what the real derivation builds from the same parse.
+    parse = {
+        "stops": {"109": {"stop_id": "109", "name": "Newark Penn", "lat": 40.7, "lon": -74.2}},
+        "routes": {},
+        "trips": {},
+        "stop_times": {},
+        "shapes": {},
+        "calendar_dates": {},
+    }
+    loaded = njt_static.generation_from_parse(
+        parse,
+        identity=static_shared.archive_identity("njt", b"f05-stand-in-load", built_at=0.0),
+        calendar=njt_static.ServiceCalendar(
+            added=frozenset(day for days in parse["calendar_dates"].values() for day in days),
+            weekly=(),
+        ),
+    )
+
     async def successful_load(*_args, **_kwargs):
-        return {
-            "stops": {"109": {"stop_id": "109", "name": "Newark Penn", "lat": 40.7, "lon": -74.2}},
-            "routes": {},
-            "trips": {},
-            "stop_times": {},
-            "shapes": {},
-            "calendar_dates": {},
-        }
+        return loaded
 
     try:
         with unittest.mock.patch.object(njt_static, "load_njt_static", successful_load):
@@ -916,7 +999,9 @@ async def drive_warmup_to_ready() -> dict:
         uninstall()
     return {
         "done": task.done(),
-        "status": app.state.njt_static_status,
+        # Derived from the generation held, where the poller reads it (BEFORE: the stored
+        # string, which the warmup still writes beside its assignment).
+        "status": static_refresh.njt_static_status(app.state),
         "getToken_posts": fake.token_posts,
     }
 
@@ -1039,11 +1124,17 @@ async def section_consumers() -> dict:
         ready["getToken_posts"] == 1 and ready["cache_delta"] == 1,
         f"{ready['getToken_posts']} POSTs over {ready['polls']} polls (before the fix: 3)",
     )
+    # Amended on claude/release2-step1-njt-refresh: the gate is derived from the
+    # generation now, so the check also reads back that each drive's gate stood in the
+    # state it names (no generation held) before the zero POSTs are credited to it.
     check(
         "C2 the njt_static_status gate blocks the poller entirely when not ready",
         failed["getToken_posts"] == 0
         and loading["getToken_posts"] == 0
-        and notconf["getToken_posts"] == 0,
+        and notconf["getToken_posts"] == 0
+        and [r["status"] for r in (failed, loading, notconf)]
+        == ["failed", "loading", "not-configured"],
+        f"gate read {[r['status'] for r in (failed, loading, notconf)]}",
     )
     check(
         "C2 and /api/status says a cooldown rather than a credential problem",

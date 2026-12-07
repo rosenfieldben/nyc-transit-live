@@ -62,12 +62,29 @@ discarded it on attempt 1, and attempt 2 downloaded. The arm itself is pinned si
 by the unit tests (backend/tests/test_njt_static.py), on a cache that rots after its
 check, the one way a load can still meet bytes its check did not see.
 
+SINCE RELEASE 2, STEP 1 (docs/design/static-refresh.md section 6.1), where this script
+reads changed and what it asserts did not. NJ Transit's tables are ONE generation,
+app.state.static["njt"] (njt_static.NjtGeneration), assigned by static_refresh.assign_njt;
+the njt_static group state is derived from it ("ready" exactly when one is held); and
+load_njt_static returns that generation, or None on a failure, where it returned the
+parse dict ({} on a failure). So each drive starts with no generation held, the wrapper
+counts the stations and route lines of the generation the load returned, and the
+checks that name an archive also compare the generation readers hold with it, by its
+identity's sha256. /api/status's static_archives.njt last_promoted_at is REDEFINED: the
+instant the held generation was assigned (its promoted_at), null only when none is held.
+So the checks that read it as "a download was promoted in this process" read
+static_shared.archive_status()["njt"]["last_promoted_at"] instead, which is still the
+rename instant of this process's last download and None with none, and they assert
+/api/status's field at its new meaning beside it (BEFORE: null; AFTER: the held
+generation's promoted_at).
+
 WHAT IS PRODUCTION CODE HERE (unmodified, called as the app calls it):
   * warmups._warm_njt_static: the real retry loop, its `except Exception` arm,
-    _fail_and_wait, _retry_delay (main.STATIC_RETRY_SCHEDULE_S) and the group status
-    it publishes.
+    _fail_and_wait, _retry_delay (main.STATIC_RETRY_SCHEDULE_S), the one assignment
+    (static_refresh.assign_njt) and the group status it publishes.
   * njt_static.load_njt_static: the cached-archive validity test, the freshness test,
-    _download_zip, _parse_zip and the residual arm under the parse.
+    _download_zip, build_njt_generation (the parse and the six builders, in a worker
+    thread) and the residual arm under the build.
   * The staged publication path: njt_static._download_zip ->
     static_shared.staged_fetch -> njt_static._download_via_token (real) ->
     static_shared.validate_archive -> njt_static.validate_njt_publication, then
@@ -76,7 +93,9 @@ WHAT IS PRODUCTION CODE HERE (unmodified, called as the app calls it):
   * njt_static._parse_open and its shapes.txt parse, reached through the load.
   * The served surfaces, through the real ASGI app (httpx.ASGITransport, no
     lifespan): GET /api/njt-stops, GET /api/njt-routes and GET /api/status (its
-    njt_static group state and its static_archives.njt record).
+    njt_static group state and its static_archives.njt record), all three reading the
+    generation held; beside them static_shared.archive_status()["njt"], the download
+    record /api/status's entry is built on, and the generation itself.
 
 WHAT IS INJECTED (and nothing else):
   1. DATA_DIR points at a fresh temp directory before any backend import, so the NJT
@@ -171,8 +190,9 @@ HERMETIC: _hermetic.contain() before the first backend import and _hermetic.veri
 after; every socket connect and DNS lookup raises (the count is printed and must be
 zero); no credential, no mint, no network, no NJ Transit host. Deterministic: the
 service-date clock is fixed (item 4), the jitter is seeded, the moved clock is real
-time plus offsets the drive sets, and no wall-clock instant reaches a check or a
-printed number. Runs in a few seconds.
+time plus offsets the drive sets, and no wall-clock instant reaches a printed number
+or a check's value: the checks that read a promotion instant ask only whether there is
+one, or whether two are the same instant. Runs in a few seconds.
 
 RUN IT (from the repository root):
 
@@ -256,6 +276,7 @@ import env_seams  # noqa: E402
 import httpx  # noqa: E402
 import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
+import static_refresh  # noqa: E402
 import static_shared  # noqa: E402
 
 _hermetic.verify()
@@ -554,20 +575,25 @@ async def _load_at_fixed_now(*args, **kwargs):
     and the drive's clock offset when it started."""
     kwargs.setdefault("now", FIXED_NOW)
     record: dict = {
-        "at": CLOCK.offset, "downloads": 0, "raised": None, "stops": None, "shapes": None
+        "at": CLOCK.offset, "downloads": 0, "raised": None, "stations": None, "lines": None
     }
     ATTEMPTS.append(record)
     before = UPSTREAM.requests
     try:
-        data = await _REAL_LOAD(*args, **kwargs)
+        generation = await _REAL_LOAD(*args, **kwargs)
     except BaseException as exc:
         record["raised"] = exc
         raise
     finally:
         record["downloads"] = UPSTREAM.requests - before
-    record["stops"] = len(data.get("stops") or {})
-    record["shapes"] = len(data.get("shapes") or {})
-    return data
+    # Since Release 2, Step 1 the load returns an NjtGeneration, or None on a failure,
+    # where it returned the parse dict ({} on a failure). The generation keeps no shapes
+    # table (the whole parse is gone), so its route lines are counted where the parse's
+    # shapes were, and its stations where the parse's stops were.
+    if generation is not None:
+        record["stations"] = len(generation.stops)
+        record["lines"] = len(generation.routes)
+    return generation
 
 
 njt_static.load_njt_static = _load_at_fixed_now
@@ -598,12 +624,10 @@ def reset_world(cache: bytes | None = None, *, keep_cache: bool = False) -> None
         for orphan in CACHE.parent.glob("*.part"):
             orphan.unlink()
     static_shared.reset_archive_status()
-    APP.state.njt_static = {}
-    APP.state.njt_stops = {}
-    APP.state.njt_routes = []
-    APP.state.njt_station_routes = {}
-    APP.state.njt_trips = {}
-    APP.state.njt_stop_schedule = {}
+    # Since Release 2, Step 1 NJ Transit's tables live only in the generation, and the
+    # group state is derived from it, so a start holds none: the lifespan's empty map.
+    # The old app.state.njt_* tables are read by nothing now and are not set.
+    APP.state.static = {}
     APP.state.njt_static_status = "loading"
     ATTEMPTS.clear()
     LOG.drain()
@@ -662,7 +686,15 @@ async def drive(
     routes = await _get("/api/njt-routes")
     status = (await _get("/api/status")).json()
     cached = CACHE.read_bytes() if CACHE.exists() else None
+    # The generation readers hold (taken once, by the readers' own accessor), and the
+    # download record /api/status's entry is built on: since Release 2, Step 1 that
+    # entry's last_promoted_at is the held generation's assignment instant, and the
+    # record's is still the rename instant of this process's last download.
+    held = static_refresh.njt_generation(APP.state)
     return {
+        "held": None if held is None else held.identity.sha256[:16],
+        "held_promoted_at": None if held is None else held.identity.promoted_at,
+        "record": static_shared.archive_status().get("njt") or {},
         "attempts": [dict(a) for a in ATTEMPTS],
         "downloads": UPSTREAM.requests - downloads_before,
         "delays": delays,
@@ -683,7 +715,25 @@ def outcome(a: dict) -> str:
     exc = a["raised"]
     if exc is not None:
         return f"raised {type(exc).__module__}.{type(exc).__qualname__}: {exc}"
-    return f"returned {a['stops']} stops, {a['shapes']} shapes"
+    if a["stations"] is None:
+        return "returned None"
+    return f"returned a generation of {a['stations']} stations, {a['lines']} route lines"
+
+
+def promoted_word(at: object) -> str:
+    """A promotion instant as printed: whether there is one, never its value (the moved
+    clock is real time plus an offset, so the value is not deterministic)."""
+    return "set" if at is not None else "None"
+
+
+def is_assignment_instant(result: dict) -> bool:
+    """Whether /api/status's last_promoted_at is the held generation's promoted_at, the
+    field's meaning since Release 2, Step 1 (None == None where none is held)."""
+    return result["archive"].get("last_promoted_at") == result["held_promoted_at"]
+
+
+def assignment_word(result: dict) -> str:
+    return "equal" if is_assignment_instant(result) else "NOT equal"
 
 
 def show(result: dict) -> None:
@@ -711,10 +761,17 @@ def show(result: dict) -> None:
     print(f"    warmup still retrying when stopped: {result['still_retrying']}")
     print(f"    GET /api/status njt_static        : {result['njt_static']!r}")
     print(f"    GET /api/status static_archives.njt: "
-          f"last_promoted_at={'set' if result['archive'].get('last_promoted_at') else None}"
+          f"last_promoted_at={promoted_word(result['archive'].get('last_promoted_at'))}"
           f"  last_download_error={result['archive'].get('last_download_error')!r}"
           f"  failed_downloads={result['archive'].get('failed_downloads')}"
           f"  degraded_members={sorted(result['archive'].get('degraded_members') or {})}")
+    print(f"      (its last_promoted_at since Release 2, Step 1: the held generation's "
+          f"assignment instant, {assignment_word(result)} to that generation's promoted_at)")
+    print(f"    static_shared archive record      : "
+          f"last_promoted_at={promoted_word(result['record'].get('last_promoted_at'))} "
+          f"(the rename instant of this process's last download)")
+    print(f"    generation held                   : "
+          f"{'none' if result['held'] is None else 'sha256 ' + result['held']}")
     print(f"    GET /api/njt-stops                : HTTP {result['stops_status']}, "
           f"{result['stations']} stations")
     print(f"    GET /api/njt-routes               : HTTP {result['routes_status']}, "
@@ -895,15 +952,20 @@ async def amain() -> int:
         f"{bad['stations']} of {good_stations} stations, {bad['route_lines']} route lines",
         "BEFORE: 0 of 164 stations, NJ Transit 'failed'",
     )
+    # "Promoted" is the download record's rename instant: since Release 2, Step 1
+    # /api/status's last_promoted_at is the held generation's assignment instant, set
+    # whenever one is held, so it no longer says a download was promoted.
     check(
-        bad["archive"].get("last_promoted_at") is not None
+        bad["record"].get("last_promoted_at") is not None
         and bad["archive"].get("last_download_error") is None
-        and bad["cache"] == digest(DAMAGED),
+        and bad["cache"] == digest(DAMAGED)
+        and bad["held"] == digest(DAMAGED),
         "the publication was promoted and is the cache (it is servable, so promoting it is "
-        "right)",
-        f"promoted={'yes' if bad['archive'].get('last_promoted_at') else 'no'}, "
+        "right), and the generation readers hold is built from it",
+        f"promoted={'yes' if bad['record'].get('last_promoted_at') is not None else 'no'} "
+        f"(static_shared's record), "
         f"last_download_error={bad['archive'].get('last_download_error')!r}, "
-        f"cache {bad['cache']}",
+        f"cache {bad['cache']}, generation held {bad['held']}",
         "BEFORE: promoted as a clean success too, then unservable",
     )
     named = bad["archive"].get("degraded_members") or {}
@@ -934,16 +996,30 @@ async def amain() -> int:
         "not stated (what remains after the repair, by decision D4)",
     )
     named29 = day29["archive"].get("degraded_members") or {}
+    # "No download promoted in this process" is read where it lives since Release 2,
+    # Step 1: static_shared's record (its last_promoted_at is still the rename instant,
+    # None with no download), and the generation held is the cache served before. The
+    # /api/status field this check used to read is now the held generation's assignment
+    # instant, and is asserted at that meaning.
     check(
         list(named29) == [SHAPES]
         and named29[SHAPES].startswith("shapes.txt is not readable (error: ")
-        and day29["archive"].get("last_promoted_at") is None,
+        and day29["record"].get("last_promoted_at") is None
+        and day29["held"] == digest(DAMAGED)
+        and day29["held_promoted_at"] is not None
+        and is_assignment_instant(day29),
         "and that start, with no download, still names shapes.txt degraded: the cached check "
         "asks the geometry gate of the cache and records its failure (the operator's ruling "
-        "of 2026-10-16)",
-        f"degraded_members={named29!r}",
+        "of 2026-10-16); nothing was promoted by a download in this process",
+        f"degraded_members={named29!r}; static_shared's last_promoted_at="
+        f"{promoted_word(day29['record'].get('last_promoted_at'))}; generation held "
+        f"{day29['held']} (the cache served before: {digest(DAMAGED)}); /api/status "
+        f"last_promoted_at={promoted_word(day29['archive'].get('last_promoted_at'))}, "
+        f"{assignment_word(day29)} to the held generation's promoted_at",
         "BEFORE (claude/static-rule-siblings before the ruling): a start over the archive "
-        "named nothing, since only a promotion recorded a degraded member",
+        "named nothing, since only a promotion recorded a degraded member. /api/status's "
+        "last_promoted_at BEFORE (until Release 2, Step 1): null; AFTER: the held "
+        "generation's promoted_at, the instant it was assigned",
     )
     check(
         aged["downloads"] == 1 and aged["njt_static"] == "ready"
@@ -962,11 +1038,18 @@ async def amain() -> int:
     over = await drive(DAMAGED, cache=GOOD, start_at=AGED_OUT_AT)
     show(over)
     over_error = over["archive"].get("last_download_error") or ""
+    # "The refused publication did not replace the cache" is read where it lives since
+    # Release 2, Step 1: static_shared's record (no rename in this process) and the
+    # generation held (the GOOD cache served before). /api/status's last_promoted_at is
+    # now that generation's assignment instant, asserted at that meaning.
     check(
         len(over["attempts"]) == 1 and over["downloads"] == 1 and over["njt_static"] == "ready"
         and over["stations"] == good_stations and over["route_lines"] == good_lines
         and over["cache"] == digest(GOOD)
-        and over["archive"].get("last_promoted_at") is None
+        and over["record"].get("last_promoted_at") is None
+        and over["held"] == digest(GOOD)
+        and over["held_promoted_at"] is not None
+        and is_assignment_instant(over)
         and over["archive"].get("failed_downloads") == 1
         and over_error.startswith("invalid archive: shapes.txt is not readable (error: ")
         and not over["archive"].get("degraded_members"),
@@ -974,26 +1057,37 @@ async def amain() -> int:
         "lines riders have keep drawing (never worse than what is served)",
         f"{over['downloads']} download(s), status {over['njt_static']!r}, "
         f"{over['stations']} stations, {over['route_lines']} of {good_lines} route lines, "
-        f"cache {over['cache']}, last_download_error={over_error!r}",
+        f"cache {over['cache']}, static_shared's last_promoted_at="
+        f"{promoted_word(over['record'].get('last_promoted_at'))}, generation held "
+        f"{over['held']} (the cache served before: {digest(GOOD)}), /api/status "
+        f"last_promoted_at={promoted_word(over['archive'].get('last_promoted_at'))} "
+        f"{assignment_word(over)} to the held generation's promoted_at, "
+        f"last_download_error={over_error!r}",
         "BEFORE (15c, claude/a02-publication-validation): promoted here too, and the lines "
-        "were gone for the cache's life",
+        "were gone for the cache's life. /api/status's last_promoted_at BEFORE (until "
+        "Release 2, Step 1): null; AFTER: the held generation's promoted_at, the instant it "
+        "was assigned",
     )
     same = await drive(DAMAGED, cache=DAMAGED, start_at=AGED_OUT_AT)
     show(same)
     same_error = same["archive"].get("last_download_error") or ""
     same_named = same["archive"].get("degraded_members") or {}
+    # "Promoted" is the download record's rename instant, as in section 4: /api/status's
+    # last_promoted_at is set whenever a generation is held since Release 2, Step 1.
     check(
         len(same["attempts"]) == 1 and same["downloads"] == 1 and same["njt_static"] == "ready"
         and same["stations"] == good_stations and same["route_lines"] == 0
         and same["cache"] == digest(DAMAGED)
-        and same["archive"].get("last_promoted_at") is not None and not same_error
+        and same["held"] == digest(DAMAGED)
+        and same["record"].get("last_promoted_at") is not None and not same_error
         and list(same_named) == [SHAPES],
         "over a cache already without lines the same damage is promoted, still named "
         "degraded: that cache does not draw, so nothing is lost and there is nothing to keep "
         "(the operator's ruling of 2026-10-16)",
         f"{same['downloads']} download(s), status {same['njt_static']!r}, "
         f"{same['stations']} stations, {same['route_lines']} route lines, "
-        f"promoted={'yes' if same['archive'].get('last_promoted_at') else 'no'}, "
+        f"promoted={'yes' if same['record'].get('last_promoted_at') is not None else 'no'} "
+        f"(static_shared's record), generation held {same['held']}, "
         f"last_download_error={same_error!r}, degraded_members={sorted(same_named)}",
         "BEFORE (claude/static-rule-siblings before the ruling): refused, since that cache "
         "served by the always-gate's verdict, and every start past the window downloaded "

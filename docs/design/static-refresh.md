@@ -2532,7 +2532,7 @@ trains agree with it and contradict the candidate was Q21 (Amended 2026-11-28, Q
 **Amended 2026-11-28 (Q21): the interlock, built in Step 1.** Before assigning a candidate NJ
 Transit generation, the worker decodes the trains poll's latest trip-update body, which
 `_refresh_njt` keeps for it (4.3), against the candidate and against the live generation, with the
-pure decoder in the worker's thread, so it costs no request; its time is not measured. (Amended 2026-11-28, fourth ruling, Q21: it judges only on a body the trains poll decoded within `OBS_MAX_S`, 600 s (`backend/cache.py:91`), of the check, the body's age being the check's time less the time the trains poll decoded it, which 4.3 keeps with the body.) It keeps the
+pure decoder in the worker's thread, so it costs no request; its time is not measured. (Amended 2026-11-28, fourth ruling, Q21: it judges only on a body the trains poll decoded within `OBS_MAX_S`, 600 s (`backend/cache.py:91`), of the check, the body's age being the check's time less the time the trains poll decoded it, which 4.3 keeps with the body.) (**Amended 2026-12-06, Step 1's rulings, item 4:** the check's time in that age is the moment the interlock takes the body, after the download and the build, not the check's start. Both instants are read on the wall clock, `time.time()`: the decode time is the `now` the trains poll hands the decoder (`backend/feeds/njt.py:1068`), and the interlock reads `time.time()` when it takes the body. A body is within the bound when its age is at most `OBS_MAX_S`, so one exactly 600 s old is within. Those are the clock and the comparison the code already uses wherever a row's age is held against `OBS_MAX_S`: the wall clock, the feed header or `time.time()` (`backend/feeds/railroad.py:433`), and `<=` for within (`backend/feeds/railroad.py:248`, `:473`, `:475`), past it being `>` (`:611`). So a body is within the bound on the terms a row is.) It keeps the
 live generation, the check `held_back` with the reason "the trains are not on this publication yet", a
 good check and not a failure (3.5; Amended 2026-11-28, second ruling, Q21), when the live decode can judge (`checked` at least 5,
 `can_judge_schedule`, `backend/feeds/njt.py:609-613`) and is in step (the behind rule,
@@ -2582,7 +2582,7 @@ public archive is checked hourly, jittered 0.9 to 1.1 (`backend/warmups.py:111`)
 GETs a day for the 11 URLs (24 times 11, arithmetic), each a 304 with no body while nothing changes;
 NJ Transit every 6 hours, four full downloads a day, 17,479,516 bytes at the 2026-11-07 size (4
 times 4,369,879 bytes, ledger:653; Q2's arithmetic). The table is the cadence they were weighed
-against.
+against. **Amended 2026-12-06, Step 1's rulings, item 1 of "Open at the build": NJ Transit's timer runs from a check's end.** After a timer check, `next_check_at` is its `last_checked_at`, the instant that check ended (item 2), plus the period, 6 hours, not jittered (4.10); a held-back check's next is its end plus the rung, 10, 20 or 40 min and then 60, jittered 0.9 to 1.1 as the rungs above are; and the cold start's assignment, the archive's first `promoted` check (3.9), is the end the first period runs from. So a download and a build that take minutes move the next check back by as long, and `last_checked_at` reads older than one period only while a check that fell due is in flight.
 
 | Archive | Changes visible to the monitor, runs 400 to 481 (812.28 h) | Last-Modified, read 2026-11-28 | A check costs |
 | --- | --- | --- | --- |
@@ -2663,7 +2663,12 @@ the stage.
    zipped fixture (2.7). Under `content` (3.1) trailing bytes do not change an archive's identity.
    **Amended 2026-11-28 (Q13):** a refresh, where a generation is held, refuses a download with
    bytes after the archive's end; a cold start keeps promoting it and records the count in the identity's
-   `trailing_bytes` (3.1), since refusing it there serves no NJ Transit.
+   `trailing_bytes` (3.1), since refusing it there serves no NJ Transit. **Amended 2026-12-06, Step 1's rulings, items 5 and 12:** a check reaches no `content` exactly when `zipfile` on the running interpreter cannot open the bytes, so where that bound lies is the interpreter's, and no test pins it ("Open at the build", items 5 and 12). A candidate `zipfile` opens has a `content`, and with bytes after its end it is refused under Q13 with that `content` known.
+
+**Amended 2026-12-06, Step 1's rulings, items 13 and 14: two more refusals in a refresh, found by Step 0's second review (F2, F3) rather than by this design's measurement.** Both are judged with the cold start's gates, after `unchanged` is ruled out.
+
+3. **Bytes before the archive's start (Amended 2026-12-06, Step 1's rulings, item 13).** In a refresh, a candidate whose first member does not start at byte 0 is `refused`, "bytes before the archive's start", its `content` known; a cold start promotes it as today. ("Open at the build", item 13, says how it is detected.)
+4. **A member named twice (Amended 2026-12-06, Step 1's rulings, item 14).** In a refresh, a candidate whose central directory names a member twice is `refused`, "a member name appears twice", its `content` known; a cold start promotes it as today. The digest keeps its recipe (3.1).
 
 **A held generation past its own span.** What the process serves when its generation's service has
 ended and no accepted replacement exists is not changed by this design. Today it serves it: the F07
@@ -2805,6 +2810,8 @@ first assignment on:
 | `last_build_memory` | none | for the last check that built, the process's resident memory before and after the build and its high-water mark before and after, read on Linux from `/proc/self/status` (`VmRSS` and `VmHWM`, in kB as that file prints them), null where the file is absent (Amended 2026-11-28, Q6; 3.10) |
 
 `njt_feeds` gains the generation its counts were decoded under (3.1) and the counts of 3.8.
+
+**Amended 2026-12-06, Step 1's rulings, item 12:** `/api/status` gains one field beside `static_archives`, the interpreter's version (`sys.version`), so the day-one read records production's patch release, which decides where its `zipfile` stops looking for an archive's end record ("Open at the build", item 12).
 
 **`/healthz`.** One new code, degraded and never gating, raised when an archive's checks have been
 refused or have failed past a band, and when NJ Transit's held generation has passed its own
@@ -3280,7 +3287,7 @@ rules for that field (`backend/models.py:1015-1016`):
 | --- | --- | --- |
 | `generation` | the identity of 3.1: archive, sha256, `content`, size, `etag` and `last_modified` when the publisher sent them, `feed_version`, the service span, `degraded_members`, `trailing_bytes` (Amended 2026-11-28, Q13), `built_at` and `promoted_at`, and for the bus index `boroughs`, each borough's own identity | nothing: no hash, header, size or span is recorded anywhere in app code (a `grep -i` of `backend/*.py`, `backend/routes/*.py` and `backend/feeds/*.py` for validators, hashes and `feed_info`, run for this design on 2026-11-28) |
 | `last_promoted_at`, redefined | the instant of the reference assignment, equal to `generation.promoted_at` | the instant of the rename (`backend/static_shared.py:483`, called at `:693`), at least 894.6 ms ahead of the subway's assignment in one cold run on this machine (`verify_runtime.py`, stamped at the promotion itself) and at least 9.176 s ahead of LIRR's in production (its stamp 08:00:46.056 against Metro-North's 08:00:55.232 UTC on 2026-11-28, both read from `/api/status`; the railroad warmup assigns both systems only after both promote) |
-| `last_checked_at`, `next_check_at` | when the last check ran, and when the next will | nothing |
+| `last_checked_at`, `next_check_at` | when the last check ended, and when the next will (Amended 2026-12-06, Step 1's rulings, item 2: the instant the check ended, as 3.5 has it) | nothing |
 | `last_check` | `unchanged`, `promoted`, `refused`, `failed`, `deferred` or `held_back` (3.2; Q18, Q21); `deferred` has two cases only, both NJ Transit's, no token to borrow and a borrowed token refused, and `held_back` is a check Q21's interlock held back, "the trains are not on this publication yet" (Amended 2026-11-28, Q6, Q18 and Q21) | nothing |
 | `held_back_since` | for NJ Transit, when Q21's interlock first held back the candidate `held_back_content` names, kept across holds of that `content` and taken anew for another; cleared with `held_back_content` by a `refused` check of another `content` (Amended 2026-11-28, fourth ruling, Q21); null when no hold is current, as on every other archive (3.5; Amended 2026-11-28, second ruling, Q21) | nothing |
 | `held_back_content` | that candidate's `content`, set with `held_back_since` by a check that ends `held_back`; both cleared to null by `unchanged` or `promoted`, and by a `refused` check whose candidate's `content` is known and differs from `held_back_content`, and left as they were by `failed`, `deferred`, a `refused` check that reached no `content` and a `refused` check of the same `content` (Amended 2026-11-28, fourth ruling, Q21) (3.5; Amended 2026-11-28, second ruling, Q21) | nothing |
@@ -4183,7 +4190,7 @@ new process; then two scheduled runs, each `production:njt-schedule` PASS or a F
 production held. Between them, read-only reads of `static_archives.njt` show `last_checked_at`
 advancing by Q2's period, 6 hours, and `last_build_memory` for any check that built, so the first
 production refreshes give the Linux figures 2.1 could not (Amended 2026-11-28, Q2 and Q6), and `njt_mint_allowance` spending no more than the cold mint and the
-twelve-hour ceiling's (`backend/njt_auth.py:302`). If NJ Transit republishes inside the watch,
+twelve-hour ceiling's (`backend/njt_auth.py:302`). **Amended 2026-12-06, Step 1's rulings, item 3:** each read of `last_checked_at` is set beside `last_check` and `last_check_trigger`, and 6 h is the step only from one timer check to the next. If NJ Transit republishes inside the watch,
 its promotion is read; if not, the acceptance rests on the witnesses, and the watch says which. **Amended 2026-11-28 (third ruling, Q21):** at each lead the watch reads `static_archives.njt.interlock_counts`, the margin's first measurement (3.2), after each check that sets it and matched by its `last_checked_at`, since the field holds the last check's counts only: a check that ends `held_back`, and an NJ Transit refresh's `promoted`, among them the promotion that ends a lead and one the margin lets through at a lead's first check, which only its counts show to be a lead; if no check inside the watch sets the field, it says so; a field set with `trip_updates`, `live` and `candidate` null is a check with no usable body, which measures no margin, and the watch says so too (Amended 2026-11-28, fourth ruling, Q21).
 
 ### 6.2 Step 2: the evidence triggers, the witnesses, and the operator surfaces
@@ -5458,12 +5465,14 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
    `backend/tests/test_static_generation.py`, an NJ Transit check whose download and build are held
    for a set time on an injected clock, asserting `next_check_at` against that check's start and
    against its end.
+   **Ruled (Amended 2026-12-06, Step 1's rulings):** the timer runs from a check's END. After a timer check, `next_check_at` is its `last_checked_at` plus the period. A held-back check's next is its end plus the rung (3.2's timers paragraph).
 2. **`last_checked_at`'s instant.** 3.5's table defines it as when the last check ended and 4.5's as
    when it ran, and 3.2's `unchanged` row records it without saying which; the third ruling's
    reading "The period", which the fourth ruling's point 6 confirms, reads 3.5's, so the instant is
    3.5's and only 4.5's words are left to match it. Settled in: Step 1, which writes 4.5's model.
    The test: `backend/tests/test_static_generation.py`, the same held check, asserting
    `last_checked_at` equal to the injected clock at the check's end.
+   **Ruled (Amended 2026-12-06, Step 1's rulings):** `last_checked_at` is the instant the check ended, as 3.5 has it; 4.5's words are changed to match.
 3. **The watch's step.** 6.1's Watch reads `last_checked_at` "advancing by Q2's period, 6 hours",
    but a held-back check retries on Q3's rungs, 10, 20 and 40 min and then every 60 (3.2's
    `held_back` row), and the validity trigger checks at once (3.2), so 6 h is the step only from one
@@ -5471,6 +5480,7 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
    `last_checked_at` set beside `last_check` and `last_check_trigger`, a shorter step read as a rung
    or a trigger; and the F07 witness, `docs/reviews/audit-2026-09-05/f07_static_never_refreshes.py`,
    its per-tick printout through E's hold.
+   **Ruled (Amended 2026-12-06, Step 1's rulings):** 6.1's Watch gains one sentence: each read of `last_checked_at` is set beside `last_check` and `last_check_trigger`, and 6 h is the step only from one timer check to the next.
 4. **The body's age: its instant, its clock and its bound.** The age is read as the check's time
    less the time the trains poll decoded the kept body (3.2's interlock paragraph; 4.3). Which
    instant "the check's time" is, the check's start or the moment the interlock takes the body after
@@ -5480,6 +5490,7 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
    an injected clock, a kept body 590 s old when the check starts and 610 s old when the interlock
    takes it after a build held 20 s, and bodies 599 s and 601 s old at the interlock, asserting the
    outcome and `interlock_counts` Step 1 names for each.
+   **Ruled (Amended 2026-12-06, Step 1's rulings):** the body's age is taken at the moment the interlock takes the body, after the download and the build, not at the check's start. Its clock and its comparison at exactly 600 s are the ones the code already uses wherever a row's age is held against `OBS_MAX_S`, so a body is within the bound on the terms a row is: the wall clock (`time.time()`, the decode's `now` at `backend/feeds/njt.py:1068` and the interlock's own read; a row's clock is the feed header or `time.time()`, `backend/feeds/railroad.py:433`), and `<=` for within (`backend/feeds/railroad.py:248`, `:473`, `:475`), past being `>` (`:611`). A body 600 s old is within. So the body 590 s old at the check's start and 610 s old when the interlock takes it is past the bound, neither decode can judge, and `interlock_counts` is set with `trip_updates`, `live` and `candidate` null; the body 599 s old is judged, its two decodes' counts published; the body 601 s old is past, as the 610 s one.
 5. **Which downloads reach no `content`.** By the reading "When `content` is known", a `refused`
    check reaches no `content` only where the bytes' central directory cannot be read, as for a cut
    body (3.4's table). Whether a body followed by 65,536 or more bytes is one depends on how Step
@@ -5491,6 +5502,7 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
    followed by 65,536 trailing bytes, asserting `refused` and whether `held_back_since` and
    `held_back_content` were left or cleared, beside a cut body, which leaves both, and a
    gate-refused candidate of another `content`, which clears both.
+   **Ruled (Amended 2026-12-06, Step 1's rulings):** a check reaches no `content` exactly when `zipfile` on the running interpreter cannot open the bytes. Step 0's digest returns None then, and it moves to `backend/static_shared.py` unchanged. Such a check is `refused` and leaves a hold as it was. A candidate `zipfile` opens has a `content`: with bytes after its end it is `refused` under Q13 with that `content` known, so it clears a hold on another `content` and leaves a hold on its own.
 6. **The three fields off NJ Transit.** 3.5's and 4.5's rows say `held_back_since`,
    `held_back_content` and `interlock_counts` are always null on the other archives and the bus
    index, as the second and third rulings' readings "The two fields" and "The field on every
@@ -5563,3 +5575,6 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
     running interpreter opens the bytes, as Step 0's
     `test_near_zipfiles_bound_the_line_agrees_with_zipfiles_own_verdict` does for the monitor;
     and production's `sys.version` in Step 1's record.
+    **Ruled (Amended 2026-12-06, Step 1's rulings):** no test pins the bound. At 65,535, 65,536 and 65,537 trailing bytes each refresh's outcome is asserted to agree with `zipfile`'s own verdict on the running interpreter. `/api/status` gains one field, the interpreter's version, so the day-one read records production's (3.5).
+13. **Bytes before the archive's start (Amended 2026-12-06, Step 1's rulings, from Step 0's second review, F2).** In a refresh, a candidate whose first member does not start at byte 0 is `refused`, "bytes before the archive's start", its `content` known; a cold start promotes it as today. Judged with the cold start's gates, after `unchanged` is ruled out. HOW IT IS DETECTED: `zipfile` reads each member's local-header offset from the central directory and adds to it the count of bytes it found in front of the archive (the end record's position less the directory's size and recorded offset), so the smallest `ZipInfo.header_offset` over the central directory is where the first member starts in the bytes as received; anything but 0 is refused. Settled in: Step 1. The test: `backend/tests/test_static_generation.py`, the fixture with bytes put in front, refused in a refresh with the live generation the same object and 0 getToken POSTs, and promoted at a cold start.
+14. **A member named twice (Amended 2026-12-06, Step 1's rulings, from Step 0's second review, F3).** In a refresh, a candidate whose central directory names a member twice is `refused`, "a member name appears twice", its `content` known; a cold start promotes it as today. Judged with the cold start's gates, after `unchanged` is ruled out. The digest keeps its recipe: it takes every entry, repeated names included (3.1). Detected by counting the names of `zipfile`'s `infolist()`, which keeps every entry of the central directory where `namelist()`'s lookup keeps the last. Settled in: Step 1. The test: the same file, an archive whose `stops.txt` appears twice, refused in a refresh with the live generation the same object and 0 getToken POSTs, and promoted at a cold start.

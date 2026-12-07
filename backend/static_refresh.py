@@ -75,9 +75,11 @@ NJT = "njt"
 # THE TIMER (Q2): every 6 hours, four full downloads a day at about 4.4 MB each, and not
 # jittered (the third ruling's reading "The period"), so the read before a deploy can hold
 # last_checked_at to 6 h. It runs from a check's END (the rulings' item 1).
-# Overridable (C6) as the other cadences are, so the contract tier can see a refresh in a
-# scenario of seconds; unset, it is the six hours Q2 decided.
-NJT_PERIOD_S = env_seams.seconds("NJT_REFRESH_PERIOD_S", 6 * 3600.0)
+# Overridable (C6), so the contract tier can see a refresh in a scenario of seconds; unset,
+# it is the six hours Q2 decided. STRICT (positive_seconds), not seconds(): each check is a
+# full getGTFS download, so a period of 0, a negative or nan would download without pause,
+# the spending A13 records the plain parser letting through for the other cadences.
+NJT_PERIOD_S = env_seams.positive_seconds("NJT_REFRESH_PERIOD_S", 6 * 3600.0)
 
 # THE RUNGS a held-back check retries on (Q3): 10, 20 and 40 minutes, then every 60, 60
 # being the ceiling, each jittered 0.9 to 1.1 as the warmups' rungs are (3.2).

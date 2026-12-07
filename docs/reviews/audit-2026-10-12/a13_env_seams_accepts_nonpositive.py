@@ -133,6 +133,15 @@ those; and section B checks that both strict parsers refuse all four values,
 which is the correction this finding recommends, in place for those seams alone.
 env_seams.seconds is untouched, so every check about it stands as recorded.
 
+AMENDED ON claude/release2-step1-njt-refresh (Release 2, Step 1), for the same reason and in
+the same direction: that branch adds a third strict seam, NJT_REFRESH_PERIOD_S, NJ Transit's
+static refresh period, read through env_seams.positive_seconds because each refresh is a
+full getGTFS download and a period of '0', '-1' or 'nan' would download without pause. The
+two name pins in section A now list it beside NJT_MINT_COOLDOWN_BASE_S, section C leaves it
+unset as it leaves the other strict seams, and section B's replay of positive_seconds now
+refuses all four values on it too. The four timing seams read through seconds() are the
+same four, so every check about the finding stands as recorded.
+
 RECORDED DISPOSITION: VERIFIED. Exits 0 while the parser accepts all four values and the
 app starts and runs on them as measured; non-zero, naming every check that moved, the
 moment either stops being true.
@@ -671,7 +680,7 @@ def parent_main() -> int:
           ["NJT_DAILY_MINT_ALLOWANCE"])
     check("production seams declared through positive_seconds() while main imports",
           sorted(c["name"] for c in routed_strict if c["parser"] == "positive_seconds"),
-          ["NJT_MINT_COOLDOWN_BASE_S"])
+          ["NJT_MINT_COOLDOWN_BASE_S", "NJT_REFRESH_PERIOD_S"])
     mismatched = sorted(
         name for name, default in {**seams, **tuple_seams, **strict_seams}.items()
         if env_seams.DEFAULTS.get(name, object()) != default
@@ -686,7 +695,7 @@ def parent_main() -> int:
                      if isinstance(default, (int, float)) and not isinstance(default, bool))
     check("registry seams with a numeric default NOT read through seconds() (all others are "
           "the ones C sets)", sorted(set(numeric) - set(seams)),
-          ["NJT_DAILY_MINT_ALLOWANCE", "NJT_MINT_COOLDOWN_BASE_S"])
+          ["NJT_DAILY_MINT_ALLOWANCE", "NJT_MINT_COOLDOWN_BASE_S", "NJT_REFRESH_PERIOD_S"])
     timing = sorted(set(numeric) - set(strict_seams))
 
     # ---- B: the parser itself ----------------------------------------------

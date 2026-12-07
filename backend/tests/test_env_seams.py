@@ -407,6 +407,30 @@ def test_a_degenerate_cooldown_base_refuses_to_start(value):
     )
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "-inf", "2s", ""])
+def test_a_degenerate_refresh_period_refuses_to_start(value):
+    """NJ Transit's static refresh period is strict too (env_seams.positive_seconds; Release
+    2, Step 1): each refresh is a full getGTFS download, so a period of zero or less, nan or
+    inf would download without pause or never, and a typo must not start a process doing
+    either. The contract tier sets it to a few seconds, which is accepted below."""
+    name = "NJT_REFRESH_PERIOD_S"
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import static_refresh"],
+        cwd=BACKEND,
+        env={**os.environ, name: value},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode != 0, f"{name}={value!r} was accepted"
+    assert f"{name} must be a positive, finite number of seconds" in result.stderr
+
+
+def test_a_short_refresh_period_is_accepted():
+    out = _resolve("__import__('static_refresh').NJT_PERIOD_S", {"NJT_REFRESH_PERIOD_S": "4"})
+    assert out == "4.0"
+
+
 @pytest.mark.parametrize("value", ["1801", "0.5", "1e-9"])
 def test_a_cooldown_base_outside_a_second_to_the_cap_refuses_to_start(value):
     """The ladder takes min(step, 1800), so a base of 1801 would quietly be 1800, and

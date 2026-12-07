@@ -188,6 +188,8 @@ def lirr_stale():
         poll_error="",
         systems=("LIRR",),
         unnamed_systems=0,
+        # fetched_at 988.9 less feed_age_s 171.9: the header production holds.
+        content_clock=817.0,
     )
 
 
@@ -196,10 +198,11 @@ def subways_stale():
         name="subways",
         label="subways",
         poll_age_s=3.2,
-        content_age_s=120.4,
+        content_age_s=120.8,
         poll_error="",
         systems=(),
         unnamed_systems=0,
+        content_clock=876.0,
     )
 
 
@@ -210,7 +213,9 @@ def reading_496():
 
 
 # The LIRR header run 496's railroad-realtime line printed, 208 s before the run's clock,
-# and every subway group current.
+# and every subway group current. Run 496 and Claude's read of production are two moments,
+# so this read (792) is older than the header production holds (817), which the verdict
+# allows: production holds content no older than this run read.
 LIRR_HEADER_496 = NOW - 208.0
 SUBWAY_CURRENT = {group: NOW - 5.0 for group in feeds.SUBWAY_FEED_URLS}
 UPSTREAM_496 = {"subways": SUBWAY_CURRENT, "railroads": {"LIRR": LIRR_HEADER_496}}
@@ -258,7 +263,7 @@ def _run_496(**statuses):
 
 QUIET_496_REASON = (
     "railroads (LIRR): production's poll is fresh and carries no error, and this run's "
-    "own read of LIRR's header is 208s old"
+    "own read of LIRR's header is 208s old, no newer than production's"
 )
 
 
@@ -310,22 +315,22 @@ def test_the_cutoff_edge_is_the_apps_own(content, lirr, detail, calls):
 
 
 def test_no_railroads_read_when_only_another_feed_is_past_the_cutoff():
-    status = _status({"subways": _feed(3.2, 120.4), "railroads": _feed(11.1, 40.0)})
+    status = _status({"subways": _feed(3.2, 120.8), "railroads": _feed(11.1, 40.0)})
     line, reading, calls = _health(status=status)
     assert line.detail == (
         "degraded: feed-content-stale; content past the app's 90s cutoff: subways polled 3.2s "
-        "ago with content 120.4s old"
+        "ago with content 120.8s old"
     )
     assert reading.stale == (subways_stale(),)
     assert calls == [HEALTH]
 
 
 def test_two_feeds_past_the_cutoff_are_both_named_in_the_apps_order():
-    status = _status({"subways": _feed(3.2, 120.4)})
+    status = _status({"subways": _feed(3.2, 120.8)})
     line, reading, _calls = _health(status=status, railroads=_railroads())
     assert line.detail == (
         "degraded: feed-content-stale; content past the app's 90s cutoff: subways polled 3.2s "
-        "ago with content 120.4s old, railroads (LIRR) polled 11.1s ago with content 171.9s old"
+        "ago with content 120.8s old, railroads (LIRR) polled 11.1s ago with content 171.9s old"
     )
     assert reading.stale == (subways_stale(), lirr_stale())
 
@@ -618,20 +623,24 @@ def test_two_stale_feeds_both_read_old_here_are_quiet_and_both_named():
         quiet=True,
         reasons=(
             "subways: production's poll is fresh and carries no error, and this run's own "
-            "read of its oldest header is 130s old",
+            "read of its oldest header is 130s old, no newer than production's",
             QUIET_496_REASON,
         ),
         feeds=(subways_stale(), lirr_stale()),
     )
 
 
-def test_a_warn_code_beside_feed_content_stale_stays_quiet():
+@pytest.mark.parametrize("warn_code", ["njt-schedule-behind", "subway-route-unmapped"])
+def test_a_warn_code_beside_feed_content_stale_stays_quiet(warn_code):
     """The rule is on the line's FAILING codes: njt-schedule-behind and
     subway-route-unmapped are WARNs on that line, and a run with only WARNs pushes
-    nothing at all today."""
-    reading = reading_496()._replace(failing=("feed-content-stale",))
-    results = _run_496(**{"production:njt-schedule": "WARN"})
-    assert cm.upstream_only(results, reading, UPSTREAM_496, NOW) == verdict_496()
+    nothing at all today. Each goes through the line itself, so the reading is the one
+    production:healthz builds (the adversarial round's F11: the first version of this
+    test set the reading by hand and sent no WARN code through)."""
+    line, reading, _calls = _health(codes=("feed-content-stale", warn_code), railroads=_railroads())
+    assert line.status == cm.FAIL
+    assert reading == reading_496()
+    assert cm.upstream_only(_run_496(), reading, UPSTREAM_496, NOW) == verdict_496()
 
 
 def _stale(**changed):
@@ -756,7 +765,7 @@ def _stale(**changed):
         pytest.param(
             _run_496(),
             lambda: reading_496()._replace(
-                stale=(cm.StaleFeed("path", "path", 3.0, 120.0, "", (), 0),)
+                stale=(cm.StaleFeed("path", "path", 3.0, 120.0, "", (), 0, 877.0),)
             ),
             UPSTREAM_496,
             ("path: this run has no direct read of it",),
@@ -802,6 +811,36 @@ def _stale(**changed):
             ("subways: this run's own read of its oldest header is 5s old, inside the app's 90s",),
             id="one-of-two-fresh-in-the-direct-read",
         ),
+        pytest.param(
+            _run_496(),
+            lambda: reading_496()._replace(
+                stale=(_stale(content_age_s=3600.0, content_clock=-2611.0),)
+            ),
+            UPSTREAM_496,
+            ("railroads (LIRR): production's content is 3403s older than this run's own read",),
+            id="production-behind-the-lirr",
+        ),
+        pytest.param(
+            _run_496(),
+            lambda: reading_496()._replace(stale=(subways_stale()._replace(content_clock=500.0),)),
+            {**UPSTREAM_496, "subways": {**SUBWAY_CURRENT, "L": NOW - 130.0}},
+            ("subways: production's content is 370s older than this run's own read",),
+            id="production-behind-the-subway",
+        ),
+        pytest.param(
+            _run_496(),
+            lambda: reading_496()._replace(stale=(_stale(content_clock=None),)),
+            UPSTREAM_496,
+            ("railroads (LIRR): production's content clock is unreadable",),
+            id="content-clock-unreadable",
+        ),
+        pytest.param(
+            _run_496(),
+            lambda: reading_496()._replace(stale=(_stale(poll_age_s=90.0),)),
+            UPSTREAM_496,
+            ("railroads (LIRR): production's poll is 90.0s old, past the app's 90s",),
+            id="poll-at-the-edge",
+        ),
     ],
 )
 def test_every_other_failure_stays_loud_and_says_why(results, reading, upstream, reasons):
@@ -813,14 +852,99 @@ def test_every_other_failure_stays_loud_and_says_why(results, reading, upstream,
 
 
 def test_the_direct_read_edge_is_the_apps_cutoff_too():
-    at = cm.upstream_only(_run_496(), reading_496(), {"railroads": {"LIRR": NOW - 90.0}}, NOW)
-    inside = cm.upstream_only(_run_496(), reading_496(), {"railroads": {"LIRR": NOW - 89.0}}, NOW)
+    """Production holds the header this run read (910), so only the read's age decides."""
+    reading = reading_496()._replace(stale=(_stale(content_clock=NOW - 90.0),))
+    at = cm.upstream_only(_run_496(), reading, {"railroads": {"LIRR": NOW - 90.0}}, NOW)
+    inside = cm.upstream_only(_run_496(), reading, {"railroads": {"LIRR": NOW - 89.0}}, NOW)
     assert at.quiet is True
     assert at.reasons == (
         "railroads (LIRR): production's poll is fresh and carries no error, and this run's "
-        "own read of LIRR's header is 90s old",
+        "own read of LIRR's header is 90s old, no newer than production's",
     )
     assert inside.quiet is False
+
+
+def test_a_poll_just_inside_the_edge_is_fresh():
+    reading = reading_496()._replace(stale=(_stale(poll_age_s=89.9),))
+    assert cm.upstream_only(_run_496(), reading, UPSTREAM_496, NOW).quiet is True
+
+
+def test_a_production_an_hour_behind_a_stale_lirr_is_loud_end_to_end():
+    """The adversarial round's F1, through the line: production polls fine and holds the
+    LIRR's content from an hour back while the LIRR itself publishes content 208 s old.
+    Both are past the cutoff, and it is production that is behind, so it is loud."""
+    status = _status({"railroads": _feed(11.1, 3600.0)})
+    line, reading, _calls = _health(status=status, railroads=_railroads())
+    assert reading.stale[0].content_clock == -2611.0
+    verdict = cm.upstream_only(_run_496(), reading, UPSTREAM_496, NOW)
+    assert verdict == cm.UpstreamVerdict(
+        quiet=False,
+        reasons=("railroads (LIRR): production's content is 3403s older than this run's own read",),
+        feeds=(),
+    )
+
+
+@pytest.mark.parametrize(
+    "age_s",
+    [None, float("nan"), float("inf"), -5.0, "11.1", True, 10**400],
+    ids=["null", "nan", "infinity", "negative", "text", "bool", "too-large-for-a-float"],
+)
+def test_a_poll_age_that_is_no_finite_number_is_unreadable_and_loud(age_s):
+    """NaN and Infinity are what Python's json reads for those words, and 10**400 is an
+    integer float() refuses (the adversarial round's F4 and F9): each reads as no poll age,
+    never as a fresh one, and never stops the run."""
+    status = _status({"railroads": {**_feed(11.1, 171.9), "age_s": age_s}})
+    line, reading, _calls = _health(status=status, railroads=_railroads())
+    assert line.detail == (
+        "degraded: feed-content-stale; content past the app's 90s cutoff: railroads (LIRR) "
+        "with content 171.9s old, its poll age unreadable"
+    )
+    assert reading.stale[0].poll_age_s is None
+    verdict = cm.upstream_only(_run_496(), reading, UPSTREAM_496, NOW)
+    assert verdict.reasons == ("railroads (LIRR): production's poll age is unreadable",)
+
+
+@pytest.mark.parametrize(
+    "feed_age_s",
+    [float("nan"), float("inf"), 10**400, "500", True, None],
+    ids=["nan", "infinity", "too-large-for-a-float", "text", "bool", "null"],
+)
+def test_a_content_age_that_is_no_finite_number_names_no_feed(feed_age_s):
+    status = _status({"railroads": {**_feed(11.1, 171.9), "feed_age_s": feed_age_s}})
+    line, reading, calls = _health(status=status, railroads=_railroads())
+    assert line.detail == "degraded: feed-content-stale"
+    assert reading.stale == ()
+    assert calls == [HEALTH]
+
+
+@pytest.mark.parametrize("fetched_at", [None, "988.9", float("nan")], ids=["null", "text", "nan"])
+def test_an_unreadable_fetched_at_leaves_the_content_clock_unread(fetched_at):
+    status = _status({"railroads": {**_feed(11.1, 171.9), "fetched_at": fetched_at}})
+    _line, reading, _calls = _health(status=status, railroads=_railroads())
+    assert reading.stale[0].content_clock is None
+
+
+def test_a_failing_subway_group_is_an_error_on_the_subways_poll():
+    """The adversarial round's F8: the subways entry of the family table, the other feed
+    that can be called upstream-only."""
+    status = _status(
+        {"subways": _feed(3.2, 120.8), "railroads": _feed(11.1, 40.0)},
+        subway_feeds={"total": 8, "ok": 7, "failed": ["L"]},
+    )
+    _line, reading, _calls = _health(status=status)
+    assert reading.stale[0].poll_error == "subway_feeds names 1 failing"
+    upstream = {**UPSTREAM_496, "subways": {**SUBWAY_CURRENT, "L": NOW - 130.0}}
+    verdict = cm.upstream_only(_run_496(), reading, upstream, NOW)
+    assert verdict.reasons == (
+        "subways: production's poll carries an error (subway_feeds names 1 failing)",
+    )
+
+
+def test_the_family_blocks_are_the_ones_api_status_serves():
+    import models
+
+    assert set(cm._FEED_FAMILY_HEALTH.values()) <= set(models.StatusResponse.model_fields)
+    assert set(cm._FEED_FAMILY_HEALTH) == set(cm.PRODUCTION_FEED_NAMES) - {"buses"}
 
 
 # ---------------------------------------------------------------------------
@@ -833,7 +957,7 @@ QUIET_496_FILE = (
     '171.9s old"}], "counts": {"fail": 1, "warn": 2, "checks": 23}, "upstream_only": '
     '{"feeds": [{"name": "railroads", "systems": ["LIRR"]}], "reasons": ["railroads (LIRR): '
     "production's poll is fresh and carries no error, and this run's own read of LIRR's "
-    'header is 208s old"]}}'
+    "header is 208s old, no newer than production's\"]}}"
 )
 
 # Run 492's two FAIL lines, verbatim from its log (2026-12-05 20:39:24 UTC), as
@@ -922,7 +1046,7 @@ QUIET_496_PAYLOAD = {
         "production:healthz: degraded: feed-content-stale; content past the app's 90s "
         "cutoff: railroads (LIRR) polled 11.1s ago with content 171.9s old\n"
         "upstream only: railroads (LIRR): production's poll is fresh and carries no error, "
-        "and this run's own read of LIRR's header is 208s old\n"
+        "and this run's own read of LIRR's header is 208s old, no newer than production's\n"
         "https://github.com/rosenfieldben/nyc-transit-live/actions/runs/47699033744"
     ),
     "priority": 2,
@@ -1079,6 +1203,37 @@ _QUIET_BLOCK = {
         pytest.param({**_QUIET_BLOCK, "reasons": "fine"}, id="reasons-not-a-list"),
         pytest.param({**_QUIET_BLOCK, "reasons": [3]}, id="reason-not-text"),
         pytest.param({"feeds": _QUIET_BLOCK["feeds"]}, id="no-reasons"),
+        pytest.param({**_QUIET_BLOCK, "reasons": []}, id="empty-reasons"),
+        pytest.param(
+            {**_QUIET_BLOCK, "reasons": [QUIET_496_REASON, QUIET_496_REASON]},
+            id="more-reasons-than-feeds",
+        ),
+        pytest.param(
+            {**_QUIET_BLOCK, "feeds": [{"name": "railroads", "systems": ["LIRR", "LIRR"]}]},
+            id="duplicate-systems",
+        ),
+        pytest.param(
+            {**_QUIET_BLOCK, "feeds": [{"name": "railroads", "systems": [["LIRR"]]}]},
+            id="system-not-text",
+        ),
+        pytest.param(
+            {**_QUIET_BLOCK, "feeds": [{"name": "railroads", "systems": []}]},
+            id="railroads-with-no-system",
+        ),
+        pytest.param(
+            {**_QUIET_BLOCK, "feeds": [{"name": "subways", "systems": ["LIRR"]}]},
+            id="a-system-on-another-feed",
+        ),
+        pytest.param(
+            {
+                "feeds": [
+                    {"name": "railroads", "systems": ["LIRR"]},
+                    {"name": "railroads", "systems": ["LIRR"]},
+                ],
+                "reasons": [QUIET_496_REASON, QUIET_496_REASON],
+            },
+            id="a-feed-named-twice",
+        ),
     ],
 )
 def test_a_verdict_not_as_the_monitor_writes_it_is_loud(block):
@@ -1091,6 +1246,29 @@ def test_a_verdict_not_as_the_monitor_writes_it_is_loud(block):
     assert (mode, quiet) == ("fail", None)
     payload = mp.push_payload(fails, None, mode, quiet)
     assert (payload["title"], payload["priority"]) == ("nyc-transit-live monitor: 1 FAIL", 4)
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [
+        pytest.param(
+            [
+                {"name": "production:njt-schedule", "detail": "x"},
+                {"name": "production:healthz", "detail": RUN_496_LINE},
+            ],
+            id="two-fails",
+        ),
+        pytest.param([{"name": "production:feeds", "detail": "x"}], id="another-fail"),
+    ],
+)
+def test_a_verdict_beside_other_fails_is_loud(fails):
+    """The verdict is the monitor's word only beside the FAILs it was given for:
+    production:healthz alone (the adversarial round's F6)."""
+    body = json.loads(QUIET_496_FILE)
+    body["fails"] = fails
+    read_text = _files({PUSH_FILE: json.dumps(body)})
+    mode, _fails, quiet = mp.choose({"MONITOR_PUSH_FILE": PUSH_FILE}, read_text)
+    assert (mode, quiet) == ("fail", None)
 
 
 def test_the_push_and_the_monitor_share_the_closed_sets():
@@ -1113,8 +1291,8 @@ class NoGitHub:
 
 
 QUIET_ISSUE_LINE = (
-    "monitor issue: nothing opened: an upstream-only failure (railroads (LIRR)) is pushed at "
-    "low priority and opens no issue"
+    "monitor issue: nothing opened: the run failed upstream only (railroads (LIRR)), which "
+    "opens no issue, so its low-priority push, not delivered, reaches no one"
 )
 
 

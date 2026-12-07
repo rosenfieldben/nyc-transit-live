@@ -38,8 +38,11 @@ NO ISSUE FOR AN UPSTREAM-ONLY FAILURE (claude/monitor-upstream-quiet). When the 
 file carries its verdict that the run failed upstream only (contract_monitor.upstream_only),
 this step runs only because that run's low-priority push was not delivered, and it makes no
 request at all: no issue, no comment, not even the list of open issues. Ben chose quiet for
-that failure on 2026-12-06, and an issue would page him through GitHub's app for what the
-push was sent quietly so as not to. It says so in one line and exits 0.
+that failure, and an issue would page him through GitHub's app for what the push was sent
+quietly so as not to. So an upstream-only run whose push was not delivered reaches neither
+route, a deleted or blank NTFY_TOPIC included; the push step's red and its warning are what
+show it in the run. This step says so in one line, true of the only case it runs in (the
+adversarial round's F2: the first wording said the push had gone), and exits 0.
 
 Exit 0 when the issue or the comment was made, or for an upstream-only run; 1, with a
 ::warning::, when not.
@@ -124,8 +127,8 @@ TEST_CLOSE_LINE = (
     "Nothing failed. Close this issue: a test issue is never the one a later alarm comments on."
 )
 QUIET_LINE = (
-    "monitor issue: nothing opened: an upstream-only failure ({feeds}) is pushed at low "
-    "priority and opens no issue"
+    "monitor issue: nothing opened: the run failed upstream only ({feeds}), which opens no "
+    "issue, so its low-priority push, not delivered, reaches no one"
 )
 
 # The transport: (method, url, body or None, headers, timeout) to the HTTP status and

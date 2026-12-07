@@ -424,16 +424,20 @@ def read_push_file(path: str, read_text: Callable[[str], str]) -> list[tuple[str
 
 
 def _quiet_feed(item: object) -> tuple[str, tuple[str, ...]] | None:
-    """One feed of the verdict, or None unless it is a name from FEED_NAMES with a list of
-    distinct systems from RAILROAD_SYSTEMS, as the monitor writes it."""
+    """One feed of the verdict, or None unless it is as the monitor writes it: a name from
+    FEED_NAMES, and a list of systems, which for railroads is one or more distinct names
+    from RAILROAD_SYSTEMS (the monitor calls railroads upstream-only only for systems
+    production names) and for every other feed is empty."""
     if not isinstance(item, dict):
         return None
     name, systems = item.get("name"), item.get("systems")
     if not (isinstance(name, str) and name in FEED_NAMES and isinstance(systems, list)):
         return None
-    if not all(isinstance(s, str) and s in RAILROAD_SYSTEMS for s in systems):
+    if name != "railroads":
+        return (name, ()) if not systems else None
+    if not systems or len(set(map(str, systems))) != len(systems):
         return None
-    if len(set(systems)) != len(systems):
+    if not all(isinstance(s, str) and s in RAILROAD_SYSTEMS for s in systems):
         return None
     return name, tuple(systems)
 
@@ -441,25 +445,32 @@ def _quiet_feed(item: object) -> tuple[str, tuple[str, ...]] | None:
 def read_upstream_only(path: str, read_text: Callable[[str], str]) -> UpstreamOnly | None:
     """The monitor's upstream-only verdict, the file's "upstream_only"
     (contract_monitor.push_file_body), or None when the file carries none or carries one
-    not exactly as the monitor writes it: at least one feed, each read by _quiet_feed, and
-    a list of reasons, each text. None is loud: a verdict this script cannot read whole
-    never makes a push quiet."""
+    not exactly as the monitor writes it: beside FAILs that are production:healthz alone,
+    at least one feed, each read by _quiet_feed and none named twice, and one reason per
+    feed, each text. None is loud: a verdict this script cannot read whole, or one that
+    disagrees with the FAILs it came with, never makes a push quiet (the adversarial
+    round's F6)."""
     try:
         data = json.loads(read_text(path))
     except (OSError, ValueError):
         return None
-    block = data.get("upstream_only") if isinstance(data, dict) else None
-    if not isinstance(block, dict):
+    if not isinstance(data, dict):
+        return None
+    fails, block = data.get("fails"), data.get("upstream_only")
+    if not (isinstance(fails, list) and len(fails) == 1 and isinstance(fails[0], dict)):
+        return None
+    if fails[0].get("name") != "production:healthz" or not isinstance(block, dict):
         return None
     feeds, reasons = block.get("feeds"), block.get("reasons")
     if not (isinstance(feeds, list) and feeds and isinstance(reasons, list)):
         return None
-    if not all(isinstance(reason, str) for reason in reasons):
+    if len(reasons) != len(feeds) or not all(isinstance(reason, str) for reason in reasons):
         return None
     named = [_quiet_feed(item) for item in feeds]
-    if any(feed is None for feed in named):
+    read = [feed for feed in named if feed is not None]
+    if len(read) != len(feeds) or len({name for name, _systems in read}) != len(read):
         return None
-    return UpstreamOnly(tuple(feed for feed in named if feed is not None), tuple(reasons))
+    return UpstreamOnly(tuple(read), tuple(reasons))
 
 
 def choose(

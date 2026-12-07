@@ -3112,7 +3112,9 @@ class StaleFeed(NamedTuple):
     it, its poll age (age_s, None when unreadable) and its content age at that poll
     (feed_age_s), why that poll carries an error ("" when it carries none), and, for
     railroads, the systems /api/railroads serves past the cutoff and how many more it
-    serves past it under a name outside RAILROAD_SYSTEMS."""
+    serves past it under a name outside RAILROAD_SYSTEMS. Last, production's content clock
+    for the feed, the header time it holds (None when /api/status does not let it be read):
+    what the verdict compares this run's own read of the upstream with (upstream_only)."""
 
     name: str
     label: str
@@ -3121,6 +3123,7 @@ class StaleFeed(NamedTuple):
     poll_error: str
     systems: tuple[str, ...]
     unnamed_systems: int
+    content_clock: float | None
 
 
 class HealthReading(NamedTuple):
@@ -3138,9 +3141,16 @@ class HealthReading(NamedTuple):
 
 def _finite(value: object) -> float | None:
     """A served number as a float, or None for anything that is not a finite number: a
-    bool, null, text, or the NaN and Infinity Python's json reads."""
-    number = _number(value)
-    return number if number is not None and math.isfinite(number) else None
+    bool, null, text, the NaN and Infinity Python's json reads, or an integer too large
+    for a float, which float() refuses with OverflowError (the adversarial round's F4: it
+    would have stopped the run before its lines were printed or its push file written)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _plural(count: int, noun: str) -> str:
@@ -3152,7 +3162,10 @@ def _past_the_cutoff(status: object) -> tuple[list[tuple[str, dict, float]], int
     content age) in PRODUCTION_FEED_NAMES' order, and how many more it serves past it under
     a name outside that set. Past means feed_age_s of FEED_STALE_AFTER_S or more, the
     probe's own rule (routes/status.py: a feed's content is fresh while its feed_age is
-    under FEED_STALE_AFTER_S)."""
+    under FEED_STALE_AFTER_S). /api/status rounds feed_age_s to a tenth and the probe
+    compares the unrounded age, so a feed within 0.05 s under the cutoff can be named here
+    that the probe did not count (the adversarial round's F5). That only ever leans loud:
+    the verdict then wants a direct read of a feed past the cutoff and does not find one."""
     feeds_map = status.get("feeds") if isinstance(status, dict) else None
     if not isinstance(feeds_map, dict):
         return [], 0
@@ -3262,6 +3275,14 @@ def _read_stale(
             else:
                 unread = "/api/railroads not read"
         poll = _finite(entry.get("age_s"))
+        # PRODUCTION'S CONTENT CLOCK, the header time it holds, read back off what
+        # /api/status serves: fetched_at less feed_age_s. Production dates every feed by a
+        # GTFS-realtime header time (feeds._header_timestamp floats a uint64), so the clock
+        # is a whole second, and the nearest whole second undoes the tenth feed_age_s is
+        # rounded to: it is the clock exactly, on the publisher's own clock, so neither
+        # machine's clock skew enters the comparison the verdict makes with it.
+        fetched = _finite(entry.get("fetched_at"))
+        clock = None if fetched is None else float(round(fetched - content))
         stale.append(
             StaleFeed(
                 name=name,
@@ -3271,6 +3292,7 @@ def _read_stale(
                 poll_error=_poll_error(payload, name, entry),
                 systems=systems,
                 unnamed_systems=unnamed_systems,
+                content_clock=clock,
             )
         )
     return tuple(stale), unnamed
@@ -4987,9 +5009,10 @@ class UpstreamVerdict(NamedTuple):
 
 def _direct_read(
     feed: StaleFeed, headers: Mapping[str, float | None] | None, now: float
-) -> tuple[bool, str]:
+) -> tuple[bool, str, float | None]:
     """Whether this run's own read of the feed's upstream also finds its content past the
-    app's cutoff, and what that read found.
+    app's cutoff, what that read found, and the clock it judged (the oldest it compared),
+    None when it found none to judge.
 
     For railroads it is each system production names, by its header, which is the clock
     production dates that system by; a system this run has no dated read of, or one
@@ -5000,32 +5023,34 @@ def _direct_read(
     loud. The edge is the app's: past means FEED_STALE_AFTER_S or more."""
     cutoff = int(FEED_STALE_AFTER_S)
     if not headers:
-        return False, "this run has no direct read of it"
+        return False, "this run has no direct read of it", None
     if feed.name == "railroads":
         if not feed.systems:
-            return False, "production names no system to compare with this run's read"
+            return False, "production names no system to compare with this run's read", None
         if feed.unnamed_systems:
             unread = _plural(feed.unnamed_systems, "system")
-            return False, f"production names {unread} this run has no read of"
-        reads = []
+            return False, f"production names {unread} this run has no read of", None
+        reads, clocks = [], []
         for system in feed.systems:
             clock = headers.get(system)
             if clock is None:
-                return False, f"this run has no dated read of {system}'s header"
+                return False, f"this run has no dated read of {system}'s header", None
             age = now - clock
             read = f"this run's own read of {system}'s header is {int(age)}s old"
             if age < FEED_STALE_AFTER_S:
-                return False, f"{read}, inside the app's {cutoff}s"
+                return False, f"{read}, inside the app's {cutoff}s", clock
             reads.append(read)
-        return True, " and ".join(reads)
+            clocks.append(clock)
+        return True, " and ".join(reads), min(clocks)
     dated = [clock for clock in headers.values() if clock is not None]
     if not dated:
-        return False, "this run has no dated read of it"
-    age = now - min(dated)
+        return False, "this run has no dated read of it", None
+    oldest = min(dated)
+    age = now - oldest
     read = f"this run's own read of its oldest header is {int(age)}s old"
     if age < FEED_STALE_AFTER_S:
-        return False, f"{read}, inside the app's {cutoff}s"
-    return True, read
+        return False, f"{read}, inside the app's {cutoff}s", oldest
+    return True, read, oldest
 
 
 def upstream_only(
@@ -5055,10 +5080,25 @@ def upstream_only(
          fresh (under FEED_STALE_AFTER_S) and carries no error, and a feed served under a
          name outside the closed set fails this;
       4. this run's own read of that feed's upstream also finds its content past the
-         cutoff (_direct_read). Where this run has no direct read of it (path, ferry, NJ
-         Transit and buses today), it is not upstream-only.
+         cutoff (_direct_read), and production holds content no older than that read: its
+         content clock (StaleFeed.content_clock) is not before the header this run read.
+         Where this run has no direct read of it (path, ferry, NJ Transit and buses
+         today), it is not upstream-only.
     So the run is quiet only when production is doing its job and the upstream itself,
-    read from outside, is the one publishing old content."""
+    read from outside, is the one publishing old content. The second half of rule 4 is the
+    adversarial round's F1: without it a production holding content an hour old (a stuck
+    mirror, a fold that kept a dead clock) passed for upstream-only whenever the upstream
+    happened to be past the cutoff too, as the LIRR's ten-minute snapshots are most of the
+    time. It compares the publisher's clocks on both sides, so it needs no band: if the
+    upstream publishes between production's last poll and this run's read, production
+    reads as behind and the run is loud, which is the side to err on.
+
+    ONE KNOWN GAP (the adversarial round's F3, kept): the feeds named come from the
+    /api/status payload read first, and the code from /healthz, read some seconds later
+    (after the served_at probe). A feed with no direct read that crosses the cutoff in
+    between is counted by the probe and not named here, so that run alone can go quiet.
+    No pair of reads closes it, the probe names no feed, and a feed that stays stale makes
+    the next run loud."""
     cutoff = int(FEED_STALE_AFTER_S)
     loud: list[str] = []
     fails = [r.name for r in results if r.status == FAIL]
@@ -5092,14 +5132,20 @@ def upstream_only(
             )
         if feed.poll_error:
             problems.append(f"production's poll carries an error ({feed.poll_error})")
-        corroborated, read = _direct_read(feed, upstream.get(feed.name), now)
+        corroborated, read, read_clock = _direct_read(feed, upstream.get(feed.name), now)
         if not corroborated:
             problems.append(read)
+        elif feed.content_clock is None:
+            problems.append("production's content clock is unreadable")
+        elif read_clock is not None and feed.content_clock < read_clock:
+            behind = int(read_clock - feed.content_clock)
+            problems.append(f"production's content is {behind}s older than this run's own read")
         if problems:
             loud.append(f"{feed.label}: " + "; ".join(problems))
         else:
             quiet.append(
-                f"{feed.label}: production's poll is fresh and carries no error, and {read}"
+                f"{feed.label}: production's poll is fresh and carries no error, and {read}, "
+                "no newer than production's"
             )
     if loud:
         return UpstreamVerdict(False, tuple(loud), ())

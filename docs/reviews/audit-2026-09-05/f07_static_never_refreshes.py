@@ -937,12 +937,13 @@ def main_script() -> int:
         str(b["interlock_counts"]),
     )
     check(
-        "AFTER: a bad replacement C is refused by the gate, and B keeps serving, lines and all",
-        cc["outcome"] == "refused"
+        "AFTER: a bad replacement C is refused by the gate at the timer's tick, and B keeps "
+        "serving, lines and all",
+        (cc["trigger"], cc["outcome"]) == ("timer", "refused")
         and (cc["error"] or "").startswith("invalid archive: shapes.txt")
         and cc["held_content"] == content["B"]
         and c["after_c"] == {"stops_http": 200, "station_38": "B Station", "routes": 11},
-        f"{cc['outcome']} {cc['error']!r} {c['after_c']}",
+        f"{cc['trigger']} {cc['outcome']} {cc['error']!r} {c['after_c']}",
     )
     check(
         "AFTER: C's refusal judged nothing, so its interlock_counts read null, not B's",
@@ -980,7 +981,8 @@ def main_script() -> int:
         f"{e3['outcome']} {e3['held_back_since']} {e3['held_back_content']}",
     )
     check(
-        "AFTER: the refresh sent 0 getToken POSTs: the fake answered one, the cold start's",
+        "AFTER: the fake answered one getToken POST across every tick, the cold start's (the "
+        "refresh's own budget, case by case, is A06b's: this clock never ages the token)",
         cold["get_token"] == 1 and all(row["get_token"] == 1 for row in c["ticks"]),
         str([row["get_token"] for row in c["ticks"]]),
     )

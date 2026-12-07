@@ -561,6 +561,29 @@ async def test_a_swap_during_a_poll_starts_no_second_poll(njt_world, live, monke
 # ---------------------------------------------------------------------------
 
 
+def _counting_settle(io: static_refresh.RefreshIO) -> list[float]:
+    """Each sleep a check takes in Q25's settle loop, which sleeps only while the cold start
+    has not settled: the wait itself, observed, where a build's timing would not show it."""
+    settles: list[float] = []
+
+    async def sleep(seconds):
+        settles.append(seconds)
+        await asyncio.sleep(0.001)
+
+    io.sleep = sleep
+    return settles
+
+
+async def _settles_again(settles: list[float]) -> bool:
+    """Whether the check takes another settle sleep within 2 s: it is still waiting."""
+    seen = len(settles)
+    for _ in range(2000):
+        if len(settles) > seen:
+            return True
+        await asyncio.sleep(0.001)
+    return False
+
+
 async def test_no_build_starts_before_every_warmup_and_the_bus_build_have_returned(
     live, monkeypatch
 ):
@@ -581,15 +604,15 @@ async def test_no_build_starts_before_every_warmup_and_the_bus_build_have_return
 
     monkeypatch.setattr(njt_static, "build_njt_generation", recording)
     io = io_for(Clock(TU_NOW + 60), body=archive(retitled()))
-    io.sleep = asyncio.sleep
+    settles = _counting_settle(io)
     check = asyncio.create_task(
         static_refresh.check_njt(app, static_refresh.ArchiveRefresh(), "timer", io)
     )
-    await asyncio.sleep(0.05)
+    assert await _settles_again(settles), "the check waits in Q25's settle loop"
     assert events == []
     app.state.subway_static_status = "failed"  # the first attempt ended, failing
     events.append("subway's first attempt ended")
-    await asyncio.sleep(0.05)
+    assert await _settles_again(settles), "and still waits, for the bus build"
     assert events == ["subway's first attempt ended"]
     bus_done.set()
     await bus
@@ -1465,16 +1488,20 @@ async def test_the_worker_loop_runs_a_due_check_and_promotes(tmp_path, live, mon
     B, the generation readers hold then; the worker never starts a task of its own."""
     candidate_raw = archive(retitled())
     app = world(live)
-    keep_body(app, TU, time.time())
+    # THE CAPTURE'S OWN INSTANT, NOT THE WALL CLOCK: the fixture's service ends 20270501, and
+    # a check judged after it would refuse the candidate as expired.
+    clock = Clock(TU_NOW + 60)
+    keep_body(app, TU, TU_NOW)
     worker = static_refresh.RefreshWorker(
         app,
         static_refresh.RefreshIO(
+            clock=clock,
             borrow=lambda: njt_auth.BorrowedToken("tok-1", 1),
             fetch=lambda token: asyncio.sleep(0, candidate_raw),
             memory=lambda: dict(MEMORY),
         ),
     )
-    worker.cold_start_promoted(static_refresh.assign_njt(app, live, now=time.time() - PERIOD), None)
+    worker.cold_start_promoted(static_refresh.assign_njt(app, live, now=clock.now - PERIOD), None)
     created: list = []
     real_create_task = asyncio.create_task
     monkeypatch.setattr(
@@ -1816,3 +1843,238 @@ def test_healthz_names_no_behind_run_held_under_another_generation(live):
     assert status_routes._njt_behind_run(state) is None
     state.njt_rows_generation = b
     assert status_routes._njt_behind_run(state) is run
+
+
+# ---------------------------------------------------------------------------
+# The review round, its vacuity angle: rules a mutant could break with every test green
+# ---------------------------------------------------------------------------
+
+
+async def test_a_deferred_check_runs_again_at_the_trains_polls_next_decode(
+    njt_world, live, monkeypatch
+):
+    """3.2's deferred row, through the real poll: a check deferred for want of a token runs
+    again when the trains poll decodes, and not before. A token appearing wakes nothing; the
+    poll's note to the worker does."""
+
+    async def post(url, form=None, **_kwargs):
+        return TU
+
+    monkeypatch.setattr(njt_auth, "njt_post", post)
+    monkeypatch.setattr(app_module, "fetch_njt_trains", njt_feed.fetch_njt_trains)
+    token: dict = {"value": None}
+    clock = Clock(TU_NOW + 60)
+    io = io_for(clock, body=archive())
+    io.borrow = lambda: token["value"]
+    worker = static_refresh.RefreshWorker(njt_world, io)
+    monkeypatch.setattr(njt_world.state, "static_refresh", worker, raising=False)
+    worker.cold_start_promoted(live, None)
+    clock.now = worker.njt.next_check_at
+    runner = asyncio.create_task(worker.run())
+    try:
+        for _ in range(200):
+            if worker.njt.last_check == "deferred":
+                break
+            await asyncio.sleep(0.01)
+        assert worker.njt.last_check == "deferred"
+        token["value"] = njt_auth.BorrowedToken("tok-1", 1)
+        await asyncio.sleep(0.1)
+        assert worker.njt.last_check == "deferred", "a token alone wakes nothing"
+        await pollers._refresh_njt(njt_world, None)
+        for _ in range(200):
+            if worker.njt.last_check == "unchanged":
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert (worker.njt.last_check, worker.njt.last_check_trigger) == ("unchanged", "timer")
+
+
+def test_held_back_checks_climb_q3s_rungs_jittered():
+    """Q3's rungs for a hold: 10, 20 and 40 min, then every 60, from each check's end, each
+    jittered 0.9 to 1.1 (4.10)."""
+    record = static_refresh.ArchiveRefresh()
+    end = 1000.0
+    steps = []
+    for _ in range(6):
+        static_refresh.finish(
+            record, "held_back", trigger="timer", ended_at=end, content="E", rand=lambda: 0.5
+        )
+        steps.append(record.next_check_at - end)
+        end = record.next_check_at
+    assert steps == pytest.approx([600, 1200, 2400, 3600, 3600, 3600])
+    for rand, step in ((0.0, 540.0), (1.0, 660.0)):
+        record = static_refresh.ArchiveRefresh()
+        static_refresh.finish(
+            record, "held_back", trigger="timer", ended_at=0.0, content="E", rand=lambda: rand
+        )
+        assert record.next_check_at == pytest.approx(step)
+
+
+def _report(joined: int, checked: int, mismatches: int = 0) -> njt_feed.IdentityReport:
+    warnings = [njt_feed.IdentityWarning(njt_feed.NUMBER_MISMATCH, "") for _ in range(mismatches)]
+    return njt_feed.IdentityReport(joined=joined, checked=checked, warnings=warnings)
+
+
+def test_the_interlocks_margin_and_its_two_other_arms():
+    """Q21's three arms beside "joins none": the margin (fewer by at least 5 AND by at least
+    one in four of the live decode's joined), a candidate whose numbers are behind, and a
+    live decode that is behind itself, which holds nothing back."""
+    holds = njt_feed.holds_candidate_back
+    live = _report(86, 86)
+    assert not holds(live, _report(85, 85)), "one fewer is noise"
+    assert not holds(live, _report(65, 65)), "21 fewer is under a quarter of 86"
+    assert holds(live, _report(64, 64)), "22 fewer is a quarter"
+    small = _report(12, 12)
+    assert not holds(small, _report(8, 8)), "4 fewer, a third, is under the floor of 5"
+    assert holds(small, _report(7, 7))
+    assert holds(live, _report(86, 86, mismatches=22)), "all joined, the numbers behind"
+    assert not holds(live, _report(86, 86, mismatches=4))
+    assert not holds(_report(86, 86, mismatches=22), _report(0, 0)), "live itself behind"
+    assert not holds(_report(4, 4), _report(0, 0)), "live cannot judge"
+
+
+def test_q12a_refuses_nothing_while_the_live_generation_runs_no_service_today(tmp_path):
+    """Q12 (a)'s other half: "while the live generation does". At the past crossing the live
+    generation runs nothing today, and a publication that starts tomorrow is not refused."""
+    expired = build(tmp_path, archive(only_day("20260901")), "expired.zip")
+    candidate = archive(only_day("20260905"))
+    stage = tmp_path / "candidate.zip"
+    stage.write_bytes(candidate)
+    today = noon("20260903")
+    assert not expired.calendar.runs_on("20260903")
+    assert njt_static.refresh_gates(stage, candidate, expired, now=today) == {}
+
+
+@pytest.mark.parametrize(
+    "warmup",
+    ["subway_static_status", "railroad_static_status", "path_static_status", "ferry_static_status"],
+)
+async def test_no_build_starts_while_any_warmup_is_in_its_first_attempt(live, monkeypatch, warmup):
+    """Q25's warmup half, for each warmup, the bus build already returned: no build until
+    that warmup's first attempt has ended."""
+    monkeypatch.setattr(static_refresh, "SETTLE_POLL_S", 0.001)
+    app = world(live, **{warmup: "loading"})
+    keep_body(app, TU, TU_NOW)
+    events: list[str] = []
+    real_build = njt_static.build_njt_generation
+
+    def recording(*args, **kwargs):
+        events.append("build")
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(njt_static, "build_njt_generation", recording)
+    io = io_for(Clock(TU_NOW + 60), body=archive(retitled()))
+    settles = _counting_settle(io)
+    check = asyncio.create_task(
+        static_refresh.check_njt(app, static_refresh.ArchiveRefresh(), "timer", io)
+    )
+    assert await _settles_again(settles), "the check waits in Q25's settle loop"
+    assert events == []
+    setattr(app.state, warmup, "ready")
+    events.append("the warmup's first attempt ended")
+    assert await asyncio.wait_for(check, 10) == "promoted"
+    assert events == ["the warmup's first attempt ended", "build"]
+
+
+def _calendar_until(day: str) -> dict[str, bytes]:
+    """The fixture with every calendar_dates row after `day` dropped: its service ends then."""
+    parts = members()
+    lines = parts["calendar_dates.txt"].decode("utf-8").split("\r\n")
+    kept = [lines[0]] + [line for line in lines[1:] if line and line.split(",")[1] <= day]
+    parts["calendar_dates.txt"] = ("\r\n".join(kept) + "\r\n").encode("utf-8")
+    return parts
+
+
+async def test_crossings_behind_a_refresh_promotion_are_spent(live):
+    """A refresh that promotes a publication already inside its 30-day band spends that
+    crossing: the next check is the timer's, not a validity check at once (and a second
+    download)."""
+    app = world(live)
+    clock = Clock(TU_NOW + 60 - PERIOD)
+    candidate = archive(_calendar_until("20260910"))
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=candidate))
+    worker.cold_start_promoted(live, None)
+    clock.now = TU_NOW + 60
+    keep_body(app, TU, TU_NOW)
+    assert worker.next_action() == (TU_NOW + 60, "timer")
+    assert await worker.check("timer") == "promoted"
+    assert app.state.static["njt"].identity.service_through == "20260910"
+    assert worker.next_action() == (TU_NOW + 60 + PERIOD, "timer")
+
+
+async def test_a_retried_check_carries_its_trigger_and_a_crossing_due_with_the_timer_wins(live):
+    """The trigger-carry rule: a held-back validity check's rung, and a deferred validity
+    check's re-run, are `validity`; and a crossing due at the same time as the timer makes
+    one check, `validity`."""
+    record = static_refresh.ArchiveRefresh()
+    static_refresh.finish(
+        record, "held_back", trigger="validity", ended_at=0.0, content="E", rand=lambda: 0.5
+    )
+    assert (record.next_check_at, record.next_trigger) == (600.0, "validity")
+
+    app = world(live)
+    past = static_refresh.validity_crossings("20270501")["past"]
+    clock = Clock(past - PERIOD - 100)
+    token: dict = {"value": None}
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=archive()))
+    worker.io.borrow = lambda: token["value"]
+    worker.cold_start_promoted(live, None)
+    clock.now = past + 5
+    assert worker.njt.next_check_at == past - 100, "the timer came due before the crossing"
+    assert worker.next_action() == (past + 5, "validity"), "the timer and the crossing, one"
+    assert await worker.check("validity") == "deferred", "nothing to borrow"
+    assert worker.next_action() is None
+    token["value"] = njt_auth.BorrowedToken("tok-1", 1)
+    assert worker.next_action() == (past + 5, "validity"), "the re-run carries `validity`"
+
+
+async def test_a_new_candidate_takes_its_own_bounded_hold(live):
+    """The neither-can-judge bound runs from EACH candidate's first hold: E held past one
+    period, then F, a new publication, is held from its own first check, not promoted."""
+    body = cut_body(TU, 4)
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    keep_body(app, body, clock.now - 30)
+    e_raw, f_raw = archive(renamed_trips("E")), archive(renamed_trips("F"))
+    io = io_for(clock, body=e_raw)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    clock.advance(PERIOD + 10)
+    keep_body(app, body, clock.now - 30)
+    io = io_for(clock, body=f_raw)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    assert (record.held_back_since, record.held_back_content) == (
+        clock.now,
+        static_shared.archive_content_digest(f_raw),
+    )
+    assert app.state.static["njt"] is live
+
+
+async def test_a_builds_memory_is_read_before_it_and_after_it(live, monkeypatch):
+    """Q6's two readings bracket the build: the reader answers 100 and 110 before the
+    build ran and 200 and 250 after it."""
+    built: list[bool] = []
+    real_build = njt_static.build_njt_generation
+
+    def recording(*args, **kwargs):
+        generation = real_build(*args, **kwargs)
+        built.append(True)
+        return generation
+
+    monkeypatch.setattr(njt_static, "build_njt_generation", recording)
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60), body=archive(retitled()))
+    io.memory = lambda: (
+        {"vm_rss_kb": 200, "vm_hwm_kb": 250} if built else {"vm_rss_kb": 100, "vm_hwm_kb": 110}
+    )
+    assert await static_refresh.check_njt(app, record, "timer", io) == "promoted"
+    assert record.last_build_memory == {
+        "vm_rss_kb_before": 100,
+        "vm_rss_kb_after": 200,
+        "vm_hwm_kb_before": 110,
+        "vm_hwm_kb_after": 250,
+    }

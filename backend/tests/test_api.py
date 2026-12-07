@@ -5609,6 +5609,31 @@ async def test_status_publishes_the_njt_group_state(client):
     assert res.json()["njt_static"] == "not-configured"
 
 
+async def test_njt_static_warmup_publishes_its_memory_reading(monkeypatch):
+    """Q6 at the cold start: the archive's first last_build_memory is the warmup's own two
+    readings, before its attempt and after it (Release 2, Step 1)."""
+    import static_refresh
+
+    _njt_configured(monkeypatch)
+    loaded = njt_generations.from_parse(NJT_STATIC_DATA)
+
+    async def fake_load():
+        return loaded
+
+    monkeypatch.setattr(app_module.njt_static, "load_njt_static", fake_load)
+    readings = iter([{"vm_rss_kb": 100, "vm_hwm_kb": 110}, {"vm_rss_kb": 200, "vm_hwm_kb": 250}])
+    monkeypatch.setattr(static_refresh, "read_memory", lambda *_args: next(readings))
+    app = _fake_app(njt_static_status="loading")
+    app.state.static_refresh = static_refresh.RefreshWorker(app)
+    await app_module._warm_njt_static(app)
+    assert app.state.static_refresh.njt.last_build_memory == {
+        "vm_rss_kb_before": 100,
+        "vm_rss_kb_after": 200,
+        "vm_hwm_kb_before": 110,
+        "vm_hwm_kb_after": 250,
+    }
+
+
 async def test_njt_static_warmup_loading_to_ready(monkeypatch):
     _njt_configured(monkeypatch)
     loaded = njt_generations.from_parse(NJT_STATIC_DATA)

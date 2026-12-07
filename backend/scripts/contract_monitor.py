@@ -83,6 +83,7 @@ import static_data  # noqa: E402
 import static_shared  # noqa: E402
 from cache import _sanitize_upstream as _sanitize  # noqa: E402
 from feeds import njt as njt_feed  # noqa: E402
+from static_shared import archive_content_digest  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Result model
@@ -1763,48 +1764,6 @@ def _unparseable(exc: BaseException, refusal: str | None, system: str, prefix: s
 # (archive_trailing_bytes).
 _EOCD_SIGNATURE = b"PK\x05\x06"
 _EOCD_SIZE = 22
-
-
-def archive_content_digest(raw: bytes) -> str | None:
-    """The archive's `content` digest: the SHA-256, in hex, of every member's name, CRC-32
-    and uncompressed size as its central directory records them; None when zipfile cannot
-    open the bytes.
-
-    WHY IT STANDS BESIDE sha256. Two zips of the same members differ byte for byte when
-    they are written in another order, at another compression level or at another time,
-    so a sha256 that moved does not say the publication did. This is equal across all of
-    those, and moves when any member's bytes do, through its CRC-32 or its size. Whether
-    NJ Transit's two downloads of one publication are byte-identical is what the first
-    runs of this line measure (Q17); until then a refresh compares by this (3.1).
-
-    THE RECIPE, recorded in the design's 3.1, and written to move into static_shared
-    unchanged at Step 1:
-      - every entry of the central directory, directories and repeated names included;
-      - for each, its name, its CRC-32 as 8 lowercase hex digits and its uncompressed size
-        as an integer. Uncompressed, because the compressed size moves with the compression
-        level;
-      - the triples sorted as tuples;
-      - the sorted list written as JSON, each triple a list of the name and the CRC-32 as
-        strings and the size as a number, ASCII only and with no spaces, and that text
-        hashed whole: [["a.txt","3610a686",5],["b.txt","8cdc1683",1]].
-    JSON BECAUSE A NAME IS THE PUBLISHER'S TEXT and can hold any character. A listing of
-    name, tab, CRC, tab, size, newline (the recipe until Claude's pass at 2339e1e, the
-    adversarial round's F11) let one member named "stops.txt<TAB>00000000<TAB>0<LF>trips.txt"
-    write the same text as two members, "stops.txt" and "trips.txt"; JSON quotes every name
-    and escapes every character in it that could end one, so two different lists never
-    write the same text. ASCII only, so the bytes hashed are one encoding's whatever the
-    names hold.
-    """
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            entries = zf.infolist()
-    except Exception:  # noqa: BLE001 - whatever opening raises, zipfile cannot open these bytes
-        # BROAD ON PURPOSE, and safe to be: the bytes are in memory, so no descriptor or disk
-        # is involved, and every error opening them is about the bytes.
-        return None
-    triples = sorted((info.filename, f"{info.CRC:08x}", info.file_size) for info in entries)
-    text = json.dumps([list(t) for t in triples], ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 def archive_trailing_bytes(raw: bytes) -> int | None:

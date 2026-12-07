@@ -1,0 +1,1475 @@
+"""NJ Transit's generation, its swap and its refresh (Release 2, Step 1; the design's 6.1).
+
+What these pin, by the design's numbers:
+  - the builder is pure and runs off the serving loop, and a builder that raises assigns
+    nothing (3.1; verify_m4a.py parts D and F);
+  - a poll held at its await across a swap names its rows from its own generation, and a
+    swap starts no second NJ Transit poll (3.1; verify_m4a.py part E; mutations 2 and 8);
+  - one check at a time, and none builds before the cold start settles (Q25);
+  - the interlock (Q21) and the three fields it writes, through all four rulings;
+  - Q12 (a), Q13 and the rulings' items 13 and 14: what a refresh refuses that a cold start
+    promotes;
+  - the borrow-only token path (3.4; Q2, Q18; 5.1 item 25);
+  - the rulings on "Open at the build": the timer from a check's end (item 1),
+    last_checked_at at the end (item 2), the body's age at the interlock (item 4), the
+    checks that reach no content (items 5 and 12), and the interpreter's version (item 12).
+
+HERMETIC: no socket is opened (the borrowed post goes through an injected transport), no
+credential is read (configure_njt fabricates them where a loader needs them), and every
+clock is injected. Expectations are literals or are computed by the code each test is NOT
+about (the decoder, zipfile itself), never by the module under test.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import io
+import json
+import socket
+import sys
+import time
+import types
+import warnings
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from google.transit import gtfs_realtime_pb2 as pb
+
+import main as app_module
+import njt_auth
+import njt_static
+import pollers
+import static_refresh
+import static_shared
+from conftest import configure_njt
+from feeds import njt as njt_feed
+from feeds.shared import NYC_TZ
+
+pytestmark = pytest.mark.anyio
+
+# The monitor, loaded from its file as its own tests load it, for the band it WARNs inside.
+_CM_PATH = Path(__file__).resolve().parent.parent / "scripts" / "contract_monitor.py"
+_spec = importlib.util.spec_from_file_location("contract_monitor_for_generation", _CM_PATH)
+cm = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cm)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+GTFS = FIXTURES / "njt_gtfs"
+TU = (FIXTURES / "njt_tu.pb").read_bytes()
+# The capture's own instant: inside the fixture's span (20260818 to 20270501), and the
+# clock the golden decode of it is taken at (njt_tu_expected.json).
+TU_NOW = json.loads((FIXTURES / "njt_tu_expected.json").read_text(encoding="utf-8"))["now"]
+PERIOD = 6 * 3600.0
+MEMORY = {"vm_rss_kb": 300_000, "vm_hwm_kb": 310_000}
+
+
+# ---------------------------------------------------------------------------
+# Archives, generations and a world to check in
+# ---------------------------------------------------------------------------
+
+
+def members() -> dict[str, bytes]:
+    """The committed fixture publication, member by member, as bytes."""
+    return {path.name: path.read_bytes() for path in sorted(GTFS.glob("*.txt"))}
+
+
+def archive(parts: dict[str, bytes] | None = None, *, duplicate: str | None = None) -> bytes:
+    """A deflated zip of `parts` (the fixture by default), every member dated alike so two
+    builds of one member set are the same bytes. `duplicate` names a member written twice,
+    the second copy last, as zipfile's lookup reads it."""
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns on a duplicate name, which is the case
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, body in (parts or members()).items():
+                info = zipfile.ZipInfo(name, date_time=(2026, 9, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, body)
+                if name == duplicate:
+                    zf.writestr(info, body)
+    return buf.getvalue()
+
+
+def renamed_trips(prefix: str = "R") -> dict[str, bytes]:
+    """The fixture with every trip id replaced by one the capture's trains do not carry:
+    a publication the trains are not on (the design's 6.1, the case mutation 11 needs)."""
+    parts = members()
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = parts[name].decode("utf-8").split("\r\n")
+        out = [lines[0]] + [prefix + line if line else line for line in lines[1:]]
+        parts[name] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+def retitled(stop_id: str = "38", name: str = "A STATION RENAMED") -> dict[str, bytes]:
+    """The fixture with one station's name changed: another publication (another content)
+    whose trips the capture's trains are still on."""
+    parts = members()
+    lines = parts["stops.txt"].decode("utf-8").split("\r\n")
+    header = lines[0].split(",")
+    at, named = header.index("stop_id"), header.index("stop_name")
+    out = [lines[0]]
+    for line in lines[1:]:
+        cells = line.split(",")
+        if line and cells[at] == stop_id:
+            cells[named] = f'"{name}"'
+        out.append(",".join(cells))
+    parts["stops.txt"] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+def calendar_shifted(days: int) -> dict[str, bytes]:
+    """The fixture with every calendar_dates day moved `days` later (m8_calendar_and_age.py)."""
+    parts = members()
+    lines = parts["calendar_dates.txt"].decode("utf-8").split("\r\n")
+    out = [lines[0]]
+    for line in lines[1:]:
+        if not line:
+            out.append(line)
+            continue
+        service, day, kind = line.split(",")
+        moved = datetime.strptime(day, "%Y%m%d").toordinal() + days
+        out.append(f"{service},{datetime.fromordinal(moved).strftime('%Y%m%d')},{kind}")
+    parts["calendar_dates.txt"] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+def only_day(day: str) -> dict[str, bytes]:
+    """The fixture with a calendar whose only added day is `day` (v8_probe.py part A)."""
+    parts = members()
+    services = sorted(
+        {line.split(",")[2] for line in parts["trips.txt"].decode().split("\r\n")[1:] if line}
+    )
+    rows = "".join(f"{service},{day},1\r\n" for service in services)
+    parts["calendar_dates.txt"] = ("service_id,date,exception_type\r\n" + rows).encode()
+    return parts
+
+
+def build(tmp_path: Path, raw: bytes, name: str = "live.zip") -> njt_static.NjtGeneration:
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return njt_static.build_njt_generation(path, clock=lambda: 1.0)
+
+
+def noon(day: str) -> float:
+    """Noon in New York on a YYYYMMDD day: a check's clock for a calendar question."""
+    return datetime.strptime(day, "%Y%m%d").replace(hour=12, tzinfo=NYC_TZ).timestamp()
+
+
+def cut_body(raw: bytes, keep: int) -> bytes:
+    """The capture with only its first `keep` trip updates that join the fixture, so the
+    decodes check fewer than the floor (can_judge_schedule) and neither can judge."""
+    feed = pb.FeedMessage.FromString(raw)
+    trips = {line.split(",")[0] for line in members()["trips.txt"].decode().split("\r\n")[1:]}
+    kept = [
+        e for e in feed.entity if e.HasField("trip_update") and e.trip_update.trip.trip_id in trips
+    ]
+    del feed.entity[:]
+    feed.entity.extend(kept[:keep])
+    return feed.SerializeToString()
+
+
+class Clock:
+    """The wall clock a check reads, moved by the test alone."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def world(live: njt_static.NjtGeneration, **state) -> types.SimpleNamespace:
+    """An app whose NJ Transit generation is `live`, its cold start settled."""
+    values = {
+        "static": {"njt": live},
+        "njt_static_status": "ready",
+        "subway_static_status": "ready",
+        "railroad_static_status": "ready",
+        "path_static_status": "ready",
+        "ferry_static_status": "ready",
+        "njt_trip_update_body": None,
+        **state,
+    }
+    return types.SimpleNamespace(state=types.SimpleNamespace(**values))
+
+
+def io_for(
+    clock: Clock,
+    *,
+    body: bytes | Exception | None = None,
+    borrowed: njt_auth.BorrowedToken | None = njt_auth.BorrowedToken("tok-1", 1),
+    posts: list | None = None,
+    during_fetch: float = 0.0,
+) -> static_refresh.RefreshIO:
+    """A check's I/O: `body` is what getGTFS answers (or raises), `during_fetch` the
+    seconds the download takes on the clock, and every POST is appended to `posts`."""
+
+    async def fetch(token):
+        if posts is not None:
+            posts.append(token)
+        clock.advance(during_fetch)
+        if isinstance(body, Exception):
+            raise body
+        return body
+
+    async def no_sleep(_seconds):
+        await asyncio.sleep(0)
+
+    return static_refresh.RefreshIO(
+        clock=clock,
+        borrow=lambda: borrowed,
+        fetch=fetch,
+        memory=lambda: dict(MEMORY),
+        rand=lambda: 0.5,  # the jitter's middle: each rung exactly as written
+        sleep=no_sleep,
+    )
+
+
+def keep_body(app, raw: bytes, decoded_at: float) -> None:
+    app.state.njt_trip_update_body = njt_feed.TripUpdateBody(raw, decoded_at)
+
+
+def decode_counts(raw: bytes, generation: njt_static.NjtGeneration) -> dict[str, int]:
+    """One decode's interlock entry, by the decoder and IdentityReport.counts() alone."""
+    *_, report = njt_feed.decode_njt_trip_updates(
+        raw, generation.stops, generation.trips, TU_NOW, generation.lines
+    )
+    counts = report.counts()
+    return {key: counts[key] for key in ("joined", "checked", "number_mismatches")}
+
+
+@pytest.fixture
+def live(tmp_path):
+    return build(tmp_path, archive())
+
+
+@pytest.fixture(autouse=True)
+def _stage_beside_the_cache(tmp_path, monkeypatch):
+    """A check writes its stage beside the cache file, and promotes over it: a temp one."""
+    monkeypatch.setattr(njt_static, "NJT_STATIC_ZIP", tmp_path / "cache" / "gtfs_njt.zip")
+    monkeypatch.setattr(static_shared, "_ARCHIVE_STATUS", {})
+
+
+# ---------------------------------------------------------------------------
+# The builder: pure, whole, off the loop (3.1)
+# ---------------------------------------------------------------------------
+
+
+def test_the_builder_writes_no_app_state_and_opens_no_socket(tmp_path, monkeypatch):
+    """PURE: it reads the file at its path once and returns a generation, with every
+    socket call refused and the app's state untouched."""
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError("the builder opened a socket")
+
+    for name in ("create_connection", "getaddrinfo"):
+        monkeypatch.setattr(socket, name, refused)
+    monkeypatch.setattr(socket.socket, "connect", refused)
+    before = dict(app_module.app.state._state)
+
+    generation = build(tmp_path, archive())
+
+    assert dict(app_module.app.state._state) == before
+    assert (len(generation.stops), len(generation.trips), len(generation.routes)) == (164, 131, 11)
+    identity = generation.identity
+    assert identity.content == static_shared.archive_content_digest(archive())
+    assert (identity.service_from, identity.service_through) == ("20260818", "20270501")
+    assert (identity.trailing_bytes, identity.promoted_at, identity.etag) == (0, None, None)
+
+
+async def test_a_builder_that_raises_assigns_nothing(tmp_path, live, monkeypatch):
+    """THE SWAP IS ONE REFERENCE (verify_m4a.py part F's instrument, 2.4.9). With a builder
+    made to raise on a second build, nothing on app.state changes: the generation is the
+    same object, every other attribute the same, and the check reads `refused`. Mutation 1
+    (fields assigned one at a time) leaves new fields beside old ones and fails here."""
+
+    def boom(*_args, **_kwargs):
+        raise ValueError("verifier: injected")
+
+    monkeypatch.setattr(njt_static, "build_njt_route_shapes", boom)
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    clock = Clock(TU_NOW + 60)
+    before = dict(vars(app.state))
+    before_static = dict(app.state.static)
+
+    outcome = await static_refresh.check_njt(
+        app, static_refresh.ArchiveRefresh(), "timer", io_for(clock, body=archive(retitled()))
+    )
+
+    assert outcome == "refused"
+    assert app.state.static["njt"] is live
+    assert {k: v for k, v in vars(app.state).items() if k != "static"} == {
+        k: v for k, v in before.items() if k != "static"
+    }
+    assert app.state.static == before_static
+    assert static_refresh.njt_static_status(app.state) == "ready"
+
+
+def _heavy_members(copies: int) -> dict[str, bytes]:
+    """The fixture with every trip and its calls written `copies` times under new ids, so
+    a build takes long enough to time against a heartbeat (a09's arm 1d's precondition)."""
+    parts = members()
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = parts[name].decode("utf-8").split("\r\n")
+        body = [line for line in lines[1:] if line]
+        out = [lines[0]] + [f"C{n}x{line}" for n in range(copies) for line in body]
+        parts[name] = ("\r\n".join(out) + "\r\n").encode("utf-8")
+    return parts
+
+
+async def _ticked(run) -> float:
+    """The longest gap, in ms, a 1 ms heartbeat on the loop saw while `run` ran."""
+    stamps: list[float] = []
+    stop = asyncio.Event()
+
+    async def ticker():
+        while not stop.is_set():
+            stamps.append(time.perf_counter())
+            await asyncio.sleep(0.001)
+
+    beat = asyncio.create_task(ticker())
+    await asyncio.sleep(0.005)
+    try:
+        await run()
+    finally:
+        stop.set()
+        await beat
+    return max((b - a for a, b in zip(stamps, stamps[1:])), default=0.0) * 1000
+
+
+@pytest.mark.parametrize("path", ["refresh", "cold start"])
+async def test_a_build_runs_off_the_serving_loop(tmp_path, live, monkeypatch, path):
+    """A09'S RULE (a09_unbounded_upstream.py:92-96, `max_gap_ms < s_ms / 4` at :1089): the
+    shortest of three builds' longest heartbeat gaps is under a quarter of the same build
+    timed alone, the quarter leaving room for a garbage collection on the worker thread.
+    Inline, NJ Transit's build held the loop for 2,813.1 ms (verify_m4a.py part D). Through
+    the refresh's check and through the cold start's load (mutation 4 at either)."""
+    heavy = archive(_heavy_members(8))
+    stage = tmp_path / "timed.zip"
+    stage.write_bytes(heavy)
+    alone = []
+    for _ in range(3):
+        started = time.perf_counter()
+        njt_static.build_njt_generation(stage)
+        alone.append((time.perf_counter() - started) * 1000)
+    s_ms = min(alone)
+    assert s_ms >= 100, f"precondition: a build long enough to time ({s_ms:.0f} ms)"
+
+    configure_njt(monkeypatch)
+    gaps = []
+    for attempt in range(3):
+        if path == "refresh":
+            app = world(live)
+            keep_body(app, TU, TU_NOW)
+
+            async def run():
+                await static_refresh.check_njt(
+                    app,
+                    static_refresh.ArchiveRefresh(),
+                    "timer",
+                    io_for(Clock(TU_NOW + 60), body=heavy),
+                )
+        else:
+            cache = tmp_path / f"cold{attempt}" / "gtfs_njt.zip"
+            cache.parent.mkdir()
+            cache.write_bytes(heavy)
+            monkeypatch.setattr(njt_static, "NJT_STATIC_ZIP", cache)
+
+            async def run():
+                assert await njt_static.load_njt_static(now=TU_NOW) is not None
+
+        gaps.append(await _ticked(run))
+    assert min(gaps) < s_ms / 4, f"longest gaps {gaps} ms against {s_ms:.0f} ms alone"
+
+
+# ---------------------------------------------------------------------------
+# The reader rule and the live-state rule (3.1): a swap during a poll
+# ---------------------------------------------------------------------------
+
+
+def _renamed_stations(live: njt_static.NjtGeneration) -> njt_static.NjtGeneration:
+    """Generation B: every station id of A naming another station (the names rotated one
+    place), as 2026-11-03's renumbering made 101 of 172 ids do (ledger:610)."""
+    ids = sorted(live.stops)
+    names = [live.stops[i]["name"] for i in ids]
+    stops = {i: {**live.stops[i], "name": names[(n + 1) % len(ids)]} for n, i in enumerate(ids)}
+    return njt_static.NjtGeneration(
+        identity=static_shared.ArchiveIdentity(**{**vars(live.identity), "content": "gen-b"}),
+        stops=stops,
+        station_routes=live.station_routes,
+        routes=live.routes,
+        trips=live.trips,
+        lines=live.lines,
+        stop_schedule=live.stop_schedule,
+        calendar=live.calendar,
+    )
+
+
+@pytest.fixture
+def njt_world(live, monkeypatch):
+    """The real app holding generation A, with NJ Transit's poll fields fresh."""
+    state = app_module.app.state
+    for name, value in (
+        ("static", {"njt": live}),
+        ("njt_static_status", "ready"),
+        ("njt_rows_generation", None),
+        ("njt_trip_update_body", None),
+        ("njt_arrivals", {}),
+        ("njt_feed_health", None),
+        ("njt_behind_run", None),
+        ("poll_wake", asyncio.Event()),
+        ("feed_cache", {name: app_module._fresh_entry() for name, _ in pollers.FEED_REFRESHERS}),
+    ):
+        monkeypatch.setattr(state, name, value, raising=False)
+    monkeypatch.delattr(state, "static_refresh", raising=False)
+    monkeypatch.setattr(app_module.time, "time", lambda: TU_NOW)
+    return app_module.app
+
+
+async def _boards(app) -> tuple[int, int, int]:
+    """(boards served, served under a name that is not the rows' generation's, 404s) for
+    every stop the poll wrote rows for (verify_m4a.py part E's count)."""
+    transport = httpx.ASGITransport(app=app)
+    rows_generation = app.state.njt_rows_generation
+    served = wrong = missing = 0
+    async with httpx.AsyncClient(transport=transport, base_url="http://swap") as client:
+        for stop_id in app.state.njt_arrivals:
+            response = await client.get(f"/api/njt-arrivals/{stop_id}")
+            if response.status_code == 404:
+                missing += 1
+                continue
+            served += 1
+            if response.json()["stop_name"] != rows_generation.stops[stop_id]["name"]:
+                wrong += 1
+    return served, wrong, missing
+
+
+async def test_a_poll_held_across_a_swap_names_its_rows_from_its_own_generation(
+    njt_world, live, monkeypatch
+):
+    """THE MEASURED MIX, AT ZERO (3.1; verify_m4a.py part E, where 100 of 144 boards named
+    another station and 20 of 164 keys answered 404). The real _refresh_njt over the real
+    decoder, held at its POST while generation B is assigned: its rows are A's, named from
+    A, every key answers. Mutation 2 (the poll reading the generation again after its await)
+    names A's rows with B's stations and fails here."""
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def held_post(url, form=None, **_kwargs):
+        assert url == njt_feed.NJT_TU_URL
+        waiting.set()
+        await release.wait()
+        return TU
+
+    monkeypatch.setattr(njt_auth, "njt_post", held_post)
+    monkeypatch.setattr(app_module, "fetch_njt_trains", njt_feed.fetch_njt_trains)
+    poll = asyncio.create_task(pollers._refresh_njt(njt_world, None))
+    await waiting.wait()
+    swapped = static_refresh.assign_njt(njt_world, _renamed_stations(live), now=TU_NOW)
+    release.set()
+    await poll
+
+    assert njt_world.state.njt_rows_generation is live
+    served, wrong, missing = await _boards(njt_world)
+    assert (served, wrong, missing) == (len(njt_world.state.njt_arrivals), 0, 0)
+    assert served == 164
+    # NOT VACUOUS: under B's names those same rows would be wrong on most boards.
+    assert (
+        sum(swapped.stops[k]["name"] != live.stops[k]["name"] for k in njt_world.state.njt_arrivals)
+        == 164
+    )
+
+
+async def test_a_swap_during_a_poll_starts_no_second_poll(njt_world, live, monkeypatch):
+    """THE REAL POLL LOOP across a swap (3.1; mutation 8). The NJ Transit poll in flight
+    holds generation A; B is assigned while it awaits. The loop's sleep is cut short so the
+    next cycle decodes under B at once, and at no instant are two _refresh_njt calls in
+    flight; once a write carries B no later one carries A."""
+    monkeypatch.setattr(pollers, "POLL_INTERVAL_S", 30.0)  # the wake, not the sleep, moves it
+    for name in (
+        "_refresh_buses",
+        "_refresh_subways",
+        "_refresh_railroads",
+        "_refresh_path",
+        "_refresh_ferry",
+    ):
+
+        async def idle(app, client):
+            return None
+
+        monkeypatch.setattr(pollers, name, idle)
+    in_flight = {"now": 0, "most": 0}
+    writes: list[object] = []
+    real = pollers._refresh_njt
+
+    async def counted(app, client):
+        in_flight["now"] += 1
+        in_flight["most"] = max(in_flight["most"], in_flight["now"])
+        try:
+            await real(app, client)
+        finally:
+            in_flight["now"] -= 1
+            writes.append(app.state.njt_rows_generation)
+
+    monkeypatch.setattr(pollers, "_refresh_njt", counted)
+    first_waiting, release = asyncio.Event(), asyncio.Event()
+    calls = {"n": 0}
+
+    async def post(url, form=None, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            first_waiting.set()
+            await release.wait()
+        return TU
+
+    monkeypatch.setattr(njt_auth, "njt_post", post)
+    monkeypatch.setattr(app_module, "fetch_njt_trains", njt_feed.fetch_njt_trains)
+    loop = asyncio.create_task(pollers._poll_feeds(njt_world))
+    try:
+        await asyncio.wait_for(first_waiting.wait(), 5)
+        b = static_refresh.assign_njt(njt_world, _renamed_stations(live), now=TU_NOW)
+        await asyncio.sleep(0.05)
+        assert in_flight["most"] == 1, "no second poll beside the one in flight"
+        release.set()
+        for _ in range(500):
+            if len(writes) >= 2:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+    assert in_flight["most"] == 1
+    assert writes[:2] == [live, b], "the in-flight poll writes A, the next cycle B, at once"
+    assert all(w is b for w in writes[1:])
+
+
+# ---------------------------------------------------------------------------
+# One build at a time, none before the cold start settles (Q25)
+# ---------------------------------------------------------------------------
+
+
+async def test_no_build_starts_before_every_warmup_and_the_bus_build_have_returned(
+    live, monkeypatch
+):
+    """A check that falls due while a warmup is in its first attempt, or before the bus
+    build has returned, starts no build until both have: the build began after the subway
+    warmup's failed first attempt AND after the bus build's return (Q25)."""
+    monkeypatch.setattr(static_refresh, "SETTLE_POLL_S", 0.001)
+    bus_done = asyncio.Event()
+    bus = asyncio.create_task(bus_done.wait())
+    app = world(live, subway_static_status="loading", bus_index_task=bus)
+    keep_body(app, TU, TU_NOW)
+    events: list[str] = []
+    real_build = njt_static.build_njt_generation
+
+    def recording(*args, **kwargs):
+        events.append("build")
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(njt_static, "build_njt_generation", recording)
+    io = io_for(Clock(TU_NOW + 60), body=archive(retitled()))
+    io.sleep = asyncio.sleep
+    check = asyncio.create_task(
+        static_refresh.check_njt(app, static_refresh.ArchiveRefresh(), "timer", io)
+    )
+    await asyncio.sleep(0.05)
+    assert events == []
+    app.state.subway_static_status = "failed"  # the first attempt ended, failing
+    events.append("subway's first attempt ended")
+    await asyncio.sleep(0.05)
+    assert events == ["subway's first attempt ended"]
+    bus_done.set()
+    await bus
+    events.append("bus build returned")
+    assert await asyncio.wait_for(check, 10) == "promoted"
+    assert events == ["subway's first attempt ended", "bus build returned", "build"]
+
+
+# ---------------------------------------------------------------------------
+# The interlock (Q21) and interlock_counts (the third and fourth rulings)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_candidate_the_trains_are_not_on_is_held_back(tmp_path, live):
+    """THE CASE MUTATION 11 NEEDS. The real decoder over njt_tu.pb: the trains join the live
+    generation in step (86 joined, 86 checked, none contradicting), and a candidate whose
+    trip ids they do not carry joins none of them. Held back, the live generation the same
+    object, the reason the design's words, and the counts the two decodes' own."""
+    candidate_raw = archive(renamed_trips())
+    candidate = build(tmp_path, candidate_raw, "candidate.zip")
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh(consecutive_failures=2)
+    clock = Clock(TU_NOW + 60)
+
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(clock, body=candidate_raw)
+    )
+
+    assert outcome == "held_back"
+    assert app.state.static["njt"] is live
+    assert record.last_refresh_error == "the trains are not on this publication yet"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": decode_counts(TU, live),
+        "candidate": decode_counts(TU, candidate),
+    }
+    assert record.interlock_counts["live"] == {"joined": 86, "checked": 86, "number_mismatches": 0}
+    assert record.interlock_counts["candidate"] == {
+        "joined": 0,
+        "checked": 0,
+        "number_mismatches": 0,
+    }
+    # A GOOD CHECK (the second ruling): the count resets, and the hold is recorded.
+    assert record.consecutive_failures == 0
+    assert (record.held_back_since, record.held_back_content) == (
+        TU_NOW + 60,
+        static_shared.archive_content_digest(candidate_raw),
+    )
+    # The next of Q3's rungs, from the check's end: 10 minutes.
+    assert record.next_check_at == TU_NOW + 60 + 600
+
+
+async def test_neither_decode_can_judge_holds_for_one_period_then_promotes(tmp_path, live):
+    """With the body cut to 4 joined trips, neither decode can judge (checked under 5): the
+    candidate is held, its next check no later than one timer period after the hold began,
+    and promoted then. Both checks publish the two decodes' counts, checked under 5 in each
+    (the case mutation 15 needs); the promotion clears both hold fields."""
+    body = cut_body(TU, 4)
+    candidate_raw = archive(renamed_trips())
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    keep_body(app, body, clock.now - 30)
+
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=candidate_raw))
+        == "held_back"
+    )
+    first = record.held_back_since
+    assert record.interlock_counts["live"]["checked"] == 4
+    assert record.interlock_counts["candidate"]["checked"] == 0
+    assert record.next_check_at == first + 600
+
+    clock.advance(PERIOD - 1)
+    keep_body(app, body, clock.now - 30)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=candidate_raw))
+        == "held_back"
+    )
+    assert record.held_back_since == first, "kept across holds of one content"
+    assert record.next_check_at == first + PERIOD, "the bound, sooner than the rung"
+
+    clock.advance(1)
+    keep_body(app, body, clock.now - 30)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=candidate_raw))
+        == "promoted"
+    )
+    assert app.state.static["njt"] is not live
+    assert app.state.static["njt"].identity.content == static_shared.archive_content_digest(
+        candidate_raw
+    )
+    assert (record.held_back_since, record.held_back_content) == (None, None)
+    assert record.interlock_counts["live"]["checked"] == 4
+    assert record.interlock_counts["candidate"]["checked"] == 0
+
+
+@pytest.mark.parametrize("kept", ["no body", "a body 601 s old"])
+async def test_with_no_usable_body_the_hold_publishes_null_counts(tmp_path, live, kept):
+    """THE FOURTH RULING: with no trip-update body kept, as before the trains poll's first
+    decode, and with one decoded more than OBS_MAX_S (600 s) before the interlock takes it,
+    neither decode can judge: held, interlock_counts set with its three members null, and
+    promoted one timer period after held_back_since. The second case is the one mutation 17
+    needs (a stale body judged as if fresh publishes counts)."""
+    candidate_raw = archive(renamed_trips())
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    if kept != "no body":
+        keep_body(app, TU, clock.now - 601)
+
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=candidate_raw))
+        == "held_back"
+    )
+    assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
+    since = record.held_back_since
+    clock.now = since + PERIOD
+    if kept != "no body":
+        keep_body(app, TU, clock.now - 601)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=candidate_raw))
+        == "promoted"
+    )
+    assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
+
+
+async def test_a_promotion_with_no_hold_before_it_publishes_its_own_two_decodes(tmp_path, live):
+    """A refresh that promotes a candidate whose content differs and whose trips the body's
+    trains join in step publishes its own two decodes' counts, where no hold's could stand
+    in for them (the third ruling; mutation 15)."""
+    candidate_raw = archive(retitled())
+    candidate = build(tmp_path, candidate_raw, "candidate.zip")
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(Clock(TU_NOW + 60), body=candidate_raw)
+    )
+
+    assert outcome == "promoted"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": decode_counts(TU, live),
+        "candidate": decode_counts(TU, candidate),
+    }
+    assert record.interlock_counts["candidate"]["joined"] == 86
+    held = app.state.static["njt"]
+    assert held.identity.promoted_at == TU_NOW + 60
+    assert held.stops["38"]["name"] != live.stops["38"]["name"]
+
+
+# ---------------------------------------------------------------------------
+# The hold's two fields and consecutive_failures (the second and fourth rulings)
+# ---------------------------------------------------------------------------
+
+
+async def _hold(app, record, clock, candidate_raw, *, trigger="timer"):
+    keep_body(app, TU, clock.now - 30)
+    outcome = await static_refresh.check_njt(
+        app, record, trigger, io_for(clock, body=candidate_raw)
+    )
+    assert outcome == "held_back"
+
+
+async def test_a_failed_check_then_a_hold_reads_consecutive_failures_zero(live):
+    """THE CASE MUTATION 13 NEEDS: a held-back check is a good check, which resets the
+    count; counted apart, as a deferral is, the count would read 1 after it."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    await static_refresh.check_njt(
+        app,
+        record,
+        "timer",
+        io_for(clock, body=njt_auth.NjtUpstreamError("NJ Transit returned HTTP 503")),
+    )
+    assert (record.last_check, record.consecutive_failures) == ("failed", 1)
+    await _hold(app, record, clock, archive(renamed_trips()))
+    assert record.consecutive_failures == 0
+
+
+async def test_a_second_hold_of_one_content_keeps_its_time_and_another_takes_its_own(live):
+    """THE CASE MUTATION 14 NEEDS: held_back_since is the FIRST hold's time while later
+    holds are of the same content, and a hold of another content takes its own."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    e_raw = archive(renamed_trips("R"))
+    await _hold(app, record, clock, e_raw)
+    clock.advance(600)
+    await _hold(app, record, clock, e_raw)
+    assert (record.held_back_since, record.held_back_content) == (
+        TU_NOW + 60,
+        static_shared.archive_content_digest(e_raw),
+    )
+    f_raw = archive(renamed_trips("S"))
+    clock.advance(1200)
+    await _hold(app, record, clock, f_raw)
+    assert (record.held_back_since, record.held_back_content) == (
+        TU_NOW + 60 + 1800,
+        static_shared.archive_content_digest(f_raw),
+    )
+
+
+async def test_failed_and_deferred_checks_between_holds_leave_both_fields(live):
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    e_raw = archive(renamed_trips())
+    await _hold(app, record, clock, e_raw)
+    held = (record.held_back_since, record.held_back_content)
+    clock.advance(600)
+    failed = io_for(clock, body=njt_auth.NjtUpstreamError("NJ Transit request failed"))
+    assert await static_refresh.check_njt(app, record, "timer", failed) == "failed"
+    assert (record.held_back_since, record.held_back_content) == held
+    assert record.interlock_counts is None
+    clock.advance(600)
+    no_token = io_for(clock, body=e_raw, borrowed=None)
+    assert await static_refresh.check_njt(app, record, "timer", no_token) == "deferred"
+    assert (record.held_back_since, record.held_back_content) == held
+    assert (record.interlock_counts, record.next_check_at) == (None, None)
+    assert record.consecutive_failures == 1, "a deferral neither counts nor resets"
+
+
+async def test_a_refused_check_of_the_held_content_leaves_the_hold_and_of_another_clears_it(
+    tmp_path, live
+):
+    """THE CASE MUTATION 16 NEEDS (the fourth ruling). A hold on candidate E. E refused on a
+    later injected Eastern date, by Q12 (a): its calendar runs no service that day while the
+    live one does, and the refusal is of the held content, which leaves the hold. Then a
+    candidate of ANOTHER content refused by a gate (a stops.txt of headers only) clears both
+    fields: a changed publication is a new candidate."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    e_parts = renamed_trips()
+    # E schedules service on the capture's day and not on 20260902.
+    services = sorted(
+        {line.split(",")[2] for line in e_parts["trips.txt"].decode().split("\r\n")[1:] if line}
+    )
+    e_parts["calendar_dates.txt"] = (
+        "service_id,date,exception_type\r\n"
+        + "".join(f"{s},20260901,1\r\n{s},20270501,1\r\n" for s in services)
+    ).encode()
+    e_raw = archive(e_parts)
+    clock = Clock(TU_NOW + 60)
+    await _hold(app, record, clock, e_raw)
+    held = (record.held_back_since, record.held_back_content)
+    assert live.calendar.runs_on("20260902")
+
+    clock.now = noon("20260902")
+    outcome = await static_refresh.check_njt(app, record, "timer", io_for(clock, body=e_raw))
+    assert outcome == "refused"
+    assert record.last_refresh_error.startswith(
+        "invalid archive: schedules no service today (20260902)"
+    )
+    assert (record.held_back_since, record.held_back_content) == held
+
+    other = members()
+    other["stops.txt"] = other["stops.txt"].split(b"\r\n", 1)[0] + b"\r\n"
+    clock.advance(600)
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(clock, body=archive(other))
+    )
+    assert outcome == "refused"
+    assert (record.held_back_since, record.held_back_content) == (None, None)
+    assert record.consecutive_failures == 2
+    assert app.state.static["njt"] is live, "a refusal never touches the live generation"
+
+
+async def test_a_refused_check_that_reached_no_content_leaves_the_hold(live):
+    """An archive cut short has no central directory zipfile can read, so no content: refused
+    as "not a readable zip archive" (3.4's table), the hold left as it was."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    await _hold(app, record, clock, archive(renamed_trips()))
+    held = (record.held_back_since, record.held_back_content)
+    cut = archive(retitled())[:30_000]
+    assert static_shared.archive_content_digest(cut) is None
+    clock.advance(600)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=cut)) == "refused"
+    )
+    assert record.last_refresh_error.startswith("invalid archive: not a readable zip archive")
+    assert (record.held_back_since, record.held_back_content) == held
+
+
+async def test_unchanged_clears_the_hold_and_judges_nothing(live):
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    await _hold(app, record, clock, archive(renamed_trips()))
+    clock.advance(600)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=archive()))
+        == "unchanged"
+    )
+    assert (record.held_back_since, record.held_back_content, record.interlock_counts) == (
+        None,
+        None,
+        None,
+    )
+    assert (record.last_refresh_error, record.consecutive_failures) == (None, 0)
+
+
+async def test_a_cold_start_promotion_judges_nothing(live):
+    """A cold start has no interlock (3.9): its promotion is the archive's first `promoted`
+    check, by trigger cold-start, interlock_counts null, the timer from its instant."""
+    app = world(live)
+    worker = static_refresh.RefreshWorker(app, io_for(Clock(TU_NOW)))
+    promoted = static_refresh.assign_njt(app, live, now=TU_NOW)
+    worker.cold_start_promoted(
+        promoted,
+        {"vm_rss_kb_before": 1, "vm_rss_kb_after": 2, "vm_hwm_kb_before": 3, "vm_hwm_kb_after": 4},
+    )
+    record = worker.njt
+    assert (record.last_check, record.last_check_trigger) == ("promoted", "cold-start")
+    assert (record.last_checked_at, record.next_check_at) == (TU_NOW, TU_NOW + PERIOD)
+    assert record.interlock_counts is None
+    assert record.last_build_memory == {
+        "vm_rss_kb_before": 1,
+        "vm_rss_kb_after": 2,
+        "vm_hwm_kb_before": 3,
+        "vm_hwm_kb_after": 4,
+    }
+
+
+# ---------------------------------------------------------------------------
+# What a refresh refuses that a cold start promotes: Q12 (a), Q13, items 13 and 14
+# ---------------------------------------------------------------------------
+
+
+async def _cold_start(
+    tmp_path, monkeypatch, raw: bytes, now: float
+) -> njt_static.NjtGeneration | None:
+    """The real cold start's load over a fake getGTFS serving `raw`: one mint, one download."""
+    configure_njt(monkeypatch)
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    cache = tmp_path / "coldstart" / "gtfs_njt.zip"
+    monkeypatch.setattr(njt_static, "NJT_STATIC_ZIP", cache)
+
+    async def transport(url, form, timeout_s):
+        if url.endswith("getToken"):
+            return 200, b'{"UserToken":"cold"}'
+        return 200, raw
+
+    monkeypatch.setattr(njt_auth, "_httpx_post", transport)
+    return await njt_static.load_njt_static(now=now)
+
+
+def _shift_to_future(day: str) -> int:
+    """m8_calendar_and_age.py's shift: the fixture moved so its first day is 30 days after
+    `day`, which on 20261128 is the design's 132 days."""
+    first = datetime.strptime("20260818", "%Y%m%d").toordinal()
+    return datetime.strptime(day, "%Y%m%d").toordinal() - first + 30
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["the fixture shifted 132 days", "a calendar whose only added day is 20270127"],
+)
+async def test_a_candidate_that_runs_no_service_today_is_refused_in_a_refresh_and_promoted_cold(
+    tmp_path, live, monkeypatch, shape
+):
+    """Q12 (a) IN ITS TWO MEASURED SHAPES, judged on 20261128: in a refresh, refused with the
+    live generation the same object; the same archive at a cold start, promoted as today."""
+    assert _shift_to_future("20261128") == 132
+    raw = archive(
+        calendar_shifted(132) if shape.startswith("the fixture") else only_day("20270127")
+    )
+    now = noon("20261128")
+    assert live.calendar.runs_on("20261128"), "precondition: the live one runs that day"
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    outcome = await static_refresh.check_njt(app, record, "timer", io_for(Clock(now), body=raw))
+    assert outcome == "refused"
+    assert record.last_refresh_error == (
+        "invalid archive: schedules no service today (20261128), where the schedule serving does"
+    )
+    assert app.state.static["njt"] is live
+    assert record.interlock_counts is None
+
+    cold = await _cold_start(tmp_path, monkeypatch, raw, now)
+    assert cold is not None and cold.identity.content == static_shared.archive_content_digest(raw)
+
+
+def _real_door(monkeypatch, served: bytes) -> list[str]:
+    """The refresh's real transfer (njt_static.fetch_borrowed, njt_auth.njt_post_borrowed)
+    over a transport that serves `served` for getGTFS; returns the URLs posted."""
+    configure_njt(monkeypatch)
+    posted: list[str] = []
+
+    async def transport(url, form, timeout_s):
+        posted.append(url.rsplit("/", 1)[-1])
+        if url.endswith("getToken"):
+            return 200, b'{"UserToken":"minted"}'
+        return 200, served
+
+    monkeypatch.setattr(njt_auth, "_httpx_post", transport)
+    monkeypatch.setattr(njt_static, "NJT_STATIC_URL", "http://127.0.0.1:9/getGTFS")
+    return posted
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("bytes before the archive's start", "invalid archive: bytes before the archive's start"),
+        ("a member name appears twice", "invalid archive: a member name appears twice"),
+        ("33 bytes after the archive's end", "invalid archive: bytes after the archive's end"),
+    ],
+)
+async def test_framing_a_cold_start_promotes_is_refused_in_a_refresh(
+    tmp_path, live, monkeypatch, damage, reason
+):
+    """THE RULINGS' ITEMS 13 AND 14, AND Q13. In a refresh each is refused with its reason,
+    its content known, the live generation the same object and 0 getToken POSTs; at a cold
+    start each is promoted as today (and the trailing bytes recorded in the identity)."""
+    good = archive(retitled())
+    if damage.startswith("bytes before"):
+        raw = b"\x00" * 100 + good
+    elif damage.startswith("a member"):
+        raw = archive(retitled(), duplicate="stops.txt")
+    else:
+        raw = good + b'{"errorMessage":"Invalid token."}'
+    assert static_shared.archive_content_digest(raw) is not None, "its content is known"
+    posted = _real_door(monkeypatch, raw)
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60))
+    io.fetch = lambda token: njt_static.fetch_borrowed(token)
+    outcome = await static_refresh.check_njt(app, record, "timer", io)
+    assert (outcome, record.last_refresh_error) == ("refused", reason)
+    assert app.state.static["njt"] is live
+    assert posted == ["getGTFS"], "0 getToken POSTs from the refresh"
+
+    cold = await _cold_start(tmp_path, monkeypatch, raw, TU_NOW + 60)
+    assert cold is not None
+    assert cold.identity.trailing_bytes == (33 if damage.startswith("33") else 0)
+
+
+def _opens(raw: bytes) -> bool:
+    """zipfile's own verdict, on the interpreter running this test."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)):
+            return True
+    except Exception:  # noqa: BLE001 - any failure to open is "does not open"
+        return False
+
+
+@pytest.mark.parametrize("trailing", [65_535, 65_536, 65_537])
+async def test_near_zipfiles_bound_a_refresh_agrees_with_zipfiles_own_verdict(live, trailing):
+    """THE RULINGS' ITEMS 5 AND 12: no test pins the bound. During a hold on E, a candidate
+    of another content followed by `trailing` zero bytes is refused either way: where the
+    running zipfile opens it, under Q13 with its content known, which clears the hold;
+    where it cannot, as reaching no content, which leaves it (3.12.3 opens 65,536 bytes
+    after an archive, 3.12.13 and 3.14.3 do not)."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    await _hold(app, record, clock, archive(renamed_trips()))
+    held = (record.held_back_since, record.held_back_content)
+    raw = archive(retitled()) + b"\x00" * trailing
+    opens = _opens(raw)
+    clock.advance(600)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=raw)) == "refused"
+    )
+    if opens:
+        assert record.last_refresh_error == "invalid archive: bytes after the archive's end"
+        assert (record.held_back_since, record.held_back_content) == (None, None)
+    else:
+        assert record.last_refresh_error.startswith("invalid archive: not a readable zip archive")
+        assert (record.held_back_since, record.held_back_content) == held
+    assert app.state.static["njt"] is live
+
+
+async def test_trailing_bytes_after_the_live_publication_read_unchanged(live):
+    """Q13 refuses a CHANGED download (4.1): the publication the process serves, served again
+    with bytes after it, has the same content and reads unchanged, nothing gated or built."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    raw = archive() + b'{"errorMessage":"Invalid token."}'
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(Clock(TU_NOW), body=raw))
+        == "unchanged"
+    )
+
+
+async def test_bad_geometry_is_refused_over_lines_that_draw_and_promoted_over_none(tmp_path, live):
+    """THE DECORATIVE GATE IN REPLACING MODE (3.3; mutation 5). Over a live generation whose
+    lines draw, a candidate whose shapes.txt draws nothing is refused, and /api/njt-routes
+    keeps the live lines (mutation 6 would serve none); over one promoted without its lines,
+    the same candidate is promoted, its member named degraded, as a cold start would."""
+    bad = retitled()
+    bad["shapes.txt"] = bad["shapes.txt"].split(b"\r\n", 1)[0] + b"\r\n"
+    raw = archive(bad)
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(Clock(TU_NOW + 60), body=raw))
+        == "refused"
+    )
+    assert record.last_refresh_error.startswith("invalid archive: shapes.txt")
+    assert app.state.static["njt"] is live and len(app.state.static["njt"].routes) == 11
+
+    lineless = static_shared.ArchiveIdentity(
+        **{**vars(live.identity), "degraded_members": {"shapes.txt": "draws nothing"}}
+    )
+    app = world(njt_static.NjtGeneration(**{**vars(live), "identity": lineless, "routes": []}))
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(Clock(TU_NOW + 60), body=raw))
+        == "promoted"
+    )
+    assert list(app.state.static["njt"].identity.degraded_members) == ["shapes.txt"]
+
+
+# ---------------------------------------------------------------------------
+# The rulings on "Open at the build": items 1, 2 and 4
+# ---------------------------------------------------------------------------
+
+
+async def test_the_timer_and_the_rung_run_from_the_checks_end(live):
+    """ITEMS 1 AND 2. A check whose download takes 90 s on the clock: last_checked_at is the
+    clock at its END, and next_check_at is that end plus the period, not the start's; a
+    held-back check's next is its end plus the rung."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    started = clock.now
+    io = io_for(clock, body=archive(), during_fetch=90)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "unchanged"
+    assert record.last_checked_at == started + 90
+    assert record.next_check_at == started + 90 + PERIOD
+    assert record.next_check_at != started + PERIOD
+
+    started = clock.now
+    keep_body(app, TU, clock.now)
+    io = io_for(clock, body=archive(renamed_trips()), during_fetch=90)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    assert record.last_checked_at == started + 90 == record.held_back_since
+    assert record.next_check_at == started + 90 + 600
+
+
+@pytest.mark.parametrize(
+    ("age_at_start", "held_for", "judged"),
+    [
+        (590, 20, False),  # 590 s at the check's start, 610 s when the interlock takes it
+        (599, 0, True),
+        (600, 0, True),  # within the bound, as a row exactly OBS_MAX_S old is
+        (601, 0, False),
+    ],
+)
+async def test_the_bodys_age_is_taken_when_the_interlock_takes_it(
+    live, age_at_start, held_for, judged
+):
+    """ITEM 4. The age is the interlock's moment less the poll's decode time, on the wall
+    clock, within at exactly OBS_MAX_S: a body 590 s old when the check starts and 610 s
+    old after a download held 20 s is past the bound, so neither decode can judge and the
+    counts are null; 599 s and 600 s are judged (both decodes' counts); 601 s is not."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 1000)
+    keep_body(app, TU, clock.now - age_at_start)
+    io = io_for(clock, body=archive(renamed_trips()), during_fetch=held_for)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    if judged:
+        assert record.interlock_counts["trip_updates"] == 112
+        assert record.interlock_counts["live"] == {
+            "joined": 86,
+            "checked": 86,
+            "number_mismatches": 0,
+        }
+    else:
+        assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
+
+
+# ---------------------------------------------------------------------------
+# Borrow, never mint (3.4; Q2, Q18; 5.1 item 25)
+# ---------------------------------------------------------------------------
+
+
+class MonoClock:
+    """The token cache's monotonic clock, moved by the test."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def _cache_with_a_token(clock: MonoClock) -> njt_auth.TokenCache:
+    cache = njt_auth.TokenCache(clock=clock, wall_clock=lambda: noon("20261128") - 3 * 3600)
+
+    async def mint():
+        return "tok-1"
+
+    assert await cache.get(mint) == "tok-1"
+    return cache
+
+
+async def test_borrow_reads_the_token_the_pollers_are_served_and_never_mints():
+    """The borrow is a pure read (3.4): the live token under MAX_TOKEN_AGE_S; none at the
+    ceiling outside a hold, where the next poll mints as it would anyway; and through a
+    hold the held token whatever its age (R5b's shape; 5.1 item 25, reversed)."""
+    clock = MonoClock()
+    cache = await _cache_with_a_token(clock)
+    requests = cache.mint_requests
+    clock.now += 6 * 3600
+    assert cache.borrow() == njt_auth.BorrowedToken("tok-1", 1)
+    clock.now += 6 * 3600  # exactly MAX_TOKEN_AGE_S: over-age, as _live_token reads it
+    assert cache.borrow() is None
+    cache._allowance_spent = cache._allowance  # the day's allowance spent: an allowance hold
+    assert cache._spend_allowance() is not None
+    assert cache.cooldown_remaining() is not None
+    assert cache.borrow() == njt_auth.BorrowedToken("tok-1", 1), "the over-age token, held"
+    assert cache.mint_requests == requests, "a borrow sends no getToken POST"
+    cache.invalidate("tok-1")
+    assert cache.borrow() is None, "a token NJ Transit refused is not there to borrow"
+
+
+async def test_the_borrowed_post_confirms_nothing_invalidates_nothing_and_mints_nothing(
+    monkeypatch,
+):
+    """MUTATIONS 3, 9 AND 10, at the door. A 200 on the borrowed token leaves it unconfirmed
+    and still fresh (confirm would end both); a refusal leaves it cached (invalidate would
+    drop it before any poll met the refusal); and neither sends a getToken POST."""
+    clock = MonoClock()
+    cache = await _cache_with_a_token(clock)
+    configure_njt(monkeypatch)
+    posted: list[str] = []
+    answers = {"getGTFS": (200, b"PK body")}
+
+    async def transport(url, form, timeout_s):
+        name = url.rsplit("/", 1)[-1]
+        posted.append(name)
+        return answers[name]
+
+    borrowed = cache.borrow()
+    body = await njt_auth.njt_post_borrowed(
+        "http://127.0.0.1:9/getGTFS", {}, borrowed, transport=transport
+    )
+    assert body == b"PK body"
+    assert cache.is_fresh("tok-1"), "not confirmed: the token's state is the pollers'"
+    assert cache._unconfirmed == "tok-1"
+    answers["getGTFS"] = (500, b'{"errorMessage":"Invalid token."}')
+    with pytest.raises(njt_auth.NjtTokenRefused):
+        await njt_auth.njt_post_borrowed(
+            "http://127.0.0.1:9/getGTFS", {}, borrowed, transport=transport
+        )
+    assert cache.peek() == "tok-1", "not invalidated"
+    assert cache.cooldown_remaining() is None, "no hold started"
+    assert posted == ["getGTFS", "getGTFS"]
+    assert cache.mint_requests == 1, "the one mint that issued the token, and no other"
+
+
+async def test_a_refused_token_is_posted_once_until_a_token_of_another_mint(live):
+    """Q18 AND MUTATION 12: getGTFS refuses the borrowed token; the check defers; after the
+    trains poll's next decode the same token is not posted again (one getGTFS POST across
+    two decodes); a token of a different mint is."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    refused = njt_auth.NjtTokenRefused("NJ Transit refused the borrowed token (HTTP 500)")
+    io = io_for(clock, body=refused, posts=posts)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "deferred"
+    assert (record.waiting, record.next_check_at) == ("mint", None)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "deferred"
+    assert len(posts) == 1, "one getGTFS POST on one refused token, across two decodes"
+    io = io_for(clock, body=archive(), posts=posts, borrowed=njt_auth.BorrowedToken("tok-2", 2))
+    assert await static_refresh.check_njt(app, record, "timer", io) == "unchanged"
+    assert [p.token for p in posts] == ["tok-1", "tok-2"]
+
+
+async def test_a_usage_limit_refusal_is_failed_and_waits_for_its_timer(live, monkeypatch):
+    """Q2: getGTFS answering a usage-limit refusal (modelled on getToken's "Daily usage
+    limit" body, njt_auth.py:140-143) is `failed` with that reason, counted, and waits for
+    its timer: no rung, and 0 getToken POSTs."""
+    configure_njt(monkeypatch)
+    posted: list[str] = []
+
+    async def transport(url, form, timeout_s):
+        posted.append(url.rsplit("/", 1)[-1])
+        return 500, b'{"errorMessage":"Daily usage limit of 10 exceeded"}'
+
+    monkeypatch.setattr(njt_auth, "_httpx_post", transport)
+    monkeypatch.setattr(njt_static, "NJT_STATIC_URL", "http://127.0.0.1:9/getGTFS")
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    io = io_for(clock)
+    io.fetch = lambda token: njt_static.fetch_borrowed(token)
+    assert await static_refresh.check_njt(app, record, "timer", io) == "failed"
+    assert record.last_refresh_error == "NJ Transit getGTFS usage limit reached"
+    assert (record.consecutive_failures, record.next_check_at) == (1, clock.now + PERIOD)
+    assert posted == ["getGTFS"]
+
+
+async def test_no_token_to_borrow_defers_until_the_trains_poll_decodes(live):
+    """No token: `deferred`, nothing sent, next_check_at null; the worker's next check
+    waits for the trains poll's next decode and a token to borrow."""
+    app = world(live)
+    clock = Clock(TU_NOW + 60)
+    token = {"value": None}
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=archive()))
+    worker.io.borrow = lambda: token["value"]
+    worker.cold_start_promoted(live, None)
+    clock.now = worker.njt.next_check_at
+    assert worker.next_action() == (clock.now, "timer")
+    assert await worker.check("timer") == "deferred"
+    assert worker.njt.next_check_at is None
+    assert worker.next_action() is None, "nothing to borrow yet"
+    token["value"] = njt_auth.BorrowedToken("tok-1", 1)
+    assert worker.next_action() == (clock.now, "timer"), "the deferred check's trigger"
+
+
+# ---------------------------------------------------------------------------
+# last_build_memory (Q6) and what /api/status serves (3.5, 4.5)
+# ---------------------------------------------------------------------------
+
+
+def test_memory_is_read_from_proc_and_null_without_it(tmp_path):
+    status = tmp_path / "status"
+    status.write_text("Name:\tpython\nVmHWM:\t  310272 kB\nVmRSS:\t  301056 kB\n", encoding="ascii")
+    assert static_refresh.read_memory(status) == {"vm_rss_kb": 301056, "vm_hwm_kb": 310272}
+    assert static_refresh.read_memory(tmp_path / "absent") == {"vm_rss_kb": None, "vm_hwm_kb": None}
+
+
+async def test_each_check_that_builds_publishes_its_memory(live):
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    keep_body(app, TU, TU_NOW)
+    await static_refresh.check_njt(
+        app, record, "timer", io_for(Clock(TU_NOW + 60), body=archive(retitled()))
+    )
+    assert record.last_build_memory == {
+        "vm_rss_kb_before": 300_000,
+        "vm_rss_kb_after": 300_000,
+        "vm_hwm_kb_before": 310_000,
+        "vm_hwm_kb_after": 310_000,
+    }
+    memory = record.last_build_memory
+    assert (
+        await static_refresh.check_njt(
+            app, record, "timer", io_for(Clock(TU_NOW + 90), body=archive(retitled()))
+        )
+        == "unchanged"
+    )
+    assert record.last_build_memory == memory, "a check that builds nothing keeps the last"
+
+
+async def test_api_status_serves_njt_s_refresh_fields_and_the_interpreter(live, monkeypatch):
+    """3.5'S FIELDS ON static_archives.njt, from the cold start's assignment on, and the
+    interpreter's version (the rulings' item 12); the other archives' entries carry the
+    new fields null until Step 4."""
+    state = app_module.app.state
+    worker = static_refresh.RefreshWorker(app_module.app, io_for(Clock(TU_NOW)))
+    monkeypatch.setattr(state, "static", {}, raising=False)
+    monkeypatch.setattr(state, "static_refresh", worker, raising=False)
+    monkeypatch.setattr(static_shared, "_ARCHIVE_STATUS", {})
+    static_shared._record("subway", promoted=True)
+    promoted = static_refresh.assign_njt(app_module.app, live, now=TU_NOW)
+    worker.cold_start_promoted(promoted, None)
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://status") as client:
+        body = (await client.get("/api/status")).json()
+    assert body["python_version"] == sys.version
+    njt = body["static_archives"]["njt"]
+    assert njt["generation"]["content"] == live.identity.content
+    assert njt["generation"]["service_through"] == "20270501"
+    assert njt["last_promoted_at"] == njt["generation"]["promoted_at"] == TU_NOW
+    assert {
+        key: njt[key]
+        for key in (
+            "last_checked_at",
+            "last_check",
+            "last_check_trigger",
+            "last_refresh_error",
+            "consecutive_failures",
+            "next_check_at",
+            "held_back_since",
+            "held_back_content",
+            "interlock_counts",
+            "last_build_memory",
+        )
+    } == {
+        "last_checked_at": TU_NOW,
+        "last_check": "promoted",
+        "last_check_trigger": "cold-start",
+        "last_refresh_error": None,
+        "consecutive_failures": 0,
+        "next_check_at": TU_NOW + PERIOD,
+        "held_back_since": None,
+        "held_back_content": None,
+        "interlock_counts": None,
+        "last_build_memory": None,
+    }
+    subway = body["static_archives"]["subway"]
+    assert (subway["generation"], subway["last_check"], subway["consecutive_failures"]) == (
+        None,
+        None,
+        None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The validity trigger (Q19) and the worker's timetable
+# ---------------------------------------------------------------------------
+
+
+def test_the_validity_crossings_are_the_monitors_band_edges():
+    """The trigger fires where the monitor's njt-static band changes (Q19's 30 days):
+    "band" at the New York midnight after which fewer than 30 days of service lead today,
+    "past" at the midnight after the last service day."""
+    crossings = static_refresh.validity_crossings("20270501")
+    assert crossings == {
+        "band": datetime(2027, 4, 2, tzinfo=NYC_TZ).timestamp(),
+        "past": datetime(2027, 5, 2, tzinfo=NYC_TZ).timestamp(),
+    }
+    band = [cm._njt_service_status("20270501", crossings["band"] + d, NYC_TZ)[0] for d in (-1, 0)]
+    past = [cm._njt_service_status("20270501", crossings["past"] + d, NYC_TZ)[0] for d in (-1, 0)]
+    assert (band, past) == ([cm.PASS, cm.WARN], [cm.WARN, cm.FAIL])
+
+
+async def test_a_crossing_starts_a_check_before_the_timers_next_tick(live):
+    """THE CROSSING OF THE LAST SERVICE DAY (6.1's acceptance; mutation 7): a check at once,
+    `validity`, before the timer's next tick; and a generation promoted already past its
+    span (or inside its band) is checked on its timer, the crossings behind it spent."""
+    app = world(live)
+    clock = Clock(datetime(2027, 5, 1, 23, 0, tzinfo=NYC_TZ).timestamp())
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=archive()))
+    worker.cold_start_promoted(live, None)
+    assert "20270501" == live.identity.service_through
+    past = static_refresh.validity_crossings("20270501")["past"]
+    assert worker.next_action() == (past, "validity"), "the crossing is due before the timer"
+    clock.now = past + 1
+    assert worker.next_action() == (past + 1, "validity")
+    assert await worker.check("validity") == "unchanged"
+    assert worker.njt.last_check_trigger == "validity"
+    assert worker.next_action() == (past + 1 + PERIOD, "timer"), "fired once, then the timer"
+
+    later = static_refresh.RefreshWorker(app, io_for(Clock(past + 86_400), body=archive()))
+    later.cold_start_promoted(live, None)
+    assert later.next_action() == (past + 86_400 + PERIOD, "timer")
+
+
+async def test_the_worker_loop_runs_a_due_check_and_promotes(tmp_path, live, monkeypatch):
+    """The worker's own loop over a real event loop: a timer check falls due and promotes
+    B, the generation readers hold then; the worker never starts a task of its own."""
+    candidate_raw = archive(retitled())
+    app = world(live)
+    keep_body(app, TU, time.time())
+    worker = static_refresh.RefreshWorker(
+        app,
+        static_refresh.RefreshIO(
+            borrow=lambda: njt_auth.BorrowedToken("tok-1", 1),
+            fetch=lambda token: asyncio.sleep(0, candidate_raw),
+            memory=lambda: dict(MEMORY),
+        ),
+    )
+    worker.cold_start_promoted(static_refresh.assign_njt(app, live, now=time.time() - PERIOD), None)
+    created: list = []
+    real_create_task = asyncio.create_task
+    monkeypatch.setattr(
+        asyncio, "create_task", lambda *a, **k: created.append(a) or real_create_task(*a, **k)
+    )
+    runner = real_create_task(worker.run())
+    try:
+        for _ in range(500):
+            if worker.njt.last_check == "promoted" and worker.njt.last_check_trigger == "timer":
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert worker.njt.last_check_trigger == "timer"
+    assert app.state.static["njt"].identity.content == static_shared.archive_content_digest(
+        candidate_raw
+    )
+    assert created == []

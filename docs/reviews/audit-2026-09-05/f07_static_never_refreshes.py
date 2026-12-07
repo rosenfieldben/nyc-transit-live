@@ -1,4 +1,5 @@
-"""F07 (P2), "Static schedules do not refresh after successful warmup": reproduction.
+"""F07 (P2), "Static schedules do not refresh after successful warmup": reproduction,
+and since Release 2, Step 1, the pin of its NJ Transit arm's repair.
 
 THE AUDIT'S CLAIM (section 1 of docs/reviews/audit-2026-09-05.md, verbatim):
 
@@ -11,56 +12,74 @@ THE AUDIT'S CLAIM (section 1 of docs/reviews/audit-2026-09-05.md, verbatim):
     L184 (successful warmup returns), backend/njt_static.py L968 (NJT load-time
     age/validity checks).
 
-WHAT THIS SCRIPT MEASURES, AND HOW.
+RECORDED DISPOSITION: PARTLY (claude/release2-step1-njt-refresh). The NJ Transit arm is
+FIXED: a running process takes NJ Transit's next publication itself (the design,
+docs/design/static-refresh.md, its 6.1). The other five archives (the subway, LIRR and
+Metro-North in one task, PATH, the ferry) and the bus index still reproduce, until the
+design's Step 4.
 
-  Part A, the task census (production: backend/main.py's real lifespan).
-    The REAL main.lifespan is entered as an async context manager, so every
-    background task the app starts is created by production code. Afterwards the
-    script enumerates app.state's own task attributes (app.state._state, the live
-    dictionary, not a list typed out from reading main.py) and asks each task
-    whether it is done. Then the app is left running for dozens of real poll
-    cycles and the per-loader execution counts are read again.
-    Injected: every static loader and every feed refresher is replaced by a
-    counting no-op coroutine, and pollers.POLL_INTERVAL_S is shortened, so the run
-    is hermetic and fast. The lifespan, the warmup state machines, the poll loops
-    and the task bookkeeping are all real.
+BEFORE (this script's record at e96e4cc, every part as it measured then):
 
-  Part B, the thresholds (production: the six loaders' own constants).
-    Reads MAX_AGE_DAYS out of each static module and prints the arithmetic, and
-    reads the NJT service-calendar rule out of the real validator by running it.
+    DISPOSITION: VERIFIED - all 6 static tasks return permanently, each loader runs
+    exactly once, and a 30-day-stale, calendar-expired NJT snapshot keeps serving as
+    ready with max-age while nothing reloads or revalidates.
 
-  Part C, the NJT boundary, driven through the real loader.
-    Production code: warmups._warm_njt_static, njt_static.load_njt_static,
-    cached_archive_is_valid, validate_njt_archive, validate_njt_publication,
-    static_shared.staged_fetch, the real /api/njt-stops and /api/status handlers.
-    Injected: DATA_DIR points at a temp directory; the cached archive is a zip
-    built from the COMMITTED fixture backend/tests/fixtures/njt_gtfs/*.txt; the age
-    boundary is crossed by backdating that file's mtime by 31 days; the validity
-    boundary is crossed with the loader's own injectable `now` seam; a renewed
-    publication is the same committed fixture with every calendar_dates day shifted
-    forward one year.
+    Its Part C held the committed NJ Transit fixture in a running app across 40 poll
+    cycles past its archive-age threshold and its last service day: load_njt_static ran
+    once, the warmup task was done, /api/njt-stops served the expired snapshot under
+    max-age, and only a call this script made by hand fetched a renewed publication,
+    which the process never took up.
 
-NO NJ TRANSIT NETWORK ACCESS, BY CONSTRUCTION. njt_auth._httpx_post (the single
-transport seam every NJT request goes through) is replaced before anything runs,
-with a fake that answers getToken with a fake token and getGTFS with local zip
-bytes, and raises on any other URL. NJT_TOKEN_URL and NJT_STATIC_URL are also
-redirected to a non-resolvable host before the backend is imported, so even a bug
-in this script cannot address raildata.njtransit.com. No mint is spent: the
-credentials in the environment are fabricated by this script.
+WHAT THIS SCRIPT MEASURES NOW, AND HOW.
 
-HERMETIC AND DETERMINISTIC: no live feed, no socket, no dependence on today's
-wall clock for any measured age. The archive age is measured against an mtime this
-script sets, and the calendar validity is measured against injected timestamps.
-Every log record production code emits at INFO or above is captured (the stream
-handler backend/main.py installs is removed first) and reprinted in one block at
-the end, so the app's own account of what it did is visible without interleaving
-with the measurements.
+  Part A, the task census (production: backend/main.py's real lifespan). Every loader and
+    feed refresher replaced by a counting no-op and the poll interval shortened; the
+    lifespan, the warmups and the poll loops real. The five archives' and the bus index's
+    tasks still return after one load each and nothing runs them again (OPEN). NJ
+    Transit's warmup returns too, as it always has, and beside it the lifespan now runs
+    the refresh worker, which is alive after the warmups are done (the AFTER).
+
+  Part B, the thresholds and the call sites (production: the six modules' own constants
+    and the served process's source). Unchanged for the five: each loader has one call
+    site, its warmup's. For NJ Transit the AFTER is where the refresh calls the builder.
+
+  Part C, NJ Transit's arm, rewritten for the repair (the design's 6.1, its Witness):
+    the REAL lifespan, the REAL NJ Transit warmup, poll and refresh worker, the real
+    njt_auth.njt_post, TokenCache and _httpx_post, over a REAL socket to a fake getToken,
+    getGTFS and getTripUpdates on 127.0.0.1. The other five archives and their polls are
+    stubbed as in Part A. Publications, each built from the committed fixture
+    backend/tests/fixtures/njt_gtfs and offered in turn:
+      A  the fixture, which the cold start loads;
+      B  A with one station renamed and its calendar ending 20260902, adopted at a timer
+         tick;
+      C  B with a shapes.txt of headers only, refused by the geometry gate over B's lines
+         that draw;
+      D  A with another station renamed, adopted when the clock crosses B's last service
+         day, at once and before the timer's next tick (the validity trigger);
+      E  A with every trip id replaced, held back while the trains, whose trip ids are the
+         fixture's (njt_tu.pb), join D in step, and promoted once the trip-update body
+         moves to E's ids.
+    The clock is moved by this script alone: time.time is replaced for the run by the
+    wall clock plus an offset, so the timer's 6 hours, the rungs and the calendar
+    crossing are reached by setting the offset, and nothing waits for real hours. The
+    trains poll keeps running underneath, every 0.05 s, so the interlock judges each check
+    on a body decoded after the clock moved.
+    It prints, per tick: the check's trigger and outcome, held_back_since,
+    held_back_content and interlock_counts, the held generation's sha256 before and after,
+    how many times the NJ Transit loader ran, and the getToken POSTs the fake server has
+    answered, which must stay at the cold start's one.
+
+NO NJ TRANSIT NETWORK ACCESS, BY CONSTRUCTION. The NJ Transit address seams point at a
+non-resolvable host before the backend is imported and at the fake on 127.0.0.1 after it,
+and njt_auth._httpx_post, the one place an NJ Transit POST leaves the process, is wrapped
+by a guard that refuses any host but 127.0.0.1. The credentials are fabricated here; no
+mint is spent.
 
 RUN (from the repository root):
   .venv/bin/python docs/reviews/audit-2026-09-05/f07_static_never_refreshes.py
 
-Exits 0 while F07 still behaves as recorded, non-zero (with the failed assertion
-named) if the code has changed underneath the audit record.
+Exits 0 while the record holds as written above (the NJ Transit arm repaired, the other
+five still open), non-zero with the failed check named if the code has changed under it.
 """
 
 from __future__ import annotations
@@ -75,12 +94,20 @@ import tempfile
 import time
 import zipfile
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 REPO = Path(__file__).resolve().parents[3]
 BACKEND = REPO / "backend"
-NJT_FIXTURE_DIR = BACKEND / "tests" / "fixtures" / "njt_gtfs"
+FIXTURES = BACKEND / "tests" / "fixtures"
+NJT_FIXTURE_DIR = FIXTURES / "njt_gtfs"
+BRANCH = "claude/release2-step1-njt-refresh"
+BEFORE = (
+    "DISPOSITION: VERIFIED - all 6 static tasks return permanently, each loader runs exactly "
+    "once, and a 30-day-stale, calendar-expired NJT snapshot keeps serving as ready with "
+    "max-age while nothing reloads or revalidates."
+)
 
 # The whole data root moves to a temp directory BEFORE the backend is imported:
 # every static loader resolves its cache path from DATA_DIR at import time, so a
@@ -88,21 +115,18 @@ NJT_FIXTURE_DIR = BACKEND / "tests" / "fixtures" / "njt_gtfs"
 # the developer's real archives.
 _TMP = Path(tempfile.mkdtemp(prefix="f07-data-"))
 os.environ["DATA_DIR"] = str(_TMP)
-# Fabricated credentials. is_configured() only needs both variables non-empty and
-# not the documented placeholders; the transport below is fake, so these are never
-# offered to anything.
+# Fabricated credentials. is_configured() only needs both variables non-empty and not
+# the documented placeholders; every NJ Transit request goes to the fake on 127.0.0.1.
 os.environ["NJT_USERNAME"] = "f07-fabricated-user"
 os.environ["NJT_PASSWORD"] = "f07-fabricated-pass"
-# Belt and braces with the transport seam: even a direct httpx call could not
-# reach NJ Transit from here.
+# Until the fake is listening, the two seams this script names point nowhere.
 os.environ["NJT_TOKEN_URL"] = "http://f07-no-such-host.invalid/getToken"
 os.environ["NJT_STATIC_URL"] = "http://f07-no-such-host.invalid/getGTFS"
 
 # CONTAINMENT. This script drives the app as a CONFIGURED deployment, which is the
-# finding rather than an oversight, so it keeps the fabricated credentials it set
-# above. contain() leaves those alone and fills every NJ Transit address seam this
-# script did not set for itself, so a route it never thought about still cannot leave
-# the machine. See _hermetic.
+# finding rather than an oversight, so it keeps the fabricated credentials it set above.
+# contain() leaves those alone and fills every NJ Transit address seam this script did
+# not set for itself. See _hermetic.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402
 
@@ -110,10 +134,9 @@ _hermetic.contain(keep_credentials=True)
 
 sys.path.insert(0, str(BACKEND))
 
-import httpx  # noqa: E402
-
 import bus_static  # noqa: E402
 import ferry_static  # noqa: E402
+import httpx  # noqa: E402
 import main  # noqa: E402
 import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
@@ -121,7 +144,11 @@ import path_static  # noqa: E402
 import pollers  # noqa: E402
 import railroad_static  # noqa: E402
 import static_data  # noqa: E402
-from static_shared import StaticValidationError  # noqa: E402
+import static_refresh  # noqa: E402
+import static_shared  # noqa: E402
+from feeds import njt as njt_feed  # noqa: E402
+from feeds.shared import NYC_TZ  # noqa: E402
+from google.transit import gtfs_realtime_pb2 as pb  # noqa: E402
 
 FAILURES: list[str] = []
 CAPTURED_LOGS: list[str] = []
@@ -148,31 +175,26 @@ def section(title: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The network guard: no NJT request may leave this process
+# The network guard: no NJ Transit request may leave this machine
 # ---------------------------------------------------------------------------
 
-TRANSPORT_LOG: list[str] = []
-_ZIP_TO_SERVE: list[bytes] = [b""]
+_REAL_HTTPX_POST = njt_auth._httpx_post
 
 
-async def _fake_njt_transport(url: str, form: dict, timeout_s: float):
-    """Stands in for njt_auth._httpx_post, the one place an NJT POST is made."""
-    TRANSPORT_LOG.append(url)
-    if url.endswith("getToken"):
-        return 200, b'{"UserToken":"f07-fabricated-token"}'
-    if url.endswith("getGTFS"):
-        return 200, _ZIP_TO_SERVE[0]
-    raise AssertionError(f"unexpected NJT request to {url!r}; this script allows none")
+async def _guarded_post(url: str, form: dict, timeout_s: float, **kwargs):
+    """The real transport, for 127.0.0.1 only."""
+    if urlparse(url).hostname != "127.0.0.1":
+        raise SystemExit(f"GUARD: refused an NJ Transit request to {url!r}")
+    return await _REAL_HTTPX_POST(url, form, timeout_s, **kwargs)
 
 
-njt_auth._httpx_post = _fake_njt_transport
+njt_auth._httpx_post = _guarded_post
+# The trains poll as production runs it, before Part A's stubs replace it.
+REAL_REFRESH_NJT = pollers._refresh_njt
 njt_auth.TOKEN_CACHE = njt_auth.TokenCache()
 
-# CONTAINMENT, ASSERTED. The two lines that were here checked exactly this and are now
-# checked for every script at once, on every seam rather than the two this file names,
-# and through njt_auth's RESOLVED value rather than the environment alone. This script
-# is configured on purpose (a static load is the finding), so what verify() asserts is
-# that the credentials in this process are its OWN fabricated pair.
+# CONTAINMENT, ASSERTED, through njt_auth's resolved values: the credentials in this
+# process are this script's own fabricated pair, and no real host is reachable.
 _hermetic.verify(expect_configured=True)
 
 
@@ -243,8 +265,13 @@ def install_stubs(counts: Counter, *, stub_njt: bool) -> list[tuple[object, str,
         return dict(FERRY_DATA)
 
     async def njt_load():
+        # The loader's generation (Release 2, Step 1), built from the stub's tables.
         counts["njt_static"] += 1
-        return dict(NJT_STUB_DATA)
+        return njt_static.generation_from_parse(
+            NJT_STUB_DATA,
+            identity=static_shared.archive_identity("njt", b"f07-stub", built_at=0.0),
+            calendar=njt_static.ServiceCalendar(added=frozenset({"20260905"}), weekly=()),
+        )
 
     async def bus_index():
         counts["bus_index"] += 1
@@ -383,6 +410,8 @@ async def part_a() -> dict:
                 result["poll_alive"] = {
                     name: not census[name].done() for name in POLL_TASKS if name in census
                 }
+                worker = census.get("static_refresh_task")
+                result["refresh_alive"] = worker is not None and not worker.done()
                 res = await client.get("/api/status")
                 result["status_code"] = res.status_code
                 result["status_json"] = res.json()
@@ -392,51 +421,154 @@ async def part_a() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Part C helpers: the committed NJT fixture, and a renewed publication
+# Part C: NJ Transit's arm, the refresh in a running process
 # ---------------------------------------------------------------------------
 
-
-def fixture_members() -> dict[str, str]:
-    return {
-        path.name: path.read_text(encoding="utf-8-sig")
-        for path in sorted(NJT_FIXTURE_DIR.iterdir())
-        if path.suffix == ".txt"
-    }
+TU_CAPTURE = (FIXTURES / "njt_tu.pb").read_bytes()
 
 
-def zip_bytes(members: dict[str, str]) -> bytes:
+def fixture_members() -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in sorted(NJT_FIXTURE_DIR.glob("*.txt"))}
+
+
+def zip_bytes(members: dict[str, bytes]) -> bytes:
+    """A deflated archive of `members`, every member dated alike, so its content digest
+    is the members' and not the moment it was written."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name, text in members.items():
-            zf.writestr(name, text)
+        for name, body in members.items():
+            info = zipfile.ZipInfo(name, date_time=(2026, 9, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, body)
     return buf.getvalue()
 
 
-def shift_calendar_dates(text: str, days: int) -> str:
-    """The committed calendar_dates.txt with every service day moved forward."""
-    lines = [line for line in text.splitlines() if line.strip()]
+def renamed_station(members: dict[str, bytes], stop_id: str, name: str) -> dict[str, bytes]:
+    out = dict(members)
+    lines = out["stops.txt"].decode("utf-8").split("\r\n")
     header = lines[0].split(",")
-    idx = header.index("date")
-    out = [lines[0]]
+    at, named = header.index("stop_id"), header.index("stop_name")
+    rows = [lines[0]]
     for line in lines[1:]:
-        parts = line.split(",")
-        moved = datetime.strptime(parts[idx], "%Y%m%d") + timedelta(days=days)
-        parts[idx] = moved.strftime("%Y%m%d")
-        out.append(",".join(parts))
-    return "\n".join(out) + "\n"
+        cells = line.split(",")
+        if line and cells[at] == stop_id:
+            cells[named] = f'"{name}"'
+        rows.append(",".join(cells))
+    out["stops.txt"] = "\r\n".join(rows).encode("utf-8")
+    return out
+
+
+def calendar_through(members: dict[str, bytes], last_day: str) -> dict[str, bytes]:
+    out = dict(members)
+    lines = out["calendar_dates.txt"].decode("utf-8").split("\r\n")
+    kept = [lines[0]] + [line for line in lines[1:] if line and line.split(",")[1] <= last_day]
+    out["calendar_dates.txt"] = ("\r\n".join(kept) + "\r\n").encode("utf-8")
+    return out
+
+
+def renamed_trips(members: dict[str, bytes], prefix: str) -> dict[str, bytes]:
+    out = dict(members)
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = out[name].decode("utf-8").split("\r\n")
+        rows = [prefix + line if line else line for line in lines[1:]]
+        out[name] = "\r\n".join([lines[0], *rows]).encode("utf-8")
+    return out
+
+
+def rekeyed_capture(prefix: str) -> bytes:
+    """njt_tu.pb with every trip id given `prefix`: the trains moved onto E's ids."""
+    feed = pb.FeedMessage.FromString(TU_CAPTURE)
+    for entity in feed.entity:
+        if entity.HasField("trip_update") and entity.trip_update.trip.trip_id:
+            entity.trip_update.trip.trip_id = prefix + entity.trip_update.trip.trip_id
+    return feed.SerializeToString()
+
+
+class FakeNjt:
+    """getToken, getGTFS and getTripUpdates on 127.0.0.1, over a real socket: what each
+    answers is this script's to set, and every request is counted by path."""
+
+    def __init__(self) -> None:
+        self.gtfs = b""
+        self.tu = TU_CAPTURE
+        self.counts: Counter = Counter()
+        self.port = 0
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+            lines = head.decode("latin-1").split("\r\n")
+            path = lines[0].split(" ")[1]
+            length = 0
+            for line in lines[1:]:
+                if line.lower().startswith("content-length:"):
+                    length = int(line.split(":", 1)[1])
+            if length:
+                await reader.readexactly(length)
+            name = path.rsplit("/", 1)[-1]
+            self.counts[name] += 1
+            if name == "getToken":
+                body = b'{"UserToken":"f07-token-%d"}' % self.counts[name]
+            elif name == "getGTFS":
+                body = self.gtfs
+            else:
+                body = self.tu
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
+            )
+            writer.write(body)
+            await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            # A client that went away mid-request (a poll cancelled at shutdown): nothing
+            # to answer, and nothing this record measures.
+            pass
+        finally:
+            writer.close()
+
+    def url(self, name: str) -> str:
+        return f"http://127.0.0.1:{self.port}/{name}"
+
+
+def ny(day: str, hour: int, minute: int = 0, second: int = 0) -> float:
+    return (
+        datetime.strptime(day, "%Y%m%d")
+        .replace(hour=hour, minute=minute, second=second, tzinfo=NYC_TZ)
+        .timestamp()
+    )
 
 
 async def part_c() -> dict:
     counts: Counter = Counter()
     saved = install_stubs(counts, stub_njt=False)
-    result: dict = {}
+    # The trains poll is NJ Transit's real one here, every 0.05 s, so each check judges on
+    # a body decoded after the clock moved.
+    saved.append((pollers, "_refresh_njt", pollers._refresh_njt))
+    pollers._refresh_njt = REAL_REFRESH_NJT
+    pollers.POLL_INTERVAL_S = 0.05
 
-    members = fixture_members()
-    cached_bytes = zip_bytes(members)
-    zip_path = njt_static.NJT_STATIC_ZIP
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    zip_path.write_bytes(cached_bytes)
-    _ZIP_TO_SERVE[0] = cached_bytes
+    base = fixture_members()
+    publications = {
+        "A": zip_bytes(base),
+        "B": zip_bytes(calendar_through(renamed_station(base, "38", "B STATION"), "20260902")),
+        "D": zip_bytes(renamed_station(base, "38", "D STATION")),
+        "E": zip_bytes(renamed_trips(base, "E")),
+    }
+    broken = calendar_through(renamed_station(base, "38", "B STATION"), "20260902")
+    broken["shapes.txt"] = broken["shapes.txt"].split(b"\r\n", 1)[0] + b"\r\n"
+    publications["C"] = zip_bytes(broken)
+    content = {key: static_shared.archive_content_digest(raw) for key, raw in publications.items()}
+
+    fake = FakeNjt()
+    fake.gtfs = publications["A"]
+    server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+    fake.port = server.sockets[0].getsockname()[1]
+    for module, name, value in (
+        (njt_auth, "NJT_TOKEN_URL", fake.url("getToken")),
+        (njt_static, "NJT_STATIC_URL", fake.url("getGTFS")),
+        (njt_feed, "NJT_TU_URL", fake.url("getTripUpdates")),
+    ):
+        saved.append((module, name, getattr(module, name)))
+        setattr(module, name, value)
 
     njt_load_calls: list[float] = []
     real_load = njt_static.load_njt_static
@@ -448,110 +580,122 @@ async def part_c() -> dict:
     saved.append((njt_static, "load_njt_static", real_load))
     njt_static.load_njt_static = counting_load
 
+    # THE CLOCK: the wall clock plus an offset this script sets. Every wall-clock read in
+    # the app (the refresh, the gates' "today", the trains poll's decode time) moves with
+    # it; asyncio's own clock and the token cache's are monotonic and do not.
+    real_time = time.time
+    offset = [ny("20260901", 15) - real_time()]
+    saved.append((time, "time", real_time))
+    time.time = lambda: real_time() + offset[0]
+
+    def set_clock(at: float) -> None:
+        offset[0] = at - real_time()
+
+    result: dict = {"ticks": []}
     app = main.app
     try:
         async with main.lifespan(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://f07") as client:
-                ready = await wait_for(
-                    lambda: getattr(app.state, "njt_static_status", None) == "ready"
-                )
-                result["njt_ready"] = ready
-                result["loads_at_ready"] = len(njt_load_calls)
-                result["transport_at_ready"] = list(TRANSPORT_LOG)
-                loaded = app.state.njt_static
-                result["stop_count"] = len(app.state.njt_stops)
-                result["route_count"] = len(app.state.njt_routes)
-                result["latest_service_date"] = njt_static.latest_service_date(
-                    loaded["calendar_dates"]
-                )
+            worker = app.state.static_refresh
+            record = worker.njt
 
-                # ---- cross the ARCHIVE AGE threshold -------------------------
-                # The loader's freshness arithmetic reads the file mtime against
-                # time.time(); backdating the mtime crosses the threshold without
-                # depending on today's date at all.
-                stale_mtime = time.time() - (njt_static.MAX_AGE_DAYS + 1) * 86400
-                os.utime(zip_path, (stale_mtime, stale_mtime))
-                age_s = time.time() - zip_path.stat().st_mtime
-                result["max_age_days"] = njt_static.MAX_AGE_DAYS
-                result["age_seconds"] = age_s
-                result["age_threshold_seconds"] = njt_static.MAX_AGE_DAYS * 86400
-                result["age_exceeded"] = age_s > njt_static.MAX_AGE_DAYS * 86400
+            def held():
+                return static_refresh.njt_generation(app.state)
 
-                # ---- cross the SERVICE CALENDAR validity boundary ------------
-                latest = result["latest_service_date"]
-                last_day = datetime.strptime(latest, "%Y%m%d").replace(tzinfo=njt_static.NYC_TZ)
-                t_on = last_day.replace(hour=12).timestamp()
-                t_after = (last_day + timedelta(days=1)).replace(hour=12).timestamp()
-                result["today_on"] = njt_static._today(t_on)
-                result["today_after"] = njt_static._today(t_after)
-                with zipfile.ZipFile(zip_path) as zf:
-                    try:
-                        njt_static.validate_njt_archive(zf, now=t_on)
-                        result["valid_on_last_day"] = True
-                        result["valid_on_last_day_error"] = ""
-                    except StaticValidationError as exc:
-                        result["valid_on_last_day"] = False
-                        result["valid_on_last_day_error"] = str(exc)
-                    try:
-                        njt_static.validate_njt_archive(zf, now=t_after)
-                        result["valid_day_after"] = True
-                        result["valid_day_after_error"] = ""
-                    except StaticValidationError as exc:
-                        result["valid_day_after"] = False
-                        result["valid_day_after_error"] = str(exc)
+            await wait_for(lambda: held() is not None, timeout_s=20)
+            result["cold_start"] = {
+                "content": held().identity.content,
+                "trigger": record.last_check_trigger,
+                "loads": len(njt_load_calls),
+                "get_token": fake.counts["getToken"],
+            }
+            await wait_for(lambda: app.state.njt_trip_update_body is not None, timeout_s=10)
 
-                # ---- the app keeps serving across both boundaries ------------
-                before = counts["poll:njt"]
-                await wait_for(lambda: counts["poll:njt"] >= before + 40, timeout_s=15.0)
-                result["poll_cycles_after_boundary"] = counts["poll:njt"] - before
-                result["loads_after_boundary"] = len(njt_load_calls)
-                result["transport_after_boundary"] = list(TRANSPORT_LOG)
-                result["status_after_boundary"] = getattr(app.state, "njt_static_status", None)
-                result["njt_task_done"] = app.state.njt_static_task.done()
-                res = await client.get("/api/njt-stops")
-                result["stops_http"] = res.status_code
-                result["stops_len"] = len(res.json())
-                result["stops_cache_control"] = res.headers.get("cache-control", "")
-                res = await client.get("/api/status")
-                status_json = res.json()
-                result["status_json_njt"] = status_json["njt_static"]
-                result["status_archives"] = status_json.get("static_archives", {})
-                result["status_keys"] = sorted(status_json)
-                result["status_subway_gtfs"] = status_json.get("static_subway_gtfs")
-                res = await client.get("/healthz")
-                result["healthz_code"] = res.status_code
-                result["healthz_status"] = res.json().get("status")
-                result["healthz_degraded"] = res.json().get("degraded")
+            async def tick(label: str, serve: str, at: float, *, tu: bytes | None = None) -> dict:
+                fake.gtfs = publications[serve]
+                if tu is not None:
+                    fake.tu = tu
+                before_sha = held().identity.sha256
+                before_checked = record.last_checked_at
+                due_before = record.next_check_at
+                # TIME PASSES, it does not jump: the clock is set two seconds short of the
+                # tick and held there until the trains poll has decoded a body at that
+                # time, so the check judges on a body as fresh as a running process's,
+                # where a body decoded before a jump of hours is past OBS_MAX_S and neither
+                # decode could judge (the fourth ruling's no-usable-body hold).
+                set_clock(at - 2)
+                await wait_for(
+                    lambda: (
+                        app.state.njt_trip_update_body is not None
+                        and app.state.njt_trip_update_body.decoded_at >= at - 2
+                    ),
+                    timeout_s=20,
+                )
+                set_clock(at)
+                worker.poke()
+                ran = await wait_for(lambda: record.last_checked_at != before_checked, timeout_s=20)
+                row = {
+                    "label": label,
+                    "served": serve,
+                    "ran": ran,
+                    "clock": at,
+                    "due_before": due_before,
+                    "trigger": record.last_check_trigger,
+                    "outcome": record.last_check,
+                    "error": record.last_refresh_error,
+                    "checked_at": record.last_checked_at,
+                    "held_back_since": record.held_back_since,
+                    "held_back_content": record.held_back_content,
+                    "interlock_counts": record.interlock_counts,
+                    "consecutive_failures": record.consecutive_failures,
+                    "sha_before": before_sha,
+                    "sha_after": held().identity.sha256,
+                    "held_content": held().identity.content,
+                    "loads": len(njt_load_calls),
+                    "get_token": fake.counts["getToken"],
+                    "get_gtfs": fake.counts["getGTFS"],
+                }
+                result["ticks"].append(row)
+                return row
 
-                # ---- what running the loader again WOULD do ------------------
-                # A renewed publication, served by the fake transport. This call is
-                # made BY THIS SCRIPT: nothing in the app makes it.
-                renewed = dict(members)
-                renewed["calendar_dates.txt"] = shift_calendar_dates(
-                    members["calendar_dates.txt"], 365
+            # B replaces A at the timer's tick: 6 h after the cold start's assignment.
+            await tick("B at the timer", "B", record.next_check_at + 1)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://f07"
+            ) as client:
+                # C, refused by the geometry gate: B keeps serving, lines and all.
+                await tick("C at the timer", "C", record.next_check_at + 1)
+                stops = await client.get("/api/njt-stops")
+                routes = await client.get("/api/njt-routes")
+                result["after_c"] = {
+                    "stops_http": stops.status_code,
+                    "station_38": next(s["name"] for s in stops.json() if s["id"] == "38"),
+                    "routes": len(routes.json()),
+                }
+                # B again, unchanged, at each tick until B's last service day is behind.
+                while record.next_check_at < ny("20260903", 0):
+                    await tick("B again", "B", record.next_check_at + 1)
+                # The clock crosses B's last service day, 20260902: a check at once.
+                await tick("D at the crossing", "D", ny("20260903", 0, 0, 1))
+                # E, whose trip ids the trains do not carry, held back while they join D.
+                await tick("E at the timer", "E", record.next_check_at + 1)
+                await tick("E at the rung", "E", record.next_check_at + 1)
+                # The trains move onto E's ids: the next check promotes E.
+                await tick(
+                    "E at the next rung, the trains on it",
+                    "E",
+                    record.next_check_at + 1,
+                    tu=rekeyed_capture("E"),
                 )
-                _ZIP_TO_SERVE[0] = zip_bytes(renewed)
-                transport_before = len(TRANSPORT_LOG)
-                fresh_data = await njt_static.load_njt_static(now=t_after)
-                result["manual_transport_calls"] = [
-                    url.rsplit("/", 1)[-1] for url in TRANSPORT_LOG[transport_before:]
-                ]
-                result["manual_latest_service_date"] = njt_static.latest_service_date(
-                    fresh_data.get("calendar_dates", {})
-                )
-                result["manual_stop_count"] = len(fresh_data.get("stops", {}))
-                with zipfile.ZipFile(zip_path) as zf:
-                    result["on_disk_latest"] = njt_static.latest_service_date(
-                        njt_static.parse_member(
-                            zf, "calendar_dates.txt", njt_static._parse_calendar_dates
-                        )
-                    )
-                result["in_process_latest"] = njt_static.latest_service_date(
-                    app.state.njt_static["calendar_dates"]
-                )
-                result["loads_total"] = len(njt_load_calls)
+                status = (await client.get("/api/status")).json()
+                result["status_njt"] = status["static_archives"].get("njt")
+                result["python_version"] = status.get("python_version")
+            result["njt_task_done"] = app.state.njt_static_task.done()
+            result["worker_alive"] = not app.state.static_refresh_task.done()
+            result["poll_njt"] = fake.counts["getTripUpdates"]
+            result["content"] = content
     finally:
+        server.close()
+        await server.wait_closed()
         undo(saved)
     return result
 
@@ -614,6 +758,19 @@ def max_age_census() -> dict[str, int]:
 # Main
 # ---------------------------------------------------------------------------
 
+FIVE_LOADERS = ("subway_static", "railroad_static", "path_static", "ferry_static", "bus_index")
+FIVE_TASKS = (
+    "subway_static_task",
+    "railroad_static_task",
+    "path_static_task",
+    "ferry_static_task",
+    "bus_index_task",
+)
+
+
+def _short(value: str | None) -> str:
+    return value[:12] if value else str(value)
+
 
 def main_script() -> int:
     root = logging.getLogger()
@@ -625,35 +782,41 @@ def main_script() -> int:
     print("F07 verification: static schedules do not refresh after a successful warmup")
     print(f"repo:     {REPO}")
     print(f"data dir: {_TMP}  (temp; the repository's data/ is untouched)")
+    print(f"BEFORE:   {BEFORE}")
 
     section("PART A: every background task the REAL lifespan starts, and whether it can run again")
     CAPTURED_LOGS.append("---- part A: the task census ----")
     a = asyncio.run(part_a())
     print(f"  tasks found on app.state: {len(a['task_names'])}")
     for name in a["task_names"]:
-        kind = "STATIC" if name in STATIC_TASKS else "REALTIME"
-        state = "done (returned)" if a["static_done"].get(name) else "running"
-        if name in POLL_TASKS:
-            state = "running" if a["poll_alive"].get(name) else "done"
+        if name in STATIC_TASKS:
+            kind, state = "STATIC", "done (returned)" if a["static_done"].get(name) else "running"
+        elif name == "static_refresh_task":
+            kind, state = "REFRESH", "running" if a["refresh_alive"] else "done"
+        else:
+            kind, state = "REALTIME", "running" if a["poll_alive"].get(name) else "done"
         print(f"    {kind:<9}{name:<22} {state}")
     print()
-    print(f"  poll cycles observed while the app ran: {a['poll_cycles']} feed, "
-          f"{a['alert_cycles']} alerts")
+    print(
+        f"  poll cycles observed while the app ran: {a['poll_cycles']} feed, "
+        f"{a['alert_cycles']} alerts"
+    )
     print("  loader executions, at readiness -> after all those poll cycles:")
     for name in LOADER_COUNTERS:
         print(
             f"    {name:<18} {a['counts_at_ready'].get(name, 0)} -> "
             f"{a['counts_after_polling'][name]}"
         )
-    print(f"  /api/status group states: njt_static={a['status_json'].get('njt_static')!r}, "
-          f"subway_static={a['status_json'].get('subway_static')!r}")
     print()
-    check("the lifespan starts exactly 8 background tasks", len(a["task_names"]) == 8,
-          f"found {a['task_names']}")
+    check(
+        "the lifespan starts 9 background tasks: the 8 it started before, and the refresh worker",
+        sorted(a["task_names"]) == sorted([*STATIC_TASKS, *POLL_TASKS, "static_refresh_task"]),
+        f"found {a['task_names']}",
+    )
     check("all five static warmup groups reached ready", a["all_ready"])
     check(
-        "all 6 static tasks RETURNED (done, not cancelled, no exception)",
-        len(a["static_done"]) == 6 and all(a["static_done"].values()),
+        "OPEN: the five archives' tasks and the bus index's RETURNED, and nothing runs them again",
+        all(a["static_done"].get(name) for name in FIVE_TASKS),
         str(a["static_done"]),
     )
     check(
@@ -662,158 +825,180 @@ def main_script() -> int:
         str(a["static_exceptions"]),
     )
     check(
+        "NJ Transit's warmup returned too, as it always has: the cold start is its only load",
+        a["static_done"].get("njt_static_task") is True,
+        str(a["static_done"].get("njt_static_task")),
+    )
+    check(
+        "AFTER: the refresh worker is alive once every warmup is done",
+        a["refresh_alive"] is True,
+    )
+    check(
         "both realtime poll tasks are still running",
         len(a["poll_alive"]) == 2 and all(a["poll_alive"].values()),
         str(a["poll_alive"]),
     )
-    check("the app really ran (40+ feed poll cycles)", a["poll_cycles"] >= 40,
-          f"{a['poll_cycles']} cycles")
     check(
-        "every static loader executed EXACTLY ONCE across the whole run",
-        all(a["counts_after_polling"][n] == 1 for n in LOADER_COUNTERS),
+        "the app really ran (40+ feed poll cycles)",
+        a["poll_cycles"] >= 40,
+        f"{a['poll_cycles']} cycles",
+    )
+    check(
+        "OPEN: each of the five archives' loaders and the bus index ran EXACTLY ONCE",
+        all(a["counts_after_polling"][n] == 1 for n in FIVE_LOADERS),
         str(a["counts_after_polling"]),
     )
     check("/api/status answered 200 the whole time", a["status_code"] == 200)
 
-    section("PART B: the thresholds the loaders actually use, and where they are read")
+    section("PART B: the thresholds the loaders use, and where a load can run")
     ages = max_age_census()
     for module_name, days in ages.items():
-        print(f"    {module_name+'.MAX_AGE_DAYS':<34} = {days} days = {days * 86400} seconds")
-    print("    njt_static.validate_njt_archive gate  = latest service day >= today in New York")
-    print("      (njt_static._today reads America/New_York, not UTC)")
-    print()
-    age_lines = find_lines(r"time\.time\(\) - .*MAX_AGE_DAYS \* 86400")
-    usable_lines = find_lines(r"cached_archive_is_valid\(")
-    print("  where each threshold is read, and with which clock:")
-    print("    age test (time.time() against the cache file's mtime, NO injectable clock):")
-    for site in age_lines:
-        print(f"      {site}")
-    print("    validity test (cached_archive_is_valid -> each loader's validator, `now`")
-    print("    injectable):")
-    for site in usable_lines:
-        print(f"      {site}")
-    print("    Every one of those lines sits inside a loader body, so neither test can")
-    print("    run unless a loader runs.")
+        print(f"    {module_name + '.MAX_AGE_DAYS':<34} = {days} days = {days * 86400} seconds")
     sites = call_site_census()
-    script_sites = call_site_census(sorted((BACKEND / "scripts").glob("*.py")))
-    print()
     print("  call sites of each static loader in the SERVED process (backend/*.py,")
     print("  backend/routes/, backend/feeds/; tests excluded):")
     for name, found in sites.items():
         print(f"    {name:<22} {len(found)} site(s): {', '.join(found) or 'none'}")
-    print("  call sites in backend/scripts/ (offline developer tools, never imported")
-    print("  by the app; listed so the census above is not read as hiding them):")
-    for name, found in script_sites.items():
-        if found:
-            print(f"    {name:<22} {len(found)} site(s): {', '.join(found)}")
+    refresh_sites = find_lines(r"njt_static\.build_njt_generation\b|njt_static\.refresh_gates\b")
+    print("  AFTER, NJ Transit: where the running process builds a new generation:")
+    for site in refresh_sites:
+        print(f"    {site}")
     print()
-    check("all six static modules use the same 30 day age policy",
-          set(ages.values()) == {30}, str(ages))
     check(
-        "each static loader has exactly ONE production call site",
-        all(len(sites[name]) == 1 for name in LOADER_CALLS),
-        str({k: len(v) for k, v in sites.items()}),
+        "all six static modules still use the same 30 day age policy",
+        set(ages.values()) == {30},
+        str(ages),
     )
     check(
-        "five of the six sites are the warmup retry loops in backend/warmups.py",
-        sum(1 for name in LOADER_CALLS if sites[name] and "warmups.py" in sites[name][0]) == 5,
+        "OPEN: each of the five archives' loaders has exactly ONE production call site",
+        all(len(sites[name]) == 1 for name in LOADER_CALLS if name != "load_njt_static")
+        and sum(
+            1
+            for name in LOADER_CALLS
+            if name not in ("load_njt_static", "ensure_index") and "warmups.py" in sites[name][0]
+        )
+        == 4
+        and "main.py" in sites["ensure_index"][0],
         str(sites),
     )
     check(
-        "the sixth is backend/main.py's startup block (bus_static.ensure_index)",
-        bool(sites["ensure_index"]) and "main.py" in sites["ensure_index"][0],
-        str(sites["ensure_index"]),
+        "AFTER: the refresh builds NJ Transit generations in the served process "
+        "(backend/static_refresh.py)",
+        any("static_refresh.py" in site for site in refresh_sites),
+        str(refresh_sites),
     )
 
-    section("PART C: the NJT boundary, with the real loader and the committed fixture")
-    CAPTURED_LOGS.append("---- part C: the NJT boundary ----")
+    section("PART C: NJ Transit's arm, in a running process over 127.0.0.1")
+    CAPTURED_LOGS.append("---- part C: the NJ Transit refresh ----")
     c = asyncio.run(part_c())
-    print("  startup load, from the cached archive:")
-    print(f"    njt_static_status              = {c['status_after_boundary']!r}")
-    print(f"    stops loaded                   = {c['stop_count']}")
-    print(f"    route lines built              = {c['route_count']}")
-    print(f"    latest service date in archive = {c['latest_service_date']}")
-    print(f"    NJT POSTs made so far          = {len(c['transport_at_ready'])} "
-          f"(a valid, fresh cache needs no download)")
+    cold = c["cold_start"]
+    print(
+        f"  cold start: generation {_short(cold['content'])}, trigger {cold['trigger']}, "
+        f"loader runs {cold['loads']}, getToken POSTs {cold['get_token']}"
+    )
     print()
-    print("  ARCHIVE AGE boundary (backdated mtime, no wall-clock dependence):")
-    print(f"    cached archive age             = {c['age_seconds']:,.0f} s")
-    print(f"    njt_static.MAX_AGE_DAYS        = {c['max_age_days']} days "
-          f"= {c['age_threshold_seconds']:,} s")
-    print(f"    age > threshold                = {c['age_exceeded']}")
+    print("  per tick (the clock moved by this script; the trains poll every 0.05 s):")
+    for row in c["ticks"]:
+        clock = datetime.fromtimestamp(row["clock"], NYC_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        print(f"   - {row['label']}: served {row['served']}, clock {clock} Eastern")
+        print(f"       trigger={row['trigger']} outcome={row['outcome']} error={row['error']!r}")
+        print(
+            f"       held_back_since={row['held_back_since']} "
+            f"held_back_content={_short(row['held_back_content'])} "
+            f"consecutive_failures={row['consecutive_failures']}"
+        )
+        print(f"       interlock_counts={row['interlock_counts']}")
+        print(
+            f"       sha256 {_short(row['sha_before'])} -> {_short(row['sha_after'])}, "
+            f"loader runs {row['loads']}, getToken POSTs {row['get_token']}, "
+            f"getGTFS POSTs {row['get_gtfs']}"
+        )
     print()
-    print("  SERVICE CALENDAR boundary (the loader's own injectable `now`):")
-    print(f"    on {c['today_on']} (the last service day) validate_njt_archive passes = "
-          f"{c['valid_on_last_day']}")
-    print(f"    on {c['today_after']} (one day later)      validate_njt_archive passes = "
-          f"{c['valid_day_after']}")
-    print(f"      rejection reason: {c['valid_day_after_error']}")
-    print()
-    print("  what the running app did about either boundary:")
-    print(f"    further poll cycles run        = {c['poll_cycles_after_boundary']}")
-    print(f"    load_njt_static executions     = {c['loads_at_ready']} at readiness -> "
-          f"{c['loads_after_boundary']} after the boundaries")
-    print(f"    njt_static_task.done()         = {c['njt_task_done']}")
-    print(f"    njt_static_status              = {c['status_after_boundary']!r}")
-    print(f"    GET /api/njt-stops             = HTTP {c['stops_http']}, "
-          f"{c['stops_len']} stations, Cache-Control: {c['stops_cache_control']!r}")
-    print(f"    GET /api/status njt_static     = {c['status_json_njt']!r}")
-    print(f"    GET /healthz                   = HTTP {c['healthz_code']} "
-          f"{c['healthz_status']!r}, degraded={c['healthz_degraded']}")
-    print(f"    archive record on /api/status  = {c['status_archives'].get('njt', {})}")
-    print(f"    /api/status keys mentioning refresh/validity: "
-          f"{[k for k in c['status_keys'] if 'valid' in k or 'refresh' in k or 'expir' in k]}")
-    print()
-    print("  the same loader, run once by hand at the post-expiry clock:")
-    print(f"    NJT POSTs it made              = {c['manual_transport_calls']}")
-    print(f"    latest service date returned   = {c['manual_latest_service_date']}")
-    print(f"    stops returned                 = {c['manual_stop_count']}")
-    print(f"    latest date now on disk        = {c['on_disk_latest']}")
-    print(f"    latest date still in process   = {c['in_process_latest']}")
-    print()
-    check("the NJT warmup reached ready from the committed fixture", c["njt_ready"])
-    check("the cached archive was served with zero NJT POSTs",
-          c["transport_at_ready"] == [], str(c["transport_at_ready"]))
-    check("the fixture carries a real, dated service calendar",
-          bool(re.fullmatch(r"20\d{6}", c["latest_service_date"] or "")),
-          str(c["latest_service_date"]))
-    check("the archive is now past the 30 day age threshold", c["age_exceeded"],
-          f"{c['age_seconds']:,.0f}s vs {c['age_threshold_seconds']:,}s")
-    check("the validator ACCEPTS the archive on its last service day",
-          c["valid_on_last_day"], c["valid_on_last_day_error"])
-    check("the validator REJECTS the archive one day later",
-          not c["valid_day_after"], c["valid_day_after_error"])
-    check("the rejection names the expiry, so the check really is the calendar gate",
-          (c["latest_service_date"] or "") in c["valid_day_after_error"],
-          c["valid_day_after_error"])
-    check("the app kept polling across both boundaries",
-          c["poll_cycles_after_boundary"] >= 40, str(c["poll_cycles_after_boundary"]))
-    check("NOTHING re-ran the loader: still exactly one execution",
-          c["loads_after_boundary"] == 1, str(c["loads_after_boundary"]))
-    check("the NJT warmup task is done and cannot run again", c["njt_task_done"])
-    check("the group still reports ready", c["status_after_boundary"] == "ready")
-    check("/api/njt-stops still serves the expired snapshot as cacheable",
-          c["stops_http"] == 200 and c["stops_len"] == c["stop_count"]
-          and "max-age" in c["stops_cache_control"],
-          f"HTTP {c['stops_http']}, {c['stops_len']} stops, {c['stops_cache_control']!r}")
-    check("/api/status reports njt_static ready with no validity or refresh field",
-          c["status_json_njt"] == "ready"
-          and not [k for k in c["status_keys"] if "valid" in k or "refresh" in k or "expir" in k],
-          str(c["status_keys"]))
-    check("/healthz stays pass while the snapshot is 31 days stale and expired",
-          c["healthz_code"] == 200 and c["healthz_status"] == "pass",
-          f"HTTP {c['healthz_code']} {c['healthz_status']!r} {c['healthz_degraded']}")
-    check("run by hand, the loader DID re-download (getToken + getGTFS)",
-          c["manual_transport_calls"] == ["getToken", "getGTFS"],
-          str(c["manual_transport_calls"]))
-    check("run by hand, the loader adopted the renewed publication",
-          c["manual_latest_service_date"] is not None
-          and c["manual_latest_service_date"] > (c["latest_service_date"] or ""),
-          f"{c['latest_service_date']} -> {c['manual_latest_service_date']}")
-    check("the in-process snapshot never moved: disk and process now disagree",
-          c["on_disk_latest"] != c["in_process_latest"]
-          and c["in_process_latest"] == c["latest_service_date"],
-          f"disk {c['on_disk_latest']}, process {c['in_process_latest']}")
+    ticks = {row["label"]: row for row in c["ticks"]}
+    content = c["content"]
+    b, cc, d = ticks["B at the timer"], ticks["C at the timer"], ticks["D at the crossing"]
+    e1, e2, e3 = (
+        ticks["E at the timer"],
+        ticks["E at the rung"],
+        ticks["E at the next rung, the trains on it"],
+    )
+    check("every tick ran a check", all(row["ran"] for row in c["ticks"]))
+    check(
+        "AFTER: B replaces A at a timer tick, with no restart: the generation reads B's identity",
+        (b["trigger"], b["outcome"], b["held_content"]) == ("timer", "promoted", content["B"])
+        and b["sha_before"] != b["sha_after"],
+        f"{b['trigger']} {b['outcome']} {_short(b['held_content'])}",
+    )
+    check(
+        "AFTER: the trains judged B in step, and the interlock's counts say so",
+        b["interlock_counts"] is not None
+        and b["interlock_counts"]["candidate"]["joined"] == 86
+        and b["interlock_counts"]["live"]["joined"] == 86,
+        str(b["interlock_counts"]),
+    )
+    check(
+        "AFTER: a bad replacement C is refused by the gate, and B keeps serving, lines and all",
+        cc["outcome"] == "refused"
+        and (cc["error"] or "").startswith("invalid archive: shapes.txt")
+        and cc["held_content"] == content["B"]
+        and c["after_c"] == {"stops_http": 200, "station_38": "B Station", "routes": 11},
+        f"{cc['outcome']} {cc['error']!r} {c['after_c']}",
+    )
+    check(
+        "AFTER: the clock crosses B's last service day and a check runs at once, `validity`, "
+        "before the timer's next tick, and adopts D",
+        (d["trigger"], d["outcome"], d["held_content"]) == ("validity", "promoted", content["D"])
+        and d["checked_at"] < d["due_before"],
+        f"{d['trigger']} {d['outcome']} at {d['checked_at']} against the tick at {d['due_before']}",
+    )
+    check(
+        "AFTER: E, whose trip ids the trains do not carry while they join D in step, is held "
+        "back with the design's words, D serving",
+        (e1["outcome"], e1["error"], e1["held_content"])
+        == ("held_back", "the trains are not on this publication yet", content["D"])
+        and e1["interlock_counts"]["candidate"]["joined"] == 0,
+        f"{e1['outcome']} {e1['error']!r} {e1['interlock_counts']}",
+    )
+    check(
+        "AFTER: at each hold consecutive_failures reads 0, held_back_content E's content, and "
+        "held_back_since the first hold's time",
+        all(row["consecutive_failures"] == 0 for row in (e1, e2))
+        and e1["held_back_content"] == e2["held_back_content"] == content["E"]
+        and e1["held_back_since"] == e2["held_back_since"] == e1["checked_at"]
+        and e2["outcome"] == "held_back",
+        f"{e1['held_back_since']} {e2['held_back_since']}",
+    )
+    check(
+        "AFTER: once the trains move onto E's ids, E is promoted and both fields read null",
+        (e3["outcome"], e3["held_content"], e3["held_back_since"], e3["held_back_content"])
+        == ("promoted", content["E"], None, None),
+        f"{e3['outcome']} {e3['held_back_since']} {e3['held_back_content']}",
+    )
+    check(
+        "AFTER: the refresh sent 0 getToken POSTs: the fake answered one, the cold start's",
+        cold["get_token"] == 1 and all(row["get_token"] == 1 for row in c["ticks"]),
+        str([row["get_token"] for row in c["ticks"]]),
+    )
+    check(
+        "AFTER: the NJ Transit loader ran once, at the cold start; every later generation came "
+        "from the refresh",
+        cold["loads"] == 1 and all(row["loads"] == 1 for row in c["ticks"]),
+        str([row["loads"] for row in c["ticks"]]),
+    )
+    check(
+        "the warmup task returned, the refresh worker is alive, and the trains polled throughout",
+        c["njt_task_done"] and c["worker_alive"] and c["poll_njt"] > len(c["ticks"]),
+        f"{c['njt_task_done']} {c['worker_alive']} {c['poll_njt']} polls",
+    )
+    status = c["status_njt"] or {}
+    check(
+        "AFTER: /api/status names the generation, its last check and the next (F07's remedy)",
+        (status.get("generation") or {}).get("content") == content["E"]
+        and status.get("last_check") == "promoted"
+        and status.get("next_check_at") is not None
+        and (status.get("generation") or {}).get("service_through") == "20270501",
+        str({k: status.get(k) for k in ("last_check", "last_check_trigger", "next_check_at")}),
+    )
 
     section("Everything production code logged during this run (INFO and above)")
     for line in CAPTURED_LOGS or ["(nothing logged)"]:
@@ -827,33 +1012,23 @@ def main_script() -> int:
     )
 
     section("VERDICT")
-    print("  Every claim in F07 held:")
-    print("    - the age and calendar checks live inside the loaders, and run only when")
-    print("      a loader runs (Part C: they fire correctly the one time they are called,")
-    print("      and again when this script calls the loader by hand)")
-    print("    - all six static tasks return after success and are done() forever (Part A)")
-    print("    - the only production call site of each loader is the single startup task")
-    print("      (Part B); there is no periodic static refresh anywhere in the backend")
-    print("    - a process that crosses the 30 day age threshold AND its schedule's")
-    print("      validity boundary keeps serving the expired snapshot as ready and")
-    print("      cacheable, while /healthz answers pass with an empty degraded list")
-    print("      (Part C)")
-    print()
     if FAILURES:
-        print(f"  {len(FAILURES)} check(s) FAILED; reality has changed under the audit record:")
+        print(f"  {len(FAILURES)} check(s) FAILED; reality has changed under the record:")
         for item in FAILURES:
             print(f"    - {item}")
         print()
         print(
-            "DISPOSITION: RECORDED AS VERIFIED, BUT THE RECORD NO LONGER HOLDS "
-            f"- {len(FAILURES)} check(s) failed, listed above."
+            "DISPOSITION: RECORDED AS PARTLY, BUT THE RECORD NO LONGER HOLDS: "
+            f"{len(FAILURES)} check(s) failed, listed above."
         )
         return 1
     print(
-        "DISPOSITION: VERIFIED "
-        "- all 6 static tasks return permanently, each loader runs exactly once, and a "
-        "30-day-stale, calendar-expired NJT snapshot keeps serving as ready with max-age "
-        "while nothing reloads or revalidates."
+        f"DISPOSITION: PARTLY ({BRANCH})  NJ TRANSIT ARM FIXED: in a running process B "
+        "replaced A at a timer tick, a bad C was refused with B serving, crossing B's last "
+        "service day adopted D at once, and E was held back until the trains were on it, "
+        "with 0 getToken POSTs from the refresh and the loader run once. THE FIVE ARCHIVES "
+        "AND THE BUS INDEX OPEN until Step 4: their tasks return and their loaders run once. "
+        f"BEFORE: {BEFORE}"
     )
     return 0
 

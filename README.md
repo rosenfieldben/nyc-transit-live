@@ -1158,7 +1158,8 @@ would all pass CI and only surface as a broken map in production.
 `backend/scripts/contract_monitor.py` closes that gap. On a schedule
 (`.github/workflows/contract-monitor.yml`, every 6 hours plus manual dispatch) it
 fetches every upstream source and the production deployment (`/api/status`,
-`/healthz`, `/api/njt-routes`, and one subway arrivals board), and decodes each
+`/healthz`, `/api/njt-routes`, one subway arrivals board, and `/api/railroads` when
+`production:healthz` names the railroads past the app's content cutoff), and decodes each
 upstream with the **same** production functions the app runs (`feeds._decode_feed`,
 `_decode_railroad_feed`, `_decode_path_feed`, `_decode_alerts`, the
 `path_static` / `ferry_static` / `railroad_static` / `static_data` parsers), so a
@@ -1229,7 +1230,8 @@ only when it has failed. First, **the push** posts one message through
   did not finish`, with the run's link.
 - **Never after a `WARN` alone,** and never after a green run.
 
-Every push is ntfy's priority 4, `high`, and opens the run when tapped. The step has a
+Every push is ntfy's priority 4, `high`, but an upstream-only one (below), and opens the run
+when tapped. The step has a
 two-minute timeout and makes two attempts at most. The second comes only after no
 response, a 429 or a 5xx: after the response's `Retry-After` when that is 30 seconds or
 less, never when it is longer, and after five seconds when there is none. A refusal's
@@ -1239,6 +1241,45 @@ so the log says which allowance ran out and for how long. The step has no
 `continue-on-error`: the run is red already when it starts, and a push that was not
 delivered, for any reason, marks the step red too.
 
+**Amended 2026-12-06 (`claude/monitor-upstream-quiet`): an upstream-only failure is quiet.**
+A run is upstream-only when all of these hold: `production:healthz` is its only `FAIL`; that
+line's failing codes are exactly `feed-content-stale`, with no unrecognized code; for every
+feed `/api/status` serves with content past the app's own cutoff (`cache.FEED_STALE_AFTER_S`,
+90 s, imported rather than copied, so it is the probe's own edge), production's poll is fresh
+and carries no error (the feed's `last_error` and its family block's `failed`); and the
+monitor's own read of that upstream in the same run also finds its content past that cutoff,
+while production holds content no older than that read (its content clock, `fetched_at` less
+`feed_age_s`, is not before the header the monitor read: a production stuck behind a stale
+upstream is loud). Only the subway (the eight group headers `subway-realtime` reads, the oldest standing for the
+feed as production's own fold takes it) and the railroads (the LIRR header `railroad-realtime`
+prints, for the system `/api/railroads` names) have such a read, so a stale PATH, ferry, NJ
+Transit or bus feed is never upstream-only. One pure function, `upstream_only`, decides it and
+gives its reasons. Ben chose quiet for it, as Claude's brief for this branch records: the run
+stays red and its lines are unchanged; the push goes at ntfy's priority 2, `low` ("No vibration
+or sound. Notification will not visibly show up until notification drawer is pulled down.",
+docs.ntfy.sh, read 2026-12-06), titled `nyc-transit-live monitor: upstream only: ` and the
+feeds (`railroads (LIRR)`), its message the `FAIL` lines and then the verdict's reasons; and
+when that push is not delivered, the issue step makes no request at all, prints one line and
+exits 0, so that run reaches neither route and its red push step is what shows it. A verdict in
+the push file not exactly as the monitor writes it, or beside any `FAIL` but
+`production:healthz`, is read as none, so the push is loud. Every other failure is exactly as loud as before, its push file and payload
+byte for byte. So that the verdict can be read on its face, `production:healthz` now names,
+whenever it reports `feed-content-stale`, each feed past the cutoff with its poll age and its
+content age at that poll, and for the railroads the system, as production serves them:
+`degraded: feed-content-stale; content past the app's 90s cutoff: railroads (LIRR) polled
+11.1s ago with content 171.9s old`. A name outside the app's closed sets (the six feeds, the two
+railroads) is counted, never quoted. The case: since about 05:54 UTC on 2026-12-06 the LIRR's
+public feed has published in snapshots about ten minutes apart with no vehicle records, and
+production, polling it correctly, raised `feed-content-stale`, so every scheduled run went red
+on `production:healthz` and pushed at high priority for something no deploy can fix. Run 496
+(id 47699033744, scheduled, on `23aaff0`) printed `PASS  railroad-realtime: 2 feeds decoded,
+direction inference ran; LIRR header 208s old, newest entity clock 208s old` beside `FAIL
+production:healthz: degraded: feed-content-stale`, and pushed `1 FAIL` at high priority. Claude's
+read at 01:53 UTC on 2026-12-07, as the brief records it: three fetches 8 s apart
+byte-identical, the header and the newest trip-update clock both 01:51:06 UTC, 107 trip
+updates and 0 vehicles; production's `feeds.railroads` at `age_s` 11.1 and `feed_age_s`
+171.9; `/api/railroads` LIRR positions all 0, Metro-North 27 reported.
+
 **Why a push can be refused for hours.** ntfy.sh counts an anonymous sender's messages by
 IP address, 250 a day, and GitHub's hosted runners send from addresses other projects
 share, so whether a push goes depends on which address the runner drew. Run 495
@@ -1246,7 +1287,8 @@ share, so whether a push goes depends on which address the runner drew. Run 495
 `monitor push: nothing sent: HTTP 429, then HTTP 429`. The measurements are in the design's
 3.6.
 
-Then, when the push was not delivered, **the issue** (`backend/scripts/monitor_issue.py`).
+Then, when the push was not delivered, **the issue** (`backend/scripts/monitor_issue.py`),
+except for an upstream-only run (above), for which it makes no request.
 The second step runs only when the push step failed, and opens a GitHub issue assigned to
 the repository's owner (`GITHUB_REPOSITORY_OWNER`, read at run time), its body mentioning
 them. GitHub's phone app pushes both, with its notification settings for "Assignments to
@@ -1332,7 +1374,9 @@ Config:
   step maps it and no other secret. Surrounding whitespace is stripped, and then only
   ntfy's topic alphabet is accepted, `[-_A-Za-z0-9]` up to 64 characters. Unset or blank,
   the push step prints a warning, sends nothing and is marked failed, so the issue still
-  opens: a deleted secret must not silence both routes. ntfy.sh allows 250 messages a day
+  opens: a deleted secret must not silence both routes. The one exception is an
+  upstream-only run (above), which opens no issue, so its red push step and that warning
+  are all that show it. ntfy.sh allows 250 messages a day
   per sending address, which on a hosted runner other projects share (above), and caches a
   message 12 hours for a phone that was not connected.
 - `GITHUB_TOKEN`: nothing to set. The issue step uses the job's own token, for which the

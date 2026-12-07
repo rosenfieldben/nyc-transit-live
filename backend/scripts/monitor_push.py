@@ -33,6 +33,14 @@ on which address the runner drew. So a refusal's line names the limits ntfy sent
 (Retry-After, RateLimit and RateLimit-Policy), and the one retry follows the server: it
 waits out a Retry-After of 30 s or less, and is skipped when the wait is longer, which is
 the fallback's to answer and not a second request's.
+
+AN UPSTREAM-ONLY FAILURE IS QUIET (claude/monitor-upstream-quiet). When the monitor's
+file carries its verdict that the run failed upstream only (contract_monitor.upstream_only:
+production:healthz its only FAIL, on feed-content-stale alone, for feeds production polls
+without error and whose content the monitor's own read of the upstream also finds old),
+the push goes at ntfy's low priority, titled to say so and naming the feeds. Ben chose
+quiet for it on 2026-12-06: no deploy fixes it and nobody here can. A verdict not exactly
+as the monitor writes it is no verdict, and the push goes as loud as any other FAIL.
 """
 
 from __future__ import annotations
@@ -45,6 +53,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from typing import NamedTuple
 
 # Publish as JSON: "you must PUT/POST to the ntfy root URL, not to the topic URL", with
 # the topic a field of the body (docs.ntfy.sh/publish, read 2026-12-06). The root URL is
@@ -61,6 +70,7 @@ ISSUE_TEST_VAR = "MONITOR_ISSUE_TEST"
 MODE_FAIL = "fail"
 MODE_UNFINISHED = "unfinished"
 MODE_TEST = "test"
+MODE_QUIET = "upstream-only"
 
 TITLE_PREFIX = "nyc-transit-live monitor: "
 
@@ -77,6 +87,24 @@ MESSAGE_BYTES = 3000
 # 4 is "high" in ntfy's table: "Long vibration burst, default notification sound with a
 # pop-over notification." A failed run asks for a look today, which is what FAIL means.
 PRIORITY_HIGH = 4
+
+# 2 is "low": "No vibration or sound. Notification will not visibly show up until
+# notification drawer is pulled down." (docs.ntfy.sh/publish, Message priority, read
+# 2026-12-06; in a JSON publish priority is "int (one of: 1, 2, 3, 4, or 5)"). For an
+# upstream-only failure alone: it is there to be read when Ben looks, not to interrupt him
+# for something no deploy can fix. Not 1, "min", which files it under "Other
+# notifications", out of sight even when he does look.
+PRIORITY_LOW = 2
+
+# The names a quiet push may put in its title, MIRRORED from the monitor
+# (contract_monitor.PRODUCTION_FEED_NAMES and RAILROAD_SYSTEMS), since this script imports
+# only the standard library; a test holds the copies equal. The title is this script's
+# own text, so a name outside these makes the verdict unreadable and the push loud.
+FEED_NAMES = ("buses", "subways", "railroads", "path", "ferry", "njt")
+RAILROAD_SYSTEMS = ("LIRR", "MNR")
+
+# What starts each of the verdict's reasons in a quiet push's message, after the FAIL lines.
+QUIET_PREFIX = "upstream only: "
 
 TIMEOUT_S = 10.0
 # The wait before the one retry when the server names none.
@@ -177,8 +205,25 @@ def _fit(lines: Sequence[str], url: str | None) -> str:
     return message
 
 
+class UpstreamOnly(NamedTuple):
+    """The monitor's upstream-only verdict as its file carries it (read_upstream_only):
+    each feed it names with that feed's railroad systems, and its reasons."""
+
+    feeds: tuple[tuple[str, tuple[str, ...]], ...]
+    reasons: tuple[str, ...]
+
+    def labels(self) -> list[str]:
+        """Each feed as the monitor's line names it: `railroads (LIRR)`, `subways`."""
+        return [
+            f"{name} ({', '.join(systems)})" if systems else name for name, systems in self.feeds
+        ]
+
+
 def push_payload(
-    fails: Sequence[tuple[str, str]], run_url: str | None, mode: str
+    fails: Sequence[tuple[str, str]],
+    run_url: str | None,
+    mode: str,
+    quiet: UpstreamOnly | None = None,
 ) -> dict[str, object]:
     """The JSON fields of one push, every one but the topic, which only send() adds.
 
@@ -186,10 +231,22 @@ def push_payload(
     FAIL is pushed, never a WARN: a WARN is "notable but expected in some conditions"
     (the README), and a push that fires on what is expected teaches its reader to
     ignore it. The title is ASCII by construction, so no header or client can mangle it.
+
+    An upstream-only run (`quiet`, the monitor's verdict) is the one push at PRIORITY_LOW:
+    titled to say so and naming the feeds, its message the FAIL lines and then the
+    verdict's reasons. Every other push is PRIORITY_HIGH, as before.
     """
+    priority = PRIORITY_HIGH
     if mode == MODE_FAIL:
         title = f"{TITLE_PREFIX}{len(fails)} FAIL"
         lines = [f"{_one_line(name)}: {_cut(detail)}" for name, detail in fails]
+    elif mode == MODE_QUIET:
+        if quiet is None:
+            raise ValueError("an upstream-only push needs the monitor's verdict")
+        title = f"{TITLE_PREFIX}upstream only: {', '.join(quiet.labels())}"
+        lines = [f"{_one_line(name)}: {_cut(detail)}" for name, detail in fails]
+        lines += [f"{QUIET_PREFIX}{_cut(reason)}" for reason in quiet.reasons]
+        priority = PRIORITY_LOW
     elif mode == MODE_UNFINISHED:
         title = f"{TITLE_PREFIX}did not finish"
         lines = [UNFINISHED_LINE]
@@ -201,7 +258,7 @@ def push_payload(
     payload: dict[str, object] = {
         "title": title,
         "message": _fit(lines, run_url),
-        "priority": PRIORITY_HIGH,
+        "priority": priority,
         "tags": ["warning"],
     }
     if run_url:
@@ -366,19 +423,82 @@ def read_push_file(path: str, read_text: Callable[[str], str]) -> list[tuple[str
     return pairs
 
 
+def _quiet_feed(item: object) -> tuple[str, tuple[str, ...]] | None:
+    """One feed of the verdict, or None unless it is as the monitor writes it: a name from
+    FEED_NAMES, and a list of systems, which for railroads is one or more distinct names
+    from RAILROAD_SYSTEMS (the monitor calls railroads upstream-only only for systems
+    production names) and for every other feed is empty."""
+    if not isinstance(item, dict):
+        return None
+    name, systems = item.get("name"), item.get("systems")
+    if not (isinstance(name, str) and name in FEED_NAMES and isinstance(systems, list)):
+        return None
+    if name != "railroads":
+        return (name, ()) if not systems else None
+    if not systems or len(set(map(str, systems))) != len(systems):
+        return None
+    if not all(isinstance(s, str) and s in RAILROAD_SYSTEMS for s in systems):
+        return None
+    return name, tuple(systems)
+
+
+def read_upstream_only(path: str, read_text: Callable[[str], str]) -> UpstreamOnly | None:
+    """The monitor's upstream-only verdict, the file's "upstream_only"
+    (contract_monitor.push_file_body), or None when the file carries none or carries one
+    not exactly as the monitor writes it: beside FAILs that are production:healthz alone,
+    at least one feed, each read by _quiet_feed and none named twice, and one reason per
+    feed, each text. None is loud: a verdict this script cannot read whole, or one that
+    disagrees with the FAILs it came with, never makes a push quiet (the adversarial
+    round's F6)."""
+    try:
+        data = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    fails, block = data.get("fails"), data.get("upstream_only")
+    if not (isinstance(fails, list) and len(fails) == 1 and isinstance(fails[0], dict)):
+        return None
+    if fails[0].get("name") != "production:healthz" or not isinstance(block, dict):
+        return None
+    feeds, reasons = block.get("feeds"), block.get("reasons")
+    if not (isinstance(feeds, list) and feeds and isinstance(reasons, list)):
+        return None
+    if len(reasons) != len(feeds) or not all(isinstance(reason, str) for reason in reasons):
+        return None
+    named = [_quiet_feed(item) for item in feeds]
+    read = [feed for feed in named if feed is not None]
+    if len(read) != len(feeds) or len({name for name, _systems in read}) != len(read):
+        return None
+    return UpstreamOnly(tuple(read), tuple(reasons))
+
+
+def choose(
+    env: Mapping[str, str], read_text: Callable[[str], str]
+) -> tuple[str, list[tuple[str, str]], UpstreamOnly | None]:
+    """test when the dispatch asked for one; else, when the monitor left its FAILs,
+    upstream-only when it left its verdict that they are, and fail when not; else
+    unfinished. A test wins over a file because a push-test run never runs the monitor,
+    so any file it found would be something else's. The third item is the verdict, for
+    an upstream-only mode alone."""
+    if env.get(PUSH_TEST_VAR) == "true":
+        return MODE_TEST, [], None
+    path = env.get(PUSH_FILE_VAR)
+    fails = read_push_file(path, read_text) if path else None
+    if fails and path:
+        quiet = read_upstream_only(path, read_text)
+        if quiet is not None:
+            return MODE_QUIET, fails, quiet
+        return MODE_FAIL, fails, None
+    return MODE_UNFINISHED, [], None
+
+
 def choose_mode(
     env: Mapping[str, str], read_text: Callable[[str], str]
 ) -> tuple[str, list[tuple[str, str]]]:
-    """test when the dispatch asked for one; else fail when the monitor left its
-    FAILs; else unfinished. A test wins over a file because a push-test run never runs
-    the monitor, so any file it found would be something else's."""
-    if env.get(PUSH_TEST_VAR) == "true":
-        return MODE_TEST, []
-    path = env.get(PUSH_FILE_VAR)
-    fails = read_push_file(path, read_text) if path else None
-    if fails:
-        return MODE_FAIL, fails
-    return MODE_UNFINISHED, []
+    """choose's mode and FAILs, without the verdict."""
+    mode, fails, _quiet = choose(env, read_text)
+    return mode, fails
 
 
 def main(
@@ -401,8 +521,8 @@ def main(
     if env.get(ISSUE_TEST_VAR) == "true":
         out(f"::warning::monitor push: nothing sent: {ISSUE_TEST_SKIP}")
         return 1
-    mode, fails = choose_mode(env, read_text)
-    payload = push_payload(fails, run_url(env), mode)
+    mode, fails, quiet = choose(env, read_text)
+    payload = push_payload(fails, run_url(env), mode, quiet)
     topic, refusal = read_topic(env)
     if topic is None:
         out(f"::warning::monitor push: nothing sent: {refusal}")

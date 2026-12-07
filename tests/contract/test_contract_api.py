@@ -1093,8 +1093,10 @@ def test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines(
         # last lifetime promoted, built from the cache at this start. Until Release 2, Step 1
         # last_promoted_at was the instant of a download's rename and read null here; it is
         # the instant the held generation was assigned now (the design's 3.5), so the claim
-        # is read from the generation itself.
+        # is read from the generation itself. The equality below is 3.5's definition of the
+        # field and catches its override lost: the download record reads null here.
         assert entry["generation"]["sha256"] == good
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert entry["last_download_error"] == f"invalid archive: {absent}"
         assert entry["degraded_members"] == {}
         assert app.get("/api/njt-routes") == lines, "the lines riders had keep drawing"
@@ -1162,6 +1164,7 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
         # No download replaced the cache: the held generation is the good one, read from
         # the generation as in the test above (last_promoted_at redefined, 3.5).
         assert entry["generation"]["sha256"] == good
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert entry["last_download_error"].startswith(
             "invalid archive: shapes.txt is not readable"
         )

@@ -794,7 +794,14 @@ check asks the decorative gate of the cache too and records its failure there, s
 later start over such a cache still says what it serves without. The state stays until
 a later promotion whose member reads, which in production means the next deploy: a
 running process does not re-fetch an archive it has promoted, so a corrected upstream
-publication is picked up by redeploying, not by waiting. Whether a cache draws is the
+publication is picked up by redeploying, not by waiting. NJ Transit is the exception since
+Release 2, Step 1 (`docs/design/static-refresh.md`, 6.1): its running process checks its
+publication every six hours, and again when its schedule comes within 30 days of its last
+service day and when it passes it, and takes a new one itself under the same two-mode
+rule: a damaged decorative member is refused while the lines now serving draw. A
+publication the trains are not on yet waits for them. So a corrected NJ Transit
+publication is picked up within six hours with no deploy. The other
+archives still wait for a deploy until that design's Step 4. Whether a cache draws is the
 loader's own verdict on it at the start of that attempt, read once with both gates, so
 the rule and the loader never disagree about the same file. That verdict does not tell
 a bad archive from a bad machine: `validate_archive` turns every exception raised while
@@ -840,7 +847,16 @@ otherwise go looking for a broken upstream that does not exist. Beside those,
 `railroad_LIRR`, `railroad_MNR`, `path`, `ferry`, `njt`), and any whose cache the cached
 check found without its decorative member: when a download last passed validation and
 was promoted, why the last one was rejected, how many have been rejected since, and
-which decorative members the archive now serving lacks (`degraded_members`: the
+which decorative members the archive now serving lacks. NJ Transit's entry (`njt`) is
+there whenever a schedule is held, downloaded in this process or not, and since Release 2,
+Step 1 its `last_promoted_at` is the instant the schedule now serving was swapped in,
+`generation` names that schedule (its `sha256`, its `content` digest, its
+`service_through`), and its refresh's fields say what the last check did and when the
+next is due (`last_checked_at`, `last_check`, `last_check_trigger`, `last_refresh_error`,
+`consecutive_failures`, `next_check_at`, `held_back_since`, `held_back_content`,
+`interlock_counts`, `last_build_memory`); the other archives carry those fields null
+until the design's Step 4. Beside it, `python_version` is the interpreter serving
+(`degraded_members`: the
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
 named at the promotion that took them degraded and at the cached check of a cache that
 fails its decorative gate; PATH and the ferry have none and report it empty).
@@ -965,8 +981,9 @@ the process, since only a deploy can add the row, and it never gates.
 The other is read off the NJ Transit trains themselves. `njt-schedule-behind` says that on
 decodes at least ten minutes apart, with none between that said otherwise, at least five
 trains and at least a quarter of those that could be checked carried a number other than
-the one the schedule gives their trip. Riders are shown the trains' own words meanwhile, and a redeploy is what loads the
-current schedule, so it never gates: the probe that could refuse a build is answered by
+the one the schedule gives their trip. Riders are shown the trains' own words meanwhile, and the refresh's next check (every six
+hours since Release 2, Step 1) or a redeploy is what loads the current schedule, so it
+never gates: the probe that could refuse a build is answered by
 the process that has just loaded it. A failed poll neither starts, lengthens nor clears
 it, and nor does a decode too thin to say (fewer than five trips to check, or fewer than
 five contradictions making up a quarter or more), so it stands through an outage and a

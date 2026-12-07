@@ -503,11 +503,12 @@ and each is a way a conventional poller gets this wrong:
    | **Committed** | **6** | leaving four |
    | Production, at most | 4 | `njt_auth.DAILY_MINT_ALLOWANCE`, a ceiling per process per Eastern day: with the monitor's 4 it leaves 2 for an operator |
    | Contract monitor, a delayed run | +1 | GitHub starts a scheduled run late, sometimes by hours (runs 356 and 357 started at 05:00 and 12:01 UTC against the `17 */6 * * *` slots), so the 20:17 Eastern run can land after midnight and give the next Eastern day five monitor mints: with production's 4, nine of ten, leaving 1 |
-   | Contract monitor, a dispatch | 0, or +1 with `njt_mint` ticked | A dispatch's first attempt mints only when its `njt_mint` input is ticked (`njt_mint_permitted`), and never with `push_test` ticked (the push-test row). Unticked, both NJ Transit checks skip, naming why, and every other check runs |
+   | Contract monitor, a dispatch | 0, or +1 with `njt_mint` ticked | A dispatch's first attempt mints only when its `njt_mint` input is ticked (`njt_mint_permitted`), and never with `push_test` or `issue_test` ticked (the two test rows). Unticked, both NJ Transit checks skip, naming why, and every other check runs |
    | Contract monitor, a re-run | 0 | By code since `claude/monitor-mint-guard`: a re-run never mints, whatever its event or input, and both NJ Transit checks skip, naming why. Before that, a re-run spent a mint exactly as a dispatch does: on the Eastern day 2026-11-08 run 439, a dispatch, ran three times and run 438 was re-run once, so the monitor minted seven times and production twice, nine of ten |
    | Cron drift, measured | 0 | The delay is the rule, not the exception: on 2026-11-01 and 2026-11-02 the scheduled monitor runs started 231 to 362 minutes after their slots, some slots were skipped, and the Step 0 route-group probe's first scheduled run started 4h54m after its merge. A slot is not a run time, so a run is read by its run number, and a missing one is never filled by a dispatch, which would spend a mint with `njt_mint` ticked and read no NJ Transit without it |
-   | Contract monitor, a deploy day | 0 | On a deploy day the monitor runs on its schedule only: no dispatch but a push test (the row below), and no re-run. The deploy's cold start already spends a production mint, and the watch after it reads the scheduled runs by number |
-   | Contract monitor, a push test | 0 | A dispatch with `push_test` ticked runs no check: the step after checkout fails on purpose, and setup-python, the lock install and the monitor are skipped, so it mints nothing and fetches nothing upstream whatever `njt_mint` says. Allowed on a deploy day, the one dispatch that is: it mints nothing and checks nothing |
+   | Contract monitor, a deploy day | 0 | On a deploy day the monitor runs on its schedule only: no dispatch but a push test or an issue test (the rows below), and no re-run. The deploy's cold start already spends a production mint, and the watch after it reads the scheduled runs by number |
+   | Contract monitor, a push test | 0 | A dispatch with `push_test` ticked runs no check: the step after checkout fails on purpose, and setup-python, the lock install and the monitor are skipped, so it mints nothing and fetches nothing upstream whatever `njt_mint` says. Allowed on a deploy day, as an issue test is: it mints nothing and checks nothing |
+   | Contract monitor, an issue test | 0 | A dispatch with `issue_test` ticked runs no check, as a push test does: the step after checkout fails on purpose, setup-python, the lock install and the monitor are skipped, and the push step sends nothing, so the issue step opens a TEST issue. It mints nothing and fetches nothing upstream whatever `njt_mint` says. Allowed on a deploy day: it mints nothing and checks nothing |
 
    A deploy (cold token cache), a `workflow_dispatch` of the monitor with `njt_mint` ticked, a
    fixture pull (`gen_njt_fixture.py` and `gen_njt_rt_fixture.py`, one each), or a
@@ -1210,12 +1211,13 @@ dispatch, never on push or pull request, so it can never gate a merge. A `FAIL`
 exits non-zero, which fails the run; `WARN`s surface in the logs and the job
 summary without failing it.
 
-**A failed run is pushed to the operator's phone.** GitHub's own scheduled-failure
-notifications are one channel, and in the NJ Transit republications of 2026-11-27,
-2026-12-02 and 2026-12-04 they did not once reach the operator in time (the alarm's
-note in `docs/reviews/audit-2026-10-12.md`). So the job's last step runs only when the
-job has failed, and posts one message through [ntfy](https://ntfy.sh)
-(`backend/scripts/monitor_push.py`; Q5 (a) of `docs/design/static-refresh.md`):
+**A failed run reaches the operator's phone by one of two routes.** GitHub's own
+scheduled-failure notifications are one channel, and in the NJ Transit republications of
+2026-11-27, 2026-12-02 and 2026-12-04 they did not once reach the operator in time (the
+alarm's note in `docs/reviews/audit-2026-10-12.md`). So two steps at the end of the job run
+only when it has failed. First, **the push** posts one message through
+[ntfy](https://ntfy.sh) (`backend/scripts/monitor_push.py`; Q5 (a) of
+`docs/design/static-refresh.md`):
 
 - **After a `FAIL`:** titled `nyc-transit-live monitor: N FAIL`, one line per `FAIL`
   in the monitor's order as `name: detail`, each detail cut at 600 characters, the
@@ -1227,15 +1229,48 @@ job has failed, and posts one message through [ntfy](https://ntfy.sh)
   did not finish`, with the run's link.
 - **Never after a `WARN` alone,** and never after a green run.
 
-Every push is ntfy's priority 4, `high`, and opens the run when tapped. The step has
-`continue-on-error` and a two-minute timeout and makes two attempts at most, the second
-five seconds later and only after no response, a 429 or a 5xx, so a push that cannot be
-sent never changes or hides the run's result, and holds the run open at most those two
-minutes (a second or two when ntfy answers). The script imports only the
-standard library, so it still runs when the lock install is what failed. Three cases
-send nothing: a failed checkout, since the script is not on the runner yet; a job that
-fails before its first step runs (at "Set up job", or with no runner), since the push
-is one of its steps; and a cancelled run, which is not a failed one.
+Every push is ntfy's priority 4, `high`, and opens the run when tapped. The step has a
+two-minute timeout and makes two attempts at most. The second comes only after no
+response, a 429 or a 5xx: after the response's `Retry-After` when that is 30 seconds or
+less, never when it is longer, and after five seconds when there is none. A refusal's
+warning line names the limits ntfy sent with it (`Retry-After`, `RateLimit`,
+`RateLimit-Policy`, each through a strict character allowlist and cut at 100 characters),
+so the log says which allowance ran out and for how long. The step has no
+`continue-on-error`: the run is red already when it starts, and a push that was not
+delivered, for any reason, marks the step red too.
+
+**Why a push can be refused for hours.** ntfy.sh counts an anonymous sender's messages by
+IP address, 250 a day, and GitHub's hosted runners send from addresses other projects
+share, so whether a push goes depends on which address the runner drew. Run 495
+(2026-12-06 07:44:55 UTC), the first real `FAIL` after the push was built, sent nothing:
+`monitor push: nothing sent: HTTP 429, then HTTP 429`. The measurements are in the design's
+3.6.
+
+Then, when the push was not delivered, **the issue** (`backend/scripts/monitor_issue.py`).
+The second step runs only when the push step failed, and opens a GitHub issue assigned to
+the repository's owner (`GITHUB_REPOSITORY_OWNER`, read at run time), its body mentioning
+them. GitHub's phone app pushes both, with its notification settings for "Assignments to
+issues or pull requests" and "Direct mentions" turned on. The issue:
+
+- **is titled** `nyc-transit-live monitor: N FAIL, and the push did not reach the phone`
+  (or `nyc-transit-live monitor: did not finish, and the push did not reach the phone`);
+- **starts with the mention**, says the push was not delivered, links the run, and gives
+  the `FAIL` lines inside a code fence longer than any backtick run in them, so upstream
+  text cannot mention anyone, draw a link or load an image in a public issue (each detail
+  cut at 2,000 characters, the body within 60,000 bytes);
+- **is closed by the operator when the failure is dealt with.** Until then, a later failure
+  whose push is not delivered comments on it, mentioning the owner again, instead of
+  opening another. It is found by its author, `github-actions[bot]`, and a hidden first
+  line, so no label has to exist.
+
+When GitHub refuses the assignee, the issue is opened without it and the mention still
+notifies. A red issue step means nothing reached the phone by either route, and its warning
+names GitHub's status and message.
+
+Both scripts import only the standard library, so they still run when the lock install is
+what failed. Three cases reach neither route: a failed checkout, since neither script is on
+the runner yet; a job that fails before its first step runs (at "Set up job", or with no
+runner); and a cancelled run, which is not a failed one.
 
 Config:
 
@@ -1253,8 +1288,8 @@ Config:
   `GITHUB_EVENT_NAME`, `GITHUB_RUN_ATTEMPT` and `MONITOR_NJT_MINT`, before any token is
   built. A scheduled run's first attempt mints. A dispatch costs **0** unless its
   `njt_mint` input is ticked (Actions, Contract monitor, Run workflow, or
-  `gh workflow run contract-monitor.yml -f njt_mint=true`), and **0** with `push_test`
-  ticked, whatever `njt_mint` says, since a push test runs no check. A re-run costs **0** by
+  `gh workflow run contract-monitor.yml -f njt_mint=true`), and **0** with `push_test` or
+  `issue_test` ticked, whatever `njt_mint` says, since neither test runs a check. A re-run costs **0** by
   code, whatever its event or input: a second read is a new dispatch, never a re-run. A
   run by hand (`python scripts/contract_monitor.py` from `backend/`, with the
   credentials in the environment) mints only with `MONITOR_NJT_MINT=true`. A run that
@@ -1295,18 +1330,34 @@ Config:
   log, a pull request or a commit message. The push carries it only inside the JSON body
   it posts to `https://ntfy.sh/`, never in a URL, prints nothing built from it, and its
   step maps it and no other secret. Surrounding whitespace is stripped, and then only
-  ntfy's topic alphabet is accepted, `[-_A-Za-z0-9]` up to 64 characters. Unset, as in a
-  fork, the push step prints a warning and sends nothing, and on a push test it is
-  marked failed as well, since that run asked for a push. ntfy.sh allows 250 messages a
-  day and caches a message 12 hours for a phone that was not connected.
+  ntfy's topic alphabet is accepted, `[-_A-Za-z0-9]` up to 64 characters. Unset or blank,
+  the push step prints a warning, sends nothing and is marked failed, so the issue still
+  opens: a deleted secret must not silence both routes. ntfy.sh allows 250 messages a day
+  per sending address, which on a hosted runner other projects share (above), and caches a
+  message 12 hours for a phone that was not connected.
+- `GITHUB_TOKEN`: nothing to set. The issue step uses the job's own token, for which the
+  job is granted `issues: write` beside `contents: read`; the step maps it and no other
+  secret, and the checkout keeps no copy of it on disk. Its allowance is "1,000 requests per
+  hour per repository" (GitHub's REST documentation), so it shares nothing with other
+  projects on the runner's address.
 - **A push test**: dispatch the workflow with `push_test` ticked (Actions, Contract
   monitor, Run workflow, or `gh workflow run contract-monitor.yml -f push_test=true`).
   It runs **no check**: a step straight after checkout fails on purpose, and
-  setup-python, the lock install and the monitor each carry `!inputs.push_test`, so
-  nothing upstream is fetched and nothing is minted. The run ends red at that step, and
+  setup-python, the lock install and the monitor each carry
+  `!inputs.push_test && !inputs.issue_test`, so nothing upstream is fetched and nothing is
+  minted. The run ends red at that step, and
   the push step sends `nyc-transit-live monitor: TEST push`, which is how the push is
-  seen working in the real job without a real failure. It costs no mint and is allowed
+  seen working in the real job without a real failure. If that TEST push is not
+  delivered, the issue step opens a TEST issue instead. It costs no mint and is allowed
   on a deploy day (the mint table).
+- **An issue test**: dispatch the workflow with `issue_test` ticked (Actions, Contract
+  monitor, Run workflow, or `gh workflow run contract-monitor.yml -f issue_test=true`).
+  Like a push test it runs **no check**, fetches nothing upstream and mints nothing. The
+  push step sends nothing and is marked failed on purpose, so the issue step runs exactly
+  as it does after a refused push, and opens an issue titled `TEST nyc-transit-live
+  monitor: a test run, nothing failed`, assigned to the owner and mentioning them. A TEST
+  issue is never the alarm issue a later failure comments on: close it once it has been
+  seen. It costs no mint and is allowed on a deploy day (the mint table).
 
 The production section's bands are deliberately two-tiered so the red light stays
 meaningful. A static group in any state but `ready` is a `FAIL`, because a mode

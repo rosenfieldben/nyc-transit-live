@@ -4,7 +4,7 @@ THE DESIGN'S Q5 (a), BUILT (docs/design/static-refresh.md: section 3.6 and the
 Decisions' Q5 row). A red scheduled run reached a person only through GitHub's own
 failure notifications, and in the NJ Transit republications of 2026-11-27, 2026-12-02
 and 2026-12-04 those did not once reach Ben in time (docs/reviews/audit-2026-10-12.md).
-So the workflow's last step, which runs only when the job has failed, runs this script,
+So the workflow's push step, which runs only when the job has failed, runs this script,
 and it posts one message to ntfy.sh: the run's FAIL lines, or that the run did not get
 as far as writing them, or a test.
 
@@ -19,11 +19,20 @@ NTFY_TOPIC, and it travels only inside the JSON body posted to ntfy's root URL, 
 in a URL that an exception, a proxy log or this script's own output could print. Nothing
 this script prints is built from it, and every note is scrubbed of it besides.
 
-NEVER THE RUN'S RESULT. The workflow runs this step only after a failure and with
-continue-on-error, so the run is already red and stays exactly as red whatever happens
-here. It does hold the run open while it runs, as any step does: two attempts and the
-step's two-minute timeout bound that, and a push that goes takes a second or two.
-This script's exit code only marks the step: 1 when a push that should have gone did not.
+NEVER THE RUN'S RESULT. The workflow runs this step only after a failure, so the run is
+already red and stays exactly as red whatever happens here. It does hold the run open
+while it runs, as any step does: two attempts and the step's two-minute timeout bound
+that, and a push that goes takes a second or two. This script's exit code marks the
+step: 0 when the push went, 1 whenever nothing was sent. A red step here is what runs the
+workflow's fallback, backend/scripts/monitor_issue.py, which opens a GitHub issue.
+
+A REFUSAL CAN LAST HOURS. Run 495 (2026-12-06) got HTTP 429 twice and sent nothing.
+ntfy.sh counts an anonymous sender's messages by IP address, 250 a day, and GitHub's
+hosted runners send from addresses other projects share, so whether a push goes depends
+on which address the runner drew. So a refusal's line names the limits ntfy sent with it
+(Retry-After, RateLimit and RateLimit-Policy), and the one retry follows the server: it
+waits out a Retry-After of 30 s or less, and is skipped when the wait is longer, which is
+the fallback's to answer and not a second request's.
 """
 
 from __future__ import annotations
@@ -45,6 +54,9 @@ NTFY_URL = "https://ntfy.sh/"
 TOPIC_VAR = "NTFY_TOPIC"
 PUSH_FILE_VAR = "MONITOR_PUSH_FILE"
 PUSH_TEST_VAR = "MONITOR_PUSH_TEST"
+# The dispatch's issue_test input. Ticked, this step sends nothing and ends red, so the
+# fallback after it runs exactly as it does after a push ntfy refused.
+ISSUE_TEST_VAR = "MONITOR_ISSUE_TEST"
 
 MODE_FAIL = "fail"
 MODE_UNFINISHED = "unfinished"
@@ -67,7 +79,24 @@ MESSAGE_BYTES = 3000
 PRIORITY_HIGH = 4
 
 TIMEOUT_S = 10.0
+# The wait before the one retry when the server names none.
 RETRY_AFTER_S = 5.0
+# The longest Retry-After the retry waits out. Run 495's kind of refusal names hours
+# (Retry-After 32646 on 2026-12-06, the messages allowance at 0 of 250), and no wait that
+# fits the step's two-minute timeout reaches the end of one; a second request inside it
+# would only be refused again. 30 s keeps two attempts and the wait well inside two minutes.
+RETRY_AFTER_MAX_S = 30
+
+# The response headers that say which allowance ran out and for how long, in the order a
+# refusal's line prints them. ntfy.sh sends both RateLimit headers twice, one per
+# allowance, for example `"requests";r=59;t=5` and `"messages";r=218;t=81666`.
+LIMIT_HEADERS = ("Retry-After", "RateLimit", "RateLimit-Policy")
+# Server text in a log line that is also an Actions workflow command (::warning::), so a
+# strict allowlist: the characters these headers' own grammars use (letters, digits,
+# space, the double quote, ; = , . _ - and the colon of an HTTP-date). Any other
+# character, a line break or the % of a command's escapes above all, prints as "?".
+_LIMIT_CHAR_RE = re.compile(r'[^A-Za-z0-9 ";=,:._-]')
+LIMIT_CHARS = 100
 
 # ntfy's own rule for a topic name: "letters, numbers, underscores and dashes
 # ([-_A-Za-z0-9]), and may be up to 64 characters long" (docs.ntfy.sh/publish).
@@ -85,9 +114,15 @@ TEST_LINE = (
     "ends red on purpose."
 )
 
-# The transport: (url, body, headers, timeout) to the HTTP status of the response it
-# got, raising when it got none. Injected so the tests never reach ntfy.
-Post = Callable[[str, bytes, Mapping[str, str], float], int]
+ISSUE_TEST_SKIP = "issue_test is ticked, so this run skips the push and the issue fallback runs"
+
+# A response's headers as (name, value) pairs in the order received, a repeated header
+# kept as each of its lines: ntfy's two RateLimit lines are two allowances, not one.
+Headers = Sequence[tuple[str, str]]
+
+# The transport: (url, body, headers, timeout) to the HTTP status and headers of the
+# response it got, raising when it got none. Injected so the tests never reach ntfy.
+Post = Callable[[str, bytes, Mapping[str, str], float], tuple[int, Headers]]
 
 
 def run_url(env: Mapping[str, str]) -> str | None:
@@ -197,6 +232,73 @@ def _scrub(note: str, topic: str) -> str:
     return note.replace(topic, "***")
 
 
+def _header_values(headers: Headers, name: str) -> list[str]:
+    """Every value of one header, in order. Names compare without case: ntfy sends
+    `ratelimit`, and the specification writes `RateLimit`."""
+    return [str(value) for key, value in headers if str(key).lower() == name.lower()]
+
+
+def server_text(text: str, secret: str = "") -> str:
+    """A server's text made fit for a log line: through the allowlist, then `secret` (the
+    topic, or the fallback's token) replaced by "***", then cut at LIMIT_CHARS, marked
+    "...". Scrubbed before the cut, because a cut through the secret would leave a piece
+    of it that no exact match finds afterwards."""
+    text = _LIMIT_CHAR_RE.sub("?", text)
+    if secret:
+        text = text.replace(secret, "***")
+    if len(text) > LIMIT_CHARS:
+        text = text[:LIMIT_CHARS] + "..."
+    return text
+
+
+def limits_text(headers: Headers, secret: str = "") -> str:
+    """The refused response's limit headers, as ` [Name: value]` each in LIMIT_HEADERS'
+    order, or "" when it sent none of them. A header sent more than once is joined with
+    ", ", as a comma-separated list means the same thing in HTTP. Each value is
+    server_text's, with the topic as its secret. The brackets and the parenthesis after
+    them are outside the allowlist, so no value can fake either."""
+    parts = []
+    for name in LIMIT_HEADERS:
+        values = _header_values(headers, name)
+        if values:
+            text = server_text(", ".join(value.strip() for value in values), secret)
+            parts.append(f" [{name}: {text}]")
+    return "".join(parts)
+
+
+_DELTA_SECONDS_RE = re.compile(r"[0-9]+")
+
+
+def retry_after_s(headers: Headers) -> int | None:
+    """The first Retry-After as whole seconds, or None when there is none or it is not
+    a number of seconds. An HTTP-date reads as none, and so keeps the 5 s retry: ntfy
+    sends seconds, and a date would need a clock this script does not keep. More than
+    nine digits, which is over 31 years, reads as 999,999,999: past any wait either way,
+    and int() refuses a string of more than 4,300 digits."""
+    values = _header_values(headers, "Retry-After")
+    if not values:
+        return None
+    value = values[0].strip()
+    if not _DELTA_SECONDS_RE.fullmatch(value):
+        return None
+    digits = value.lstrip("0") or "0"
+    return int(digits) if len(digits) <= 9 else 999_999_999
+
+
+def _retry_wait(status: int, headers: Headers) -> tuple[float | None, str]:
+    """How long to wait before the one retry, or None for no retry, with what the note
+    adds when the server's own wait is why. Only a 429 or a 5xx is retried: a 4xx says the
+    request is wrong and would be wrong again, whatever Retry-After it carries."""
+    if not (status == 429 or 500 <= status <= 599):
+        return None, ""
+    after = retry_after_s(headers)
+    if after is None:
+        return RETRY_AFTER_S, ""
+    if after <= RETRY_AFTER_MAX_S:
+        return float(after), ""
+    return None, f" (not retried: Retry-After is past {RETRY_AFTER_MAX_S} s)"
+
+
 def send(
     payload: Mapping[str, object],
     topic: str,
@@ -204,16 +306,18 @@ def send(
     sleep: Callable[[float], None],
 ) -> tuple[bool, str]:
     """Post the push, at most twice. Returns whether ntfy took it, and a note naming
-    what each attempt got: a status, or the class of the exception that stood in for
-    one. Never the exception's text, which is where a library would put a URL or a
-    body, and the note is scrubbed of the topic besides.
+    what each attempt got: a status with the limit headers a refusal carried, or the
+    class of the exception that stood in for a response. Never the exception's text,
+    which is where a library would put a URL or a body, and the note is scrubbed of the
+    topic besides.
 
-    Success is HTTP 200, what ntfy answers a publish with. A second attempt, 5 s
-    later, only when the first got no response at all or a 429 or a 5xx, the answers
-    that can change by themselves; a 4xx says the request is wrong and would be wrong
-    again. The 10 s is urllib's, per socket operation (connect, TLS, each read), and the
-    name lookup before them has none, so two attempts and the wait usually end within
-    about 25 s and the workflow's two-minute step timeout is the hard bound.
+    Success is HTTP 200, what ntfy answers a publish with. A second attempt only when
+    the first got no response at all or a 429 or a 5xx, the answers that can change by
+    themselves: after the response's Retry-After when it is 30 s or less, never when it
+    is longer, and after 5 s when there is none. The 10 s is urllib's, per socket
+    operation (connect, TLS, each read), and the name lookup before them has none, so two
+    attempts and a wait usually end within about 50 s and the workflow's two-minute step
+    timeout is the hard bound.
     """
     # UTF-8 as it is, not \u escapes: the budget is counted in UTF-8 bytes, and with the
     # escapes a message of accented text inside it grows threefold on the wire, past the
@@ -223,18 +327,19 @@ def send(
     notes: list[str] = []
     for attempt in (1, 2):
         try:
-            status = post(NTFY_URL, body, headers, TIMEOUT_S)
+            status, got = post(NTFY_URL, body, headers, TIMEOUT_S)
         except Exception as exc:  # no HTTP response: DNS, connect, TLS, timeout
             notes.append(type(exc).__name__)
-            retry = True
+            wait: float | None = RETRY_AFTER_S
         else:
-            notes.append(f"HTTP {status}")
             if status == 200:
+                notes.append("HTTP 200")
                 return True, _scrub(", then ".join(notes), topic)
-            retry = status == 429 or 500 <= status <= 599
-        if not (retry and attempt == 1):
+            wait, why = _retry_wait(status, got)
+            notes.append(f"HTTP {status}{limits_text(got, topic)}{why if attempt == 1 else ''}")
+        if wait is None or attempt == 2:
             break
-        sleep(RETRY_AFTER_S)
+        sleep(wait)
     return False, _scrub(", then ".join(notes), topic)
 
 
@@ -284,16 +389,24 @@ def main(
     out: Callable[[str], None],
 ) -> int:
     """Send the push and print one line saying what went, or a ::warning:: saying why
-    nothing did. 0 when it went, or when no topic is set on a real failure (a fork, or
-    before the secret exists: nothing was asked for); 1 when one should have gone and did
-    not, which is a send that failed, a topic set but not usable as one, or a push test
-    with no topic, since a push test is the operator asking for one."""
+    nothing did. 0 when it went; 1 whenever nothing was sent: a send that failed, a topic
+    set but not usable as one, and no topic at all. That last was 0 while this step was the
+    only route ("a fork, or before the secret exists: nothing was asked for"). Since the
+    fallback runs only after this step fails, a 0 there would turn off both routes for a
+    secret deleted or saved blank, so it is 1 like the rest (Ben's ruling, 2026-12-06).
+
+    An issue test is 1 before anything else, with no request: the dispatch asked to see
+    the fallback, which runs only after this step fails, so this step fails without
+    sending, whatever the topic."""
+    if env.get(ISSUE_TEST_VAR) == "true":
+        out(f"::warning::monitor push: nothing sent: {ISSUE_TEST_SKIP}")
+        return 1
     mode, fails = choose_mode(env, read_text)
     payload = push_payload(fails, run_url(env), mode)
     topic, refusal = read_topic(env)
     if topic is None:
         out(f"::warning::monitor push: nothing sent: {refusal}")
-        return 0 if refusal == TOPIC_NOT_SET and mode != MODE_TEST else 1
+        return 1
     sent, note = send(payload, topic, post, sleep)
     if sent:
         out(f"monitor push: sent {payload['title']!r} ({note})")
@@ -311,19 +424,27 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# Shared with monitor_issue.py, whose GitHub requests carry the job's token: a redirect
+# not followed is also an Authorization header not carried to wherever it pointed.
+NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def urllib_post(url: str, body: bytes, headers: Mapping[str, str], timeout: float) -> int:
-    """The real transport. An HTTPError carries a response, so its status is returned
-    like any other; anything else raised means there was no response to read."""
+def urllib_post(
+    url: str, body: bytes, headers: Mapping[str, str], timeout: float
+) -> tuple[int, Headers]:
+    """The real transport. An HTTPError carries a response, so its status and headers
+    are returned like any other's; anything else raised means there was no response to
+    read. The headers are every line the response sent, repeats kept (items(), not a
+    dict). This used to return the status alone, so run 495's log says HTTP 429 twice and
+    cannot say which allowance ran out or for how long."""
     request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
-            return int(response.status)
+        with NO_REDIRECT_OPENER.open(request, timeout=timeout) as response:
+            return int(response.status), list(response.headers.items())
     except urllib.error.HTTPError as exc:
+        got = list(exc.headers.items()) if exc.headers is not None else []
         exc.close()
-        return int(exc.code)
+        return int(exc.code), got
 
 
 def _read_text(path: str) -> str:

@@ -77,8 +77,8 @@ RUN_492_MESSAGE = (
 
 
 class FakePost:
-    """A transport that answers from a script: an int is a status, an exception is
-    raised as a request that got no response. Every call is recorded."""
+    """A transport that answers from a script: an int is a status with no headers, an
+    exception is raised as a request that got no response. Every call is recorded."""
 
     def __init__(self, *answers):
         self.answers = list(answers)
@@ -89,7 +89,7 @@ class FakePost:
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
-        return answer
+        return answer, []
 
 
 def _no_file(path):
@@ -497,10 +497,12 @@ def test_main_sends_each_mode_and_prints_one_line(extra, title):
     )
 
 
-def test_main_with_no_topic_sends_nothing_and_returns_0():
+def test_main_with_no_topic_sends_nothing_and_returns_1():
+    """1, not 0, since claude/monitor-alarm-fallback: the fallback runs only after this
+    step fails, so a 0 here would silence both routes when the secret is gone."""
     post = FakePost()
     printed = []
-    assert mp.main(RUN_492_ENV, _no_file, post, lambda _s: None, printed.append) == 0
+    assert mp.main(RUN_492_ENV, _no_file, post, lambda _s: None, printed.append) == 1
     assert printed == ["::warning::monitor push: nothing sent: NTFY_TOPIC is not set"]
     assert post.calls == []
 
@@ -584,7 +586,7 @@ def test_the_script_imports_only_the_standard_library():
 @pytest.mark.parametrize(
     ("extra", "exit_code", "stdout"),
     [
-        ({}, 0, "::warning::monitor push: nothing sent: NTFY_TOPIC is not set\n"),
+        ({}, 1, "::warning::monitor push: nothing sent: NTFY_TOPIC is not set\n"),
         (
             {"MONITOR_PUSH_TEST": "true"},
             1,
@@ -644,10 +646,10 @@ def loopback():
 
 def test_the_real_transport_returns_statuses_and_never_follows_a_redirect(loopback):
     headers = {"Content-Type": "application/json"}
-    assert mp.urllib_post(f"{loopback}/200", b"{}", headers, 5.0) == 200
-    assert mp.urllib_post(f"{loopback}/500", b"{}", headers, 5.0) == 500
-    assert mp.urllib_post(f"{loopback}/429", b"{}", headers, 5.0) == 429
-    assert mp.urllib_post(f"{loopback}/redirect", b'{"a":1}', headers, 5.0) == 302
+    assert mp.urllib_post(f"{loopback}/200", b"{}", headers, 5.0)[0] == 200
+    assert mp.urllib_post(f"{loopback}/500", b"{}", headers, 5.0)[0] == 500
+    assert mp.urllib_post(f"{loopback}/429", b"{}", headers, 5.0)[0] == 429
+    assert mp.urllib_post(f"{loopback}/redirect", b'{"a":1}', headers, 5.0)[0] == 302
     assert _Handler.seen == [
         ("POST", "/200", b"{}"),
         ("POST", "/500", b"{}"),

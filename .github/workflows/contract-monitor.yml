@@ -8,16 +8,26 @@ name: Contract monitor
 # goldens. It runs on a schedule and on demand only, never on push or
 # pull_request, so it can never block a merge.
 #
-# Alerting is the run status and a push. The script exits non-zero when any check
-# FAILs, which fails this workflow; GitHub's own scheduled-workflow-failure
-# notifications are one channel, and in the NJ Transit republications of 2026-11-27,
-# 2026-12-02 and 2026-12-04 they did not once reach the operator in time
-# (docs/reviews/audit-2026-10-12.md). So the job's last step, which runs only when the
-# job has failed, pushes the run's FAIL lines to the operator's phone through ntfy
-# (backend/scripts/monitor_push.py; the design's Q5 (a), docs/design/static-refresh.md
-# 3.6). That push is the only automation here: no issue is opened and nothing is
-# written to the repository. The push can never change or hide the run's result, and
-# it holds the run open at most its step's two-minute timeout.
+# Alerting is the run status and two routes to the operator's phone. The script exits
+# non-zero when any check FAILs, which fails this workflow; GitHub's own
+# scheduled-workflow-failure notifications are one channel, and in the NJ Transit
+# republications of 2026-11-27, 2026-12-02 and 2026-12-04 they did not once reach the
+# operator in time (docs/reviews/audit-2026-10-12.md). So two steps at the end of the
+# job run only when it has failed:
+#   1. The push (backend/scripts/monitor_push.py; the design's Q5 (a),
+#      docs/design/static-refresh.md 3.6) sends the run's FAIL lines through ntfy.
+#   2. The fallback (backend/scripts/monitor_issue.py), only when the push step failed,
+#      opens a GitHub issue assigned to the repository's owner and mentioning them, which
+#      GitHub's phone app can push; while an alarm issue it opened is still open, it
+#      comments there instead. Run 495 (2026-12-06) is why: its push was refused, HTTP 429
+#      twice, because ntfy.sh allows each sending address 250 messages a day and the
+#      hosted runners share their addresses with other projects.
+# Those issues and comments are the only thing this workflow writes to the repository.
+# Neither step can change the run's result, since the job is already red when they
+# start, and each holds the run open at most its two-minute timeout. Three failures
+# reach neither route: a failed checkout (neither script is on the runner yet), a job
+# that fails before its first step runs (at "Set up job", or with no runner), and a
+# cancelled run, which is not a failed one.
 # WARNs never fail the run and are never pushed (they surface in the logs and the job
 # summary).
 
@@ -37,6 +47,10 @@ on:
         description: "Send a TEST push through ntfy and run NO checks: no upstream fetch and no mint. The run ends red on purpose, so that the push step runs."
         type: boolean
         default: false
+      issue_test:
+        description: "Open a TEST issue through the fallback and run NO checks: no upstream fetch, no mint and no ntfy push. The run ends red on purpose, so that the fallback runs."
+        type: boolean
+        default: false
 
 # A single scheduled monitor should never pile up: if a run is somehow still
 # going when the next fires, skip rather than stack.
@@ -44,8 +58,8 @@ concurrency:
   group: contract-monitor
   cancel-in-progress: false
 
-# Read-only: the monitor only fetches and reports. It needs no write access to
-# the repo, so it is granted none.
+# Read-only by default, for any job this file ever gains. The monitor job below is
+# granted one write on top, and says why.
 permissions:
   contents: read
 
@@ -78,20 +92,35 @@ jobs:
     # Both are safe, and neither can quietly check the real upstream without
     # credentials.
     environment: monitor
+    # contents: read is all the checks need: they fetch and report. issues: write is for
+    # the fallback (monitor_issue.py), which opens an issue, or comments on the open alarm
+    # issue, when the push did not reach the phone. The permission is the job token's, so
+    # a step handed that token holds it: the fallback maps it into its env, and
+    # setup-python takes it by default to download Python. Nothing here can push code,
+    # change a branch or touch a release, and the token ends with the job.
+    permissions:
+      contents: read
+      issues: write
     steps:
+      # No copy of the job's token left in .git/config: nothing after checkout runs git,
+      # and with issues: write on the token a copy on disk is one more place for whatever
+      # the lock install or the monitor runs to find it.
       - uses: actions/checkout@v7
-      # A PUSH TEST FAILS HERE ON PURPOSE. The push step below runs only on a failed
-      # job, so the one way to see it work in the real job, with the real secret and
-      # the real runner, without a real failure, is a failure made for it. This sits
-      # before anything that fetches or mints, and the three steps after it carry
-      # `!inputs.push_test` as well, so no check runs even if this step is moved.
-      - name: Fail on purpose for a push test
-        if: ${{ inputs.push_test }}
+        with:
+          persist-credentials: false
+      # A PUSH OR ISSUE TEST FAILS HERE ON PURPOSE. The alarm steps below run only on a
+      # failed job, so the one way to see them work in the real job, with the real
+      # secrets and the real runner, without a real failure, is a failure made for them.
+      # This sits before anything that fetches or mints, and the three steps after it
+      # carry `!inputs.push_test && !inputs.issue_test` as well, so no check runs even if
+      # this step is moved.
+      - name: Fail on purpose for a push or issue test
+        if: ${{ inputs.push_test || inputs.issue_test }}
         run: |
-          echo "push_test is ticked: this step fails on purpose so that the push step runs, and no check runs in this run"
+          echo "push_test or issue_test is ticked: this step fails on purpose so that the alarm steps run, and no check runs in this run"
           exit 1
       - uses: actions/setup-python@v7
-        if: ${{ !inputs.push_test }}
+        if: ${{ !inputs.push_test && !inputs.issue_test }}
         with:
           # Matches the runtime pinned in nixpacks.toml and ci.yml, so the monitor
           # decodes with the same Python the deployment runs.
@@ -99,10 +128,10 @@ jobs:
       # requirements-lock.txt is the exact pinned runtime set Railway deploys, so the
       # monitor exercises the same decoder library versions as production. No dev
       # deps: this job runs the script, not the test suite.
-      - if: ${{ !inputs.push_test }}
+      - if: ${{ !inputs.push_test && !inputs.issue_test }}
         run: pip install -r backend/requirements-lock.txt
       - name: Run contract monitor
-        if: ${{ !inputs.push_test }}
+        if: ${{ !inputs.push_test && !inputs.issue_test }}
         working-directory: backend
         env:
           # Repository variable holding the deployment base URL, or the full
@@ -153,17 +182,20 @@ jobs:
           # njt_mint_permitted reads beside GITHUB_EVENT_NAME and GITHUB_RUN_ATTEMPT.
           # Empty on a scheduled run, which mints without it; a re-run never mints.
           MONITOR_NJT_MINT: ${{ inputs.njt_mint }}
-          # Where the monitor leaves its FAILs for the push step below, which reads the
-          # same path. runner.temp is emptied for every job, so a file there was written
+          # Where the monitor leaves its FAILs for the two alarm steps below, which read
+          # the same path. runner.temp is emptied for every job, so a file there was written
           # by this run's monitor or does not exist.
           MONITOR_PUSH_FILE: ${{ runner.temp }}/monitor-push.json
         run: python scripts/contract_monitor.py
-      # THE PUSH (the design's Q5 (a)). Last, and only when the job has failed: a FAIL,
-      # a step after checkout and before the monitor that failed, or a push test. continue-on-error and the
-      # timeout are rule 3 of its brief, that a push which cannot be sent never changes,
-      # hides or delays the run's result: the job is already red when this starts and
-      # stays exactly that red, and a step inside the job can only hold the run open
-      # until it ends, which the timeout bounds at two minutes.
+      # THE PUSH (the design's Q5 (a)). Only when the job has failed: a FAIL, a step
+      # after checkout and before the monitor that failed, or a push or issue test. The
+      # job is already red when this starts and stays exactly that red, so this step
+      # cannot change or hide the run's result, and it has no continue-on-error: a push
+      # that was not delivered shows red here, which is what a reader of the run should
+      # see and what runs the fallback below. (Run 495's push step read green while it
+      # sent nothing.) A step inside the job can only hold the run open until it ends,
+      # which the timeout bounds at two minutes: two attempts at most, the second after
+      # the server's Retry-After when that is 30 s or less, or 5 s when it names none.
       #
       # Plain python3, whichever the PATH holds: setup-python's when that step ran, the
       # runner image's own when it did not. The script imports only the standard
@@ -173,13 +205,40 @@ jobs:
       # ONE SECRET and no other. NTFY_TOPIC is a REPOSITORY secret, set by hand; on
       # ntfy.sh every topic is public and its name is its only protection, so it is never
       # written in this repository, a log, a pull request or a commit message. When it is
-      # unset (a fork, or before it exists) the step prints a warning and sends nothing.
+      # unset or blank the step prints a warning, sends nothing and fails, so the fallback
+      # still runs: a deleted secret must not silence both routes. An issue test
+      # (MONITOR_ISSUE_TEST) sends nothing and fails this step too, so the fallback runs
+      # exactly as it does after a push ntfy refused.
       - name: Push the failure to ntfy
+        id: push
         if: ${{ failure() }}
-        continue-on-error: true
         timeout-minutes: 2
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           MONITOR_PUSH_FILE: ${{ runner.temp }}/monitor-push.json
           MONITOR_PUSH_TEST: ${{ inputs.push_test }}
+          MONITOR_ISSUE_TEST: ${{ inputs.issue_test }}
         run: python3 backend/scripts/monitor_push.py
+      # THE FALLBACK, when the push above was not delivered: its outcome is failure after
+      # a refusal, no response, no topic or one unusable, its timeout, or an issue test.
+      # It opens a GitHub issue assigned to the repository's owner, whose body mentions
+      # them and holds the run's FAIL lines and link; while an alarm issue it opened is
+      # still open, it comments there instead. Ben chose this over a paid ntfy plan on
+      # 2026-12-06. Plain python3 and the standard library only, as the push, for the
+      # same reason. The job is already red, so this step changes nothing about the
+      # result either, and a red step here means nothing reached the phone by either route.
+      #
+      # THE JOB'S TOKEN and no other secret: GITHUB_TOKEN, with the job's issues: write.
+      # Not NTFY_TOPIC, since this step posts only to GitHub, and neither NJ Transit's
+      # credentials nor the bus key, which it has no use for. The token is GitHub's own,
+      # needs no setup, ends with the job, and its allowance is per repository, not per
+      # runner address, so it does not share the push's failure.
+      - name: Open an issue when the push was not delivered
+        if: ${{ failure() && steps.push.outcome == 'failure' }}
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MONITOR_PUSH_FILE: ${{ runner.temp }}/monitor-push.json
+          MONITOR_PUSH_TEST: ${{ inputs.push_test }}
+          MONITOR_ISSUE_TEST: ${{ inputs.issue_test }}
+        run: python3 backend/scripts/monitor_issue.py

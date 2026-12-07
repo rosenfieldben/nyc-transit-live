@@ -945,6 +945,11 @@ def main_script() -> int:
         f"{cc['outcome']} {cc['error']!r} {c['after_c']}",
     )
     check(
+        "AFTER: C's refusal judged nothing, so its interlock_counts read null, not B's",
+        cc["interlock_counts"] is None,
+        str(cc["interlock_counts"]),
+    )
+    check(
         "AFTER: the clock crosses B's last service day and a check runs at once, `validity`, "
         "before the timer's next tick, and adopts D",
         (d["trigger"], d["outcome"], d["held_content"]) == ("validity", "promoted", content["D"])

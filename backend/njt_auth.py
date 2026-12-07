@@ -1084,12 +1084,13 @@ class TokenCache:
         """The token the pollers are being served, for a static refresh to post once, or
         None when there is none to borrow. NEVER MINTS (the design's 3.4).
 
-        WHAT "BEING SERVED" MEANS is what get() would hand a poller now without a POST of
-        its own: the live token, under MAX_TOKEN_AGE_S (_live_token); or, while a hold
-        runs, the held token whatever its age (_serve_through_cooldown), since the pollers
-        use that one throughout the hold and borrowing it mints nothing (5.1 item 25,
-        reversed). Outside a hold an over-age token is not borrowed: the next poll re-mints
-        it, as it would anyway, and the refresh borrows the new one after that poll.
+        WHAT "BEING SERVED" MEANS, in the design's words (3.4): the token _live_token
+        returns, under MAX_TOKEN_AGE_S, outside a hold; and while a hold runs the held
+        token whatever its age (_serve_through_cooldown), since the pollers use that one
+        throughout the hold and borrowing it mints nothing (5.1 item 25, reversed). Outside
+        a hold an over-age token is not borrowed. The next poll's get() re-mints it, or,
+        with the day's allowance spent, starts the allowance hold and serves it; either
+        way the refresh borrows what that poll leaves, after the poll.
 
         A PURE READ, like cooldown_remaining(): no lock, no allowance spent, no mint
         counted, and the freshness bookkeeping (_fresh, _unconfirmed) untouched, so a

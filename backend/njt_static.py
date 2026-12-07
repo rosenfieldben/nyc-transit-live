@@ -110,7 +110,7 @@ import zipfile
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO
 
@@ -669,9 +669,20 @@ class ServiceCalendar:
         )
 
     def first_day(self) -> str | None:
-        """The first day any service is scheduled: the generation's `service_from`."""
-        starts = [start for start, _end, days, _removed in self.weekly if any(days)]
-        return min([*self.added, *starts], default=None)
+        """The first day any service is scheduled: the generation's `service_from`. For a
+        weekly pattern that is the first day of its range on one of its weekdays and not
+        among its removals, the first day runs_on() answers yes for, not its start_date."""
+        days = list(self.added)
+        for start, end, flags, removed in self.weekly:
+            day = datetime.strptime(start, "%Y%m%d").date()
+            last = datetime.strptime(end, "%Y%m%d").date()
+            while day <= last:
+                stamp = day.strftime("%Y%m%d")
+                if flags[day.weekday()] and stamp not in removed:
+                    days.append(stamp)
+                    break
+                day += timedelta(days=1)
+        return min(days, default=None)
 
 
 def service_calendar(zf: zipfile.ZipFile) -> ServiceCalendar:

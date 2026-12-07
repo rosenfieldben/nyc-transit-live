@@ -840,6 +840,7 @@ async def test_a_refused_check_of_the_held_content_leaves_the_hold_and_of_anothe
     clock = Clock(TU_NOW + 60)
     await _hold(app, record, clock, e_raw)
     held = (record.held_back_since, record.held_back_content)
+    assert record.interlock_counts["candidate"]["joined"] == 0, "the hold judged"
     assert live.calendar.runs_on("20260902")
 
     clock.now = noon("20260902")
@@ -849,6 +850,7 @@ async def test_a_refused_check_of_the_held_content_leaves_the_hold_and_of_anothe
         "invalid archive: schedules no service today (20260902)"
     )
     assert (record.held_back_since, record.held_back_content) == held
+    assert record.interlock_counts is None, "a refusal judged nothing (the third ruling)"
 
     other = members()
     other["stops.txt"] = other["stops.txt"].split(b"\r\n", 1)[0] + b"\r\n"
@@ -858,6 +860,7 @@ async def test_a_refused_check_of_the_held_content_leaves_the_hold_and_of_anothe
     )
     assert outcome == "refused"
     assert (record.held_back_since, record.held_back_content) == (None, None)
+    assert record.interlock_counts is None
     assert record.consecutive_failures == 2
     assert app.state.static["njt"] is live, "a refusal never touches the live generation"
 
@@ -1226,6 +1229,10 @@ async def test_the_borrowed_post_confirms_nothing_invalidates_nothing_and_mints_
     drop it before any poll met the refusal); and neither sends a getToken POST."""
     clock = MonoClock()
     cache = await _cache_with_a_token(clock)
+    # THE PROCESS'S CACHE IS THIS ONE. The door takes no cache argument, so a confirm or an
+    # invalidate added to it could reach only njt_auth.TOKEN_CACHE; a cache of the test's
+    # own, unseen by the door, would hold whatever the door did.
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", cache)
     configure_njt(monkeypatch)
     posted: list[str] = []
     answers = {"getGTFS": (200, b"PK body")}
@@ -1324,6 +1331,15 @@ def test_memory_is_read_from_proc_and_null_without_it(tmp_path):
     status.write_text("Name:\tpython\nVmHWM:\t  310272 kB\nVmRSS:\t  301056 kB\n", encoding="ascii")
     assert static_refresh.read_memory(status) == {"vm_rss_kb": 301056, "vm_hwm_kb": 310272}
     assert static_refresh.read_memory(tmp_path / "absent") == {"vm_rss_kb": None, "vm_hwm_kb": None}
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="Linux's /proc only")
+def test_memory_is_numbers_where_proc_exists():
+    """Where /proc/self/status exists, as on Railway and on CI's runner, the reading is
+    numbers: a resident set and a high-water mark at or above it (Q6)."""
+    memory = static_refresh.read_memory()
+    assert isinstance(memory["vm_rss_kb"], int) and memory["vm_rss_kb"] > 0
+    assert isinstance(memory["vm_hwm_kb"], int) and memory["vm_hwm_kb"] >= memory["vm_rss_kb"]
 
 
 async def test_each_check_that_builds_publishes_its_memory(live):
@@ -1478,3 +1494,325 @@ async def test_the_worker_loop_runs_a_due_check_and_promotes(tmp_path, live, mon
         candidate_raw
     )
     assert created == []
+
+
+# ---------------------------------------------------------------------------
+# The review round (the adversarial review at 487a9ab)
+# ---------------------------------------------------------------------------
+
+
+def _full_disk(_raw):
+    raise OSError(28, "No space left on device")
+
+
+async def test_a_fault_writing_the_stage_is_a_failed_check_that_waits_for_its_timer(
+    live, monkeypatch
+):
+    """A FULL DATA DIRECTORY. The stage write raising after a changed download is this
+    check's `failed`, with its reason, counted, and its next check at its timer: on
+    /api/status, where before it was on no field and every decode downloaded again."""
+    monkeypatch.setattr(static_refresh, "_write_stage", _full_disk)
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(clock, body=archive(retitled()))
+    )
+    assert outcome == "failed"
+    assert record.last_refresh_error == "the check could not finish: OSError"
+    assert (record.consecutive_failures, record.next_check_at) == (1, clock.now + PERIOD)
+    assert static_shared.archive_status()["njt"]["last_download_error"] == (
+        "the check could not finish: OSError"
+    )
+    assert app.state.static["njt"] is live
+
+
+async def test_a_stage_write_cut_short_leaves_no_partial_file(tmp_path, live, monkeypatch):
+    """The real _write_stage, its write failing after 1,000 bytes as a full volume does:
+    no partial stage is left in the cache's directory, where each try left one."""
+    real = static_refresh.tempfile.NamedTemporaryFile
+
+    def cut_short(*args, **kwargs):
+        handle = real(*args, **kwargs)
+
+        def write(data):
+            handle.file.write(data[:1000])
+            raise OSError(28, "No space left on device")
+
+        handle.write = write
+        return handle
+
+    monkeypatch.setattr(static_refresh.tempfile, "NamedTemporaryFile", cut_short)
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    for _ in range(3):
+        outcome = await static_refresh.check_njt(
+            app, record, "timer", io_for(clock, body=archive(retitled()))
+        )
+        assert outcome == "failed"
+    assert sorted(path.name for path in (tmp_path / "cache").iterdir()) == []
+    assert record.consecutive_failures == 3
+
+
+async def test_a_fault_after_the_stage_is_failed_and_unlinks_it(tmp_path, live, monkeypatch):
+    """A fault past the stage (the interlock's decode raising): `failed`, and the stage the
+    check wrote is gone."""
+
+    def broken(*_args):
+        raise RuntimeError("a bug in the decode")
+
+    monkeypatch.setattr(static_refresh, "_judge", broken)
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(clock, body=archive(retitled()))
+    )
+    assert (outcome, record.last_refresh_error) == (
+        "failed",
+        "the check could not finish: RuntimeError",
+    )
+    assert sorted(path.name for path in (tmp_path / "cache").iterdir()) == []
+    assert app.state.static["njt"] is live
+
+
+async def test_the_worker_sleeps_a_fault_out_whatever_decodes_come(live, monkeypatch):
+    """A FAULT THE CHECK DOES NOT RECORD (a bug in the worker's own path) is slept out for
+    IDLE_AFTER_ERROR_S: twenty trains decodes, which wake a deferred check, do not cut the
+    sleep short and start no second check."""
+    app = world(live)
+    clock = Clock(TU_NOW + 60)
+    slept: list[float] = []
+    never = asyncio.Event()
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        await never.wait()
+
+    io = io_for(clock, body=archive())
+    io.sleep = sleep
+    worker = static_refresh.RefreshWorker(app, io)
+    worker.cold_start_promoted(live, None)
+    clock.now = worker.njt.next_check_at
+    checks: list[str] = []
+
+    async def broken(_app, _record, trigger, _io):
+        checks.append(trigger)
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(static_refresh, "check_njt", broken)
+    runner = asyncio.create_task(worker.run())
+    try:
+        for _ in range(20):
+            worker.note_njt_decode()
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert (checks, slept) == (["timer"], [60.0])
+
+
+async def test_a_crossing_that_comes_during_a_deferral_is_answered_by_its_rerun(live):
+    """ONE CHECK FOR ONE CROSSING. A timer check deferred an hundred seconds before the
+    past crossing, re-run ten seconds after it once a token is there: that re-run is the
+    crossing's check, `validity`, one getGTFS POST, and the next is the timer's."""
+    app = world(live)
+    past = static_refresh.validity_crossings("20270501")["past"]
+    clock = Clock(past - PERIOD - 100)
+    posts: list = []
+    token: dict = {"value": None}
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=archive(), posts=posts))
+    worker.io.borrow = lambda: token["value"]
+    worker.cold_start_promoted(live, None)
+    clock.now = past - 100
+    assert worker.next_action() == (past - 100, "timer")
+    assert await worker.check("timer") == "deferred"
+    clock.now = past + 10
+    assert worker.next_action() is None, "nothing to borrow yet"
+    token["value"] = njt_auth.BorrowedToken("tok-1", 1)
+    assert worker.next_action() == (past + 10, "validity")
+    assert await worker.check("validity") == "unchanged"
+    assert worker.next_action() == (past + 10 + PERIOD, "timer"), "the crossing answered once"
+    assert len(posts) == 1
+
+
+async def test_a_refused_token_holds_the_worker_loop_to_one_post_and_the_loop_yields(live):
+    """THE GUARD IN next_action, through the worker's own loop (Q18): getGTFS refuses the
+    borrowed token; twenty decodes later it has been posted once, and the loop turned about
+    once a decode. Without the guard the loop re-ran the check, which defers without an
+    await, and never yielded: the process stopped serving."""
+    app = world(live)
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    refused = njt_auth.NjtTokenRefused("NJ Transit refused the borrowed token (HTTP 500)")
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=refused, posts=posts))
+    worker.cold_start_promoted(live, None)
+    clock.now = worker.njt.next_check_at
+    turns = [0]
+    real_next_action = worker.next_action
+
+    def counted():
+        turns[0] += 1
+        if turns[0] > 10_000:
+            raise RuntimeError("the worker re-evaluated 10,000 times without yielding")
+        return real_next_action()
+
+    worker.next_action = counted
+    runner = asyncio.create_task(worker.run())
+    try:
+        for _ in range(20):
+            worker.note_njt_decode()
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert len(posts) == 1
+    assert (worker.njt.last_check, worker.njt.waiting) == ("deferred", "mint")
+    assert turns[0] < 100, f"{turns[0]} turns of the loop for 20 decodes"
+
+
+async def test_a_token_of_another_mint_is_posted_with_no_decode_to_wake_the_worker(
+    live, monkeypatch
+):
+    """Q18's "once the pollers are served a token of a different mint", with the trains
+    poll decoding nothing (getTripUpdates failing): the worker reads the cache again each
+    MINT_RECHECK_S and posts the new token, where it slept until a decode."""
+    monkeypatch.setattr(static_refresh, "MINT_RECHECK_S", 0.02)
+    app = world(live)
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    answers: list = [njt_auth.NjtTokenRefused("refused"), archive()]
+    token = {"value": njt_auth.BorrowedToken("tok-1", 1)}
+
+    async def fetch(borrowed):
+        posts.append(borrowed)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    io = io_for(clock)
+    io.fetch = fetch
+    io.borrow = lambda: token["value"]
+    worker = static_refresh.RefreshWorker(app, io)
+    worker.cold_start_promoted(live, None)
+    clock.now = worker.njt.next_check_at
+    runner = asyncio.create_task(worker.run())
+    try:
+        for _ in range(200):
+            if posts:
+                break
+            await asyncio.sleep(0.01)
+        token["value"] = njt_auth.BorrowedToken("tok-2", 2)  # re-minted; no decode
+        for _ in range(200):
+            if worker.njt.last_check == "unchanged":
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert [borrowed.token for borrowed in posts] == ["tok-1", "tok-2"]
+    assert worker.njt.last_check == "unchanged"
+
+
+async def test_a_refused_check_after_a_promotion_publishes_null_counts(live):
+    """The third ruling after a promotion: the promotion's counts are its own two decodes,
+    and a refusal after it judged nothing, so null."""
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    assert (
+        await static_refresh.check_njt(
+            app, record, "timer", io_for(clock, body=archive(retitled()))
+        )
+        == "promoted"
+    )
+    assert record.interlock_counts["trip_updates"] is not None
+    other = members()
+    other["stops.txt"] = other["stops.txt"].split(b"\r\n", 1)[0] + b"\r\n"
+    clock.advance(PERIOD)
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(clock, body=archive(other))
+    )
+    assert (outcome, record.interlock_counts) == ("refused", None)
+
+
+def test_service_from_is_the_first_day_a_weekly_pattern_runs():
+    """service_from for the weekly shape: a Saturdays-only pattern from Monday 20261130 with
+    Saturday 20261205 removed first runs on 20261212, which runs_on agrees with; added days
+    and a pattern starting on its own weekday read as before."""
+    saturdays = (False, False, False, False, False, True, False)
+    calendar = njt_static.ServiceCalendar(
+        added=frozenset(),
+        weekly=(("20261130", "20270501", saturdays, frozenset({"20261205"})),),
+    )
+    assert calendar.first_day() == "20261212"
+    assert [calendar.runs_on(day) for day in ("20261130", "20261205", "20261212")] == [
+        False,
+        False,
+        True,
+    ]
+    assert (
+        njt_static.ServiceCalendar(
+            added=frozenset({"20261201"}),
+            weekly=(("20261205", "20270501", saturdays, frozenset()),),
+        ).first_day()
+        == "20261201"
+    )
+    assert (
+        njt_static.ServiceCalendar(
+            added=frozenset(), weekly=(("20261205", "20270501", saturdays, frozenset()),)
+        ).first_day()
+        == "20261205"
+    )
+    assert (
+        njt_static.ServiceCalendar(
+            added=frozenset(), weekly=(("20261130", "20261204", saturdays, frozenset()),)
+        ).first_day()
+        is None
+    ), "a pattern none of whose days falls on its weekdays schedules nothing"
+
+
+async def test_a_behind_run_held_under_another_generation_ends_at_the_swap(
+    njt_world, live, monkeypatch
+):
+    """4.3's live-state rule, the poller's half: a run held under generation A says nothing
+    about B. A decode under A carries A's run on; the first decode under B starts from none."""
+
+    async def post(url, form=None, **_kwargs):
+        return TU
+
+    monkeypatch.setattr(njt_auth, "njt_post", post)
+    monkeypatch.setattr(app_module, "fetch_njt_trains", njt_feed.fetch_njt_trains)
+    seen: list = []
+    real_behind_run = njt_feed.behind_run
+
+    def spy(run, report, now):
+        seen.append(run)
+        return real_behind_run(run, report, now)
+
+    monkeypatch.setattr(njt_feed, "behind_run", spy)
+    run = njt_feed.BehindRun(since=TU_NOW - 900, latest=TU_NOW - 20)
+    njt_world.state.njt_behind_run = run
+    njt_world.state.njt_rows_generation = live
+    await pollers._refresh_njt(njt_world, None)
+    static_refresh.assign_njt(njt_world, _renamed_stations(live), now=TU_NOW)
+    njt_world.state.njt_behind_run = run
+    await pollers._refresh_njt(njt_world, None)
+    assert seen == [run, None]
+
+
+def test_healthz_names_no_behind_run_held_under_another_generation(live):
+    """4.3's live-state rule, /healthz's half: a run whose rows were decoded under another
+    generation names a schedule the process no longer holds, so it is no run."""
+    from routes import status as status_routes
+
+    run = njt_feed.BehindRun(since=1.0, latest=2.0)
+    b = _renamed_stations(live)
+    state = types.SimpleNamespace(static={"njt": b}, njt_behind_run=run, njt_rows_generation=live)
+    assert status_routes._njt_behind_run(state) is None
+    state.njt_rows_generation = b
+    assert status_routes._njt_behind_run(state) is run

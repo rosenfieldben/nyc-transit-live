@@ -95,9 +95,17 @@ VALIDITY_BAND_DAYS = 30
 # production, whose first timer tick is six hours after it.
 SETTLE_POLL_S = 1.0
 
-# After an error nothing expected (a bug in this module), how long the worker waits before
-# it looks again, so a fault that repeats cannot spin the loop.
+# After an error nothing expected (a bug in this module), how long the worker sleeps before
+# it looks again, so a fault that repeats cannot spin the loop. A plain sleep: the trains
+# poll's decode, every 20 s, must not cut it short.
 IDLE_AFTER_ERROR_S = 60.0
+
+# While a check is deferred on a refused token, how often the worker reads the cache again
+# for a token of another mint (Q18). The decode that wakes it is not the only way one is
+# served: while getTripUpdates fails the trains poll decodes nothing, and the token its
+# re-mint or the alerts poll's leaves in the cache would otherwise wait for a decode that
+# may not come. borrow() is a pure read, so this sends nothing.
+MINT_RECHECK_S = 60.0
 
 # The six outcomes of a check (3.2's table; Q18 and Q21).
 UNCHANGED = "unchanged"
@@ -458,8 +466,14 @@ def _write_stage(raw: bytes) -> Path:
     handle = tempfile.NamedTemporaryFile(
         dir=dest.parent, prefix=f"{dest.stem}.refresh.", suffix=".part", delete=False
     )
-    with handle:
-        handle.write(raw)
+    try:
+        with handle:
+            handle.write(raw)
+    except BaseException:
+        # A write cut short (a full or read-only volume) leaves no partial file behind: the
+        # check that called this never holds a path to unlink.
+        Path(handle.name).unlink(missing_ok=True)
+        raise
     return Path(handle.name)
 
 
@@ -512,77 +526,25 @@ async def check_njt(
         return done(FAILED, error=describe_failure(exc))
     record.refused_token = None
 
-    content = await asyncio.to_thread(static_shared.archive_content_digest, raw)
-    if content is not None and content == live.identity.content:
-        # THE SAME PUBLICATION, whatever its bytes (3.1): nothing is gated or built, and
-        # trailing bytes after an archive the process already serves change nothing (Q13
-        # is a refusal of a CHANGED download, 4.1).
-        return done(UNCHANGED)
-
-    # Q25: no build beside the cold start's loads.
-    while not cold_start_settled(app.state):
-        await io.sleep(SETTLE_POLL_S)
-
-    stage = await asyncio.to_thread(_write_stage, raw)
+    stage: Path | None = None
     try:
         try:
-            degraded = await asyncio.to_thread(
-                njt_static.refresh_gates, stage, raw, live, now=io.clock()
-            )
-        except StaticValidationError as exc:
-            static_shared._record(NJT, promoted=False, error=describe_failure(exc))
-            return done(REFUSED, error=describe_failure(exc), content=content)
-        before = io.memory()
-        try:
-            candidate = await asyncio.to_thread(
-                njt_static.build_njt_generation, stage, degraded_members=degraded, clock=io.clock
-            )
-        except Exception as exc:  # noqa: BLE001 - a builder that raises is a refusal (3.1, 3.3)
-            record.last_build_memory = build_memory(before, io.memory())
-            static_shared._record(NJT, promoted=False, error=describe_failure(exc))
-            return done(REFUSED, error=describe_failure(exc), content=content)
-        record.last_build_memory = build_memory(before, io.memory())
-        if not candidate.stops:
-            error = "invalid archive: the build serves no station"
+            decision = await _decide(app, record, raw, live, io)
+            if isinstance(decision, _Ended):
+                return done(decision.outcome, **decision.fields)
+            stage = decision.stage
+        except Exception as exc:  # noqa: BLE001 - see below
+            # A FAULT AFTER THE DOWNLOAD that no gate names (a full or read-only data
+            # directory writing the stage, a bug): this check's `failed`, recorded like
+            # any other (3.3, 4.2), so next_check_at moves on to the timer and the fault is
+            # on /api/status. Left to the worker's loop it went unrecorded, and every
+            # decode that woke the loop downloaded the archive again.
+            logger.exception("NJ Transit static check (%s): fault after the download", trigger)
+            error = f"the check could not finish: {describe_failure(exc)}"
             static_shared._record(NJT, promoted=False, error=error)
-            return done(REFUSED, error=error, content=content)
+            return done(FAILED, error=error)
 
-        # THE INTERLOCK (Q21), on the body the trains poll kept, taken NOW, after the
-        # download and the build (the rulings' item 4).
-        body = getattr(app.state, "njt_trip_update_body", None)
-        taken_at = io.clock()
-        if njt_feed.interlock_body_is_usable(body, taken_at, io.max_body_age_s):
-            assert body is not None
-            judged = await asyncio.to_thread(_judge, body, live, candidate)
-            counts = {
-                "trip_updates": judged[0],
-                "live": njt_feed.interlock_counts(judged[1]),
-                "candidate": njt_feed.interlock_counts(judged[2]),
-            }
-            hold = njt_feed.holds_candidate_back(judged[1], judged[2])
-            neither = njt_feed.neither_can_judge(judged[1], judged[2])
-        else:
-            counts = {"trip_updates": None, "live": None, "candidate": None}
-            hold = False
-            neither = True
-        if hold:
-            return done(HELD_BACK, error=TRAINS_NOT_ON_IT, content=content, counts=counts)
-        if neither:
-            bounded = (
-                record.held_back_content == content
-                and record.held_back_since is not None
-                and taken_at - record.held_back_since >= NJT_PERIOD_S
-            )
-            if not bounded:
-                return done(
-                    HELD_BACK,
-                    error=TRAINS_NOT_ON_IT,
-                    content=content,
-                    counts=counts,
-                    neither_could_judge=True,
-                )
-
-        promoted = assign_njt(app, candidate, now=io.clock())
+        promoted = assign_njt(app, decision.candidate, now=io.clock())
         mark_crossings_passed(record, promoted, promoted.identity.promoted_at or 0.0)
         static_shared._record(NJT, promoted=True, degraded=promoted.identity.degraded_members)
         try:
@@ -593,9 +555,107 @@ async def check_njt(
             logger.warning(
                 "NJ Transit refresh promoted, but the cache file was not replaced (%s)", exc
             )
-        return done(PROMOTED, content=content, counts=counts)
+        return done(PROMOTED, content=decision.content, counts=decision.counts)
     finally:
-        stage.unlink(missing_ok=True)
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class _Ended:
+    """A check that ended short of a promotion, with what finish() records of it."""
+
+    outcome: str
+    fields: dict
+
+
+@dataclass(frozen=True)
+class _Promote:
+    """A candidate that passed every gate and the interlock, staged and built."""
+
+    stage: Path
+    candidate: NjtGeneration
+    content: str | None
+    counts: dict
+
+
+async def _decide(
+    app: FastAPI, record: ArchiveRefresh, raw: bytes, live: NjtGeneration, io: RefreshIO
+) -> _Ended | _Promote:
+    """Everything a check does between the download and the assignment: the content
+    comparison, Q25's settle, the stage, the gates, the build and the interlock. Returns
+    how the check ended, or the candidate to promote; a stage it wrote and does not hand
+    back is unlinked here."""
+    content = await asyncio.to_thread(static_shared.archive_content_digest, raw)
+    if content is not None and content == live.identity.content:
+        # THE SAME PUBLICATION, whatever its bytes (3.1): nothing is gated or built, and
+        # trailing bytes after an archive the process already serves change nothing (Q13
+        # is a refusal of a CHANGED download, 4.1).
+        return _Ended(UNCHANGED, {})
+
+    # Q25: no build beside the cold start's loads.
+    while not cold_start_settled(app.state):
+        await io.sleep(SETTLE_POLL_S)
+
+    stage = await asyncio.to_thread(_write_stage, raw)
+    handed_back = False
+    try:
+        try:
+            degraded = await asyncio.to_thread(
+                njt_static.refresh_gates, stage, raw, live, now=io.clock()
+            )
+        except StaticValidationError as exc:
+            static_shared._record(NJT, promoted=False, error=describe_failure(exc))
+            return _Ended(REFUSED, {"error": describe_failure(exc), "content": content})
+        before = io.memory()
+        try:
+            candidate = await asyncio.to_thread(
+                njt_static.build_njt_generation, stage, degraded_members=degraded, clock=io.clock
+            )
+        except Exception as exc:  # noqa: BLE001 - a builder that raises is a refusal (3.1, 3.3)
+            record.last_build_memory = build_memory(before, io.memory())
+            static_shared._record(NJT, promoted=False, error=describe_failure(exc))
+            return _Ended(REFUSED, {"error": describe_failure(exc), "content": content})
+        record.last_build_memory = build_memory(before, io.memory())
+        if not candidate.stops:
+            error = "invalid archive: the build serves no station"
+            static_shared._record(NJT, promoted=False, error=error)
+            return _Ended(REFUSED, {"error": error, "content": content})
+
+        # THE INTERLOCK (Q21), on the body the trains poll kept, taken NOW, after the
+        # download and the build (the rulings' item 4).
+        body = getattr(app.state, "njt_trip_update_body", None)
+        taken_at = io.clock()
+        if njt_feed.interlock_body_is_usable(body, taken_at, io.max_body_age_s):
+            assert body is not None
+            judged = await asyncio.to_thread(_judge, body, live, candidate)
+            counts: dict = {
+                "trip_updates": judged[0],
+                "live": njt_feed.interlock_counts(judged[1]),
+                "candidate": njt_feed.interlock_counts(judged[2]),
+            }
+            hold = njt_feed.holds_candidate_back(judged[1], judged[2])
+            neither = njt_feed.neither_can_judge(judged[1], judged[2])
+        else:
+            counts = {"trip_updates": None, "live": None, "candidate": None}
+            hold = False
+            neither = True
+        held = {"error": TRAINS_NOT_ON_IT, "content": content, "counts": counts}
+        if hold:
+            return _Ended(HELD_BACK, held)
+        if neither:
+            bounded = (
+                record.held_back_content == content
+                and record.held_back_since is not None
+                and taken_at - record.held_back_since >= NJT_PERIOD_S
+            )
+            if not bounded:
+                return _Ended(HELD_BACK, {**held, "neither_could_judge": True})
+        handed_back = True
+        return _Promote(stage, candidate, content, counts)
+    finally:
+        if not handed_back:
+            stage.unlink(missing_ok=True)
 
 
 def _judge(
@@ -623,7 +683,8 @@ class RefreshWorker:
 
     It sleeps until the next thing due, the timer or a rung (next_check_at) or the live
     generation's next validity crossing, or until something it waits on happens: the trains
-    poll's decode (note_njt_decode), which is what a deferred check waits for. It never
+    poll's decode (note_njt_decode), which is what a deferred check waits for, and while a
+    refused token is waited out also a fresh read of the cache each MINT_RECHECK_S. It never
     starts a task of its own: each check is awaited to its end before the next is chosen.
     """
 
@@ -662,15 +723,19 @@ class RefreshWorker:
         if generation is None or record.last_checked_at is None:
             return None
         now = self.io.clock()
+        crossing = next_validity_crossing(record, generation)
+        due_crossing = crossing is not None and crossing <= now
         if record.waiting is not None:
             borrowed = self.io.borrow()
             if borrowed is None:
                 return None
             if record.waiting == "mint" and borrowed == record.refused_token:
                 return None
-            return now, record.next_trigger
-        crossing = next_validity_crossing(record, generation)
-        if crossing is not None and crossing <= now:
+            # A crossing that came during the wait is answered by this same re-run, labelled
+            # `validity`, as a crossing due with the timer is: re-run as the timer, it would
+            # leave the crossing unfired and a second download would follow at once.
+            return now, VALIDITY if due_crossing else record.next_trigger
+        if due_crossing:
             return now, VALIDITY
         options = []
         if record.next_check_at is not None:
@@ -703,7 +768,7 @@ class RefreshWorker:
             try:
                 action = self.next_action()
                 if action is None:
-                    await self._wait(None)
+                    await self._wait(MINT_RECHECK_S if self.njt.waiting == "mint" else None)
                     continue
                 due, trigger = action
                 delay = due - self.io.clock()
@@ -718,7 +783,7 @@ class RefreshWorker:
                 # very defect this module exists to remove, so a fault is logged and waited
                 # out instead.
                 logger.exception("NJ Transit static refresh: unexpected error; continuing")
-                await self._wait(IDLE_AFTER_ERROR_S)
+                await self.io.sleep(IDLE_AFTER_ERROR_S)
 
 
 def njt_archive_entry(state: object, recorded: dict | None) -> dict | None:

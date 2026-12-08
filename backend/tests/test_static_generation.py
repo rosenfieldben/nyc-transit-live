@@ -77,19 +77,37 @@ def members() -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in sorted(GTFS.glob("*.txt"))}
 
 
-def archive(parts: dict[str, bytes] | None = None, *, duplicate: str | None = None) -> bytes:
+def archive(
+    parts: dict[str, bytes] | None = None,
+    *,
+    duplicate: str | None = None,
+    shared_header: str | None = None,
+) -> bytes:
     """A deflated zip of `parts` (the fixture by default), every member dated alike so two
-    builds of one member set are the same bytes. `duplicate` names a member written twice,
-    the second copy last, as zipfile's lookup reads it."""
+    builds of one member set are the same bytes.
+
+    `duplicate` names a member written twice as TWO WHOLE ENTRIES, each with its own local
+    header and data, the second last, as zipfile's lookup reads it: every interpreter reads
+    both. `shared_header` names one whose two central-directory entries point at ONE local
+    header (the same ZipInfo written twice, its offset moved to the second copy), which
+    CPython 3.12.3's zipfile refuses to read as "Overlapped entries" and 3.12.13's reads
+    (Claude's pass on PR #163, change 5)."""
+
+    def entry(name: str) -> zipfile.ZipInfo:
+        info = zipfile.ZipInfo(name, date_time=(2026, 9, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        return info
+
     buf = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # zipfile warns on a duplicate name, which is the case
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for name, body in (parts or members()).items():
-                info = zipfile.ZipInfo(name, date_time=(2026, 9, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
+                info = entry(name)
                 zf.writestr(info, body)
                 if name == duplicate:
+                    zf.writestr(entry(name), body)
+                if name == shared_header:
                     zf.writestr(info, body)
     return buf.getvalue()
 
@@ -1026,6 +1044,24 @@ def _real_door(monkeypatch, served: bytes) -> list[str]:
     return posted
 
 
+async def _refused_in_a_refresh_and_cold(tmp_path, live, monkeypatch, raw: bytes):
+    """(the refresh's outcome, its error, the generation a cold start of the same bytes
+    promotes or None), the refresh over the real door: the live generation the same object
+    after it and 0 getToken POSTs from it."""
+    assert static_shared.archive_content_digest(raw) is not None, "its content is known"
+    posted = _real_door(monkeypatch, raw)
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60))
+    io.fetch = lambda token: njt_static.fetch_borrowed(token)
+    outcome = await static_refresh.check_njt(app, record, "timer", io)
+    assert app.state.static["njt"] is live
+    assert posted == ["getGTFS"], "0 getToken POSTs from the refresh"
+    cold = await _cold_start(tmp_path, monkeypatch, raw, TU_NOW + 60)
+    return outcome, record.last_refresh_error, cold
+
+
 @pytest.mark.parametrize(
     ("damage", "reason"),
     [
@@ -1039,29 +1075,57 @@ async def test_framing_a_cold_start_promotes_is_refused_in_a_refresh(
 ):
     """THE RULINGS' ITEMS 13 AND 14, AND Q13. In a refresh each is refused with its reason,
     its content known, the live generation the same object and 0 getToken POSTs; at a cold
-    start each is promoted as today (and the trailing bytes recorded in the identity)."""
+    start each is promoted as today (and the trailing bytes recorded in the identity). The
+    repeated name is two whole entries, which every interpreter reads (change 5 of Claude's
+    pass on PR #163)."""
     good = archive(retitled())
     if damage.startswith("bytes before"):
         raw = b"\x00" * 100 + good
     elif damage.startswith("a member"):
         raw = archive(retitled(), duplicate="stops.txt")
+        assert _reads_every_entry(raw), "zipfile reads both entries on this interpreter"
     else:
         raw = good + b'{"errorMessage":"Invalid token."}'
-    assert static_shared.archive_content_digest(raw) is not None, "its content is known"
-    posted = _real_door(monkeypatch, raw)
-    app = world(live)
-    keep_body(app, TU, TU_NOW)
-    record = static_refresh.ArchiveRefresh()
-    io = io_for(Clock(TU_NOW + 60))
-    io.fetch = lambda token: njt_static.fetch_borrowed(token)
-    outcome = await static_refresh.check_njt(app, record, "timer", io)
-    assert (outcome, record.last_refresh_error) == ("refused", reason)
-    assert app.state.static["njt"] is live
-    assert posted == ["getGTFS"], "0 getToken POSTs from the refresh"
-
-    cold = await _cold_start(tmp_path, monkeypatch, raw, TU_NOW + 60)
+    outcome, error, cold = await _refused_in_a_refresh_and_cold(tmp_path, live, monkeypatch, raw)
+    assert (outcome, error) == ("refused", reason)
     assert cold is not None
     assert cold.identity.trailing_bytes == (33 if damage.startswith("33") else 0)
+
+
+def _reads_every_entry(raw: bytes) -> bool:
+    """zipfile's own verdict, on the interpreter running this test, on reading every entry
+    of the central directory and every name through its lookup."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for info in zf.infolist():
+                zf.read(info)
+            for name in zf.namelist():
+                zf.read(name)
+        return True
+    except zipfile.BadZipFile:
+        return False
+
+
+async def test_a_repeated_name_sharing_one_header_agrees_with_zipfiles_own_verdict(
+    tmp_path, live, monkeypatch
+):
+    """THE OTHER SHAPE OF ITEM 14: two central-directory entries of stops.txt pointing at one
+    local header. Where the running zipfile reads it (3.12.13, 3.14.3), it is item 14's
+    case: refused in a refresh as "a member name appears twice" and promoted at a cold
+    start. Where it does not (3.12.3: "Overlapped entries: 'stops.txt' (possible zip
+    bomb)"), the cold start's own gate refuses it first, in a refresh and at a cold start,
+    naming stops.txt."""
+    raw = archive(retitled(), shared_header="stops.txt")
+    reads = _reads_every_entry(raw)
+    outcome, error, cold = await _refused_in_a_refresh_and_cold(tmp_path, live, monkeypatch, raw)
+    assert outcome == "refused"
+    if reads:
+        assert error == "invalid archive: a member name appears twice"
+        assert cold is not None
+    else:
+        assert error.startswith("invalid archive: stops.txt"), error
+        assert cold is None
 
 
 def _opens(raw: bytes) -> bool:

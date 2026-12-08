@@ -641,10 +641,16 @@ def _parse_calendar_weeks(raw: IO[bytes]) -> dict[str, tuple[str, str, tuple[boo
 
 @dataclass(frozen=True)
 class ServiceCalendar:
-    """Which days a publication schedules any service on, kept with its generation so a
-    later refresh can ask it of the live one (the design's Q12 (a): a refresh refuses a
-    candidate that schedules no service on today's Eastern date while the live generation
-    does).
+    """Which days a publication runs a train on, kept with its generation so a later refresh
+    can ask it of the live one (the design's Q12 (a): a refresh refuses a candidate that
+    schedules no service on today's Eastern date while the live generation does).
+
+    ONLY SERVICES SOME TRIP REFERENCES (Claude's pass on PR #163, change 2). A service_id
+    whose days no trip runs on schedules no train, and counted, one calendar_dates row for
+    today under a service_id no trip uses made a candidate with no train today look like
+    one with service. service_calendar() is given the trips' services and keeps only
+    theirs, so `added` and `weekly` hold nothing else, on the live side as on the
+    candidate's.
 
     BOTH GTFS SHAPES, for service_span's reason. NJ Transit ships no calendar.txt, so today
     `added` is the whole answer; a publication that adopted the ordinary shape would
@@ -669,9 +675,9 @@ class ServiceCalendar:
         )
 
     def first_day(self) -> str | None:
-        """The first day any service is scheduled: the generation's `service_from`. For a
-        weekly pattern that is the first day of its range on one of its weekdays and not
-        among its removals, the first day runs_on() answers yes for, not its start_date."""
+        """The first day a trip's service is scheduled: the generation's `service_from`, the
+        first day runs_on() answers yes for. For a weekly pattern that is the first day of
+        its range on one of its weekdays and not among its removals, not its start_date."""
         days = list(self.added)
         for start, end, flags, removed in self.weekly:
             day = datetime.strptime(start, "%Y%m%d").date()
@@ -685,9 +691,16 @@ class ServiceCalendar:
         return min(days, default=None)
 
 
-def service_calendar(zf: zipfile.ZipFile) -> ServiceCalendar:
-    """The archive's ServiceCalendar, through read_or_refuse as service_span reads the same
-    members, so a member that cannot be read is refused under its own name."""
+def trip_services(trips: dict[str, dict]) -> frozenset[str]:
+    """The service_ids the trips reference (`trips` as _parse_trips returns it, so a
+    repeated trip_id counts with its first row, as the generation holds it)."""
+    return frozenset(trip["service_id"] for trip in trips.values() if trip.get("service_id"))
+
+
+def service_calendar(zf: zipfile.ZipFile, services: frozenset[str]) -> ServiceCalendar:
+    """The archive's ServiceCalendar over `services`, the service_ids some trip references
+    (trip_services), through read_or_refuse as service_span reads the same members, so a
+    member that cannot be read is refused under its own name."""
     added = read_or_refuse(
         lambda: parse_member(zf, "calendar_dates.txt", _parse_calendar_dates),
         "calendar_dates.txt",
@@ -702,12 +715,24 @@ def service_calendar(zf: zipfile.ZipFile) -> ServiceCalendar:
             lambda: parse_member(zf, "calendar.txt", _parse_calendar_weeks), "calendar.txt"
         )
     return ServiceCalendar(
-        added=frozenset(day for days in added.values() for day in days),
+        added=frozenset(
+            day for service_id, days in added.items() if service_id in services for day in days
+        ),
         weekly=tuple(
             (start, end, days, frozenset(removed.get(service_id, ())))
             for service_id, (start, end, days) in sorted(weeks.items())
+            if service_id in services
         ),
     )
+
+
+def no_service_today(live: ServiceCalendar, candidate: ServiceCalendar, today: str) -> str | None:
+    """Q12 (a)'s refusal, or None: a candidate that runs no train on `today`, a YYYYMMDD
+    Eastern date, while the live generation does. Pure, so the gates and the assignment's
+    second look (static_refresh.check_njt) judge by one rule."""
+    if live.runs_on(today) and not candidate.runs_on(today):
+        return f"schedules no service today ({today}), where the schedule serving does"
+    return None
 
 
 def _today(now: float | None = None) -> str:
@@ -723,6 +748,12 @@ def _today(now: float | None = None) -> str:
     """
     stamp = time.time() if now is None else now
     return datetime.fromtimestamp(stamp, NYC_TZ).strftime("%Y%m%d")
+
+
+def service_day(now: float) -> str:
+    """The Eastern date at `now`, as YYYYMMDD: the day Q12 (a) is judged on (_today's
+    rule, with the instant always given)."""
+    return _today(now)
 
 
 def validate_njt_archive(zf: zipfile.ZipFile, *, now: float | None = None) -> None:
@@ -1449,7 +1480,7 @@ def build_njt_generation(
         # The gate's own span, so the valid-through date the operator reads and the one the
         # gate judged cannot differ (the design's 4.1).
         through = service_span(zf)
-        calendar = service_calendar(zf)
+        calendar = service_calendar(zf, trip_services(data["trips"]))
         feed_version = _feed_version(zf)
     identity = static_shared.archive_identity(
         "njt",
@@ -1476,7 +1507,8 @@ def refresh_gates(stage: Path, raw: bytes, live: NjtGeneration, *, now: float) -
        Where the live generation was itself promoted without its lines, a candidate no
        worse is promoted with the member named degraded, as a cold start promotes one.
     3. Q12 (a), a refresh's alone: a candidate that schedules no service on today's Eastern
-       date while the live generation does is refused. The cold start's rule is unchanged.
+       date while the live generation does is refused, each side's day counted only where a
+       trip's service runs on it (ServiceCalendar). The cold start's rule is unchanged.
     4. The framing refusals, a refresh's alone: bytes after the archive's end (Q13), bytes
        before its start and a member named twice (the design's items 13 and 14).
     The always-gate goes first, so a candidate a cold start would refuse is refused for the
@@ -1491,14 +1523,14 @@ def refresh_gates(stage: Path, raw: bytes, live: NjtGeneration, *, now: float) -
         if "shapes.txt" not in live.identity.degraded_members:
             raise
         degraded[exc.member or "archive"] = str(exc)
-    today = _today(now)
+    today = service_day(now)
     if live.calendar.runs_on(today):
         with zipfile.ZipFile(stage) as zf:
-            candidate = service_calendar(zf)
-        if not candidate.runs_on(today):
-            raise StaticValidationError(
-                f"schedules no service today ({today}), where the schedule serving does"
-            )
+            trips = read_or_refuse(lambda: parse_member(zf, "trips.txt", _parse_trips), "trips.txt")
+            candidate = service_calendar(zf, trip_services(trips))
+        refusal = no_service_today(live.calendar, candidate, today)
+        if refusal is not None:
+            raise StaticValidationError(refusal)
     static_shared.refuse_in_a_refresh(raw)
     return degraded
 

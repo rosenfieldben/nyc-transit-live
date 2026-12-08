@@ -15,18 +15,21 @@ WHAT IT DOES, IN THE ORDER A CHECK RUNS (the design's 3.2):
      never mints, invalidates or confirms (3.4). No token, or a token getGTFS refused, is
      `deferred`; a refused token is posted once, and the next post waits for a token of a
      different mint (Q18). A usage-limit refusal is `failed` and waits for its timer (Q2).
-  3. A body whose `content` equals the live generation's is `unchanged`. Otherwise the
-     candidate runs every gate a cold start runs, and the refusals only a refresh makes
-     (Q12 (a), Q13, items 13 and 14), and is built off the loop (njt_static.refresh_gates,
-     build_njt_generation). A refusal, or a builder that raises, is `refused`, and the live
-     generation keeps serving untouched.
+  3. A body whose `content` equals the live generation's is `unchanged`, and where the live
+     generation names a degraded member its bytes must equal the live one's too
+     (reads_unchanged). Otherwise the candidate runs every gate a cold start runs, and the
+     refusals only a refresh makes (Q12 (a), Q13, items 13 and 14), and is built off the
+     loop (njt_static.refresh_gates, build_njt_generation). A refusal, or a builder that
+     raises, is `refused`, and the live generation keeps serving untouched.
   4. THE INTERLOCK (Q21): the trains poll's latest trip-update body is decoded against the
      candidate and against the live generation; while the trains are in step under the live
      one and not under the candidate, the check is `held_back` and the live generation
      stays. While neither decode can judge (no body decoded within OBS_MAX_S, or too few
      trips checked), it holds for at most one timer period from the candidate's first hold,
      then promotes.
-  5. `promoted`: one assignment, `app.state.static["njt"] = gen`; the poll loop's sleep is
+  5. Q12 (a) again, when the Eastern date moved since the gates judged it: a candidate
+     with no service on the new date, where the live generation has, is `refused`.
+  6. `promoted`: one assignment, `app.state.static["njt"] = gen`; the poll loop's sleep is
      cut short so the next cycle decodes under the new generation; the stage is renamed
      over the cache file, which is a cache of the bytes and not the state.
 Every check publishes what it did on /api/status, static_archives.njt (3.5; record).
@@ -43,6 +46,7 @@ archives and the bus index are Step 4's; the page following a swap is Step 3's.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import random
 import tempfile
@@ -64,7 +68,7 @@ from feeds import njt as njt_feed
 from feeds.shared import NYC_TZ
 from njt_auth import BorrowedToken
 from njt_static import NjtGeneration
-from static_shared import StaticValidationError, describe_failure
+from static_shared import ArchiveIdentity, StaticValidationError, describe_failure
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +347,16 @@ def validity_crossings(service_through: str | None) -> dict[str, float]:
     """The two instants the validity trigger fires at for a generation whose last service
     day is `service_through`: "band", the New York midnight that starts the first day with
     fewer than 30 days of service ahead, and "past", the midnight after the last service day.
-    Empty for a generation with no span."""
+    Empty for a generation with no span.
+
+    A CROSSING THAT CANNOT BE COMPUTED IS NO CROSSING, and the other is still returned
+    (Claude's pass on PR #163, change 4). The publisher writes the date, and the gate takes
+    any real calendar day: "99991231", the ordinary GTFS way to write "no end", has no
+    midnight after it in Python's calendar, and the band's 29 days before a date in January
+    of year 1 have none either; each raises OverflowError. Raised here, it raised on every
+    pass of the worker's loop (next_action) and at the cold start's first record
+    (cold_start_promoted), so no timer check ever ran again for that generation.
+    """
     if service_through is None:
         return {}
     try:
@@ -351,13 +364,14 @@ def validity_crossings(service_through: str | None) -> dict[str, float]:
     except ValueError:
         return {}
 
-    def midnight(day: date) -> float:
-        return datetime.combine(day, time_of_day(0), tzinfo=NYC_TZ).timestamp()
-
-    return {
-        "band": midnight(last - timedelta(days=VALIDITY_BAND_DAYS - 1)),
-        "past": midnight(last + timedelta(days=1)),
-    }
+    crossings: dict[str, float] = {}
+    for name, offset in (("band", -(VALIDITY_BAND_DAYS - 1)), ("past", 1)):
+        try:
+            day = last + timedelta(days=offset)
+            crossings[name] = datetime.combine(day, time_of_day(0), tzinfo=NYC_TZ).timestamp()
+        except (OverflowError, ValueError):
+            continue
+    return crossings
 
 
 def mark_crossings_passed(record: ArchiveRefresh, generation: NjtGeneration, now: float) -> None:
@@ -437,6 +451,31 @@ class RefreshIO:
     rand: Callable[[], float] = random.random
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     max_body_age_s: float = cache.OBS_MAX_S
+
+
+def reads_unchanged(content: str | None, sha256: str, live: ArchiveIdentity) -> bool:
+    """Whether a download is the publication the live generation already serves (3.1, and
+    3.2's `unchanged`): its `content` equals the live one's and, where the live generation
+    names a degraded member, its `sha256` does too.
+
+    WHY THE BYTES TOO WHEN A MEMBER IS DEGRADED (Claude's pass on PR #163, change 1).
+    `content` is read from the central directory: each member's name, CRC-32 and size as the
+    directory RECORDS them, not as the member's data holds them. A copy whose shapes.txt data
+    was damaged (one byte flipped in a stored zip, which reading then refuses as "Bad CRC-32")
+    has the healthy publication's content. A cold start promotes that copy with shapes.txt
+    degraded and no lines drawn, and compared by content alone every later healthy download
+    of the same publication read `unchanged`, so the lines stayed missing until NJ Transit
+    republished. A live generation that names no degraded member had every member it serves
+    from read whole, its CRC checked, so its content is the whole comparison.
+    """
+    if content is None or content != live.content:
+        return False
+    return not live.degraded_members or sha256 == live.sha256
+
+
+def _identify(raw: bytes) -> tuple[str | None, str]:
+    """The download's `content` and `sha256`, as archive_identity computes them."""
+    return static_shared.archive_content_digest(raw), hashlib.sha256(raw).hexdigest()
 
 
 def cold_start_settled(state: object) -> bool:
@@ -544,7 +583,21 @@ async def check_njt(
             static_shared._record(NJT, promoted=False, error=error)
             return done(FAILED, error=error)
 
-        promoted = assign_njt(app, decision.candidate, now=io.clock())
+        # THE DATE, READ AGAIN AT THE ASSIGNMENT (Claude's pass on PR #163, change 3). The
+        # gates judged Q12 (a) on the Eastern date at their own instant, and the build and the
+        # interlock come between them and here: a check that crosses midnight in between
+        # would promote a candidate with no service on the day it starts serving. Judged
+        # again, on the candidate's calendar as built, only when the date moved; the instant
+        # read for it is the one the assignment is stamped with.
+        assigned_at = io.clock()
+        day = njt_static.service_day(assigned_at)
+        if day != decision.judged_on:
+            refusal = njt_static.no_service_today(live.calendar, decision.candidate.calendar, day)
+            if refusal is not None:
+                error = describe_failure(StaticValidationError(refusal))
+                static_shared._record(NJT, promoted=False, error=error)
+                return done(REFUSED, error=error, content=decision.content)
+        promoted = assign_njt(app, decision.candidate, now=assigned_at)
         mark_crossings_passed(record, promoted, promoted.identity.promoted_at or 0.0)
         static_shared._record(NJT, promoted=True, degraded=promoted.identity.degraded_members)
         try:
@@ -577,6 +630,8 @@ class _Promote:
     candidate: NjtGeneration
     content: str | None
     counts: dict
+    # The Eastern date Q12 (a) was judged on at the gates, YYYYMMDD.
+    judged_on: str
 
 
 async def _decide(
@@ -586,11 +641,13 @@ async def _decide(
     comparison, Q25's settle, the stage, the gates, the build and the interlock. Returns
     how the check ended, or the candidate to promote; a stage it wrote and does not hand
     back is unlinked here."""
-    content = await asyncio.to_thread(static_shared.archive_content_digest, raw)
-    if content is not None and content == live.identity.content:
-        # THE SAME PUBLICATION, whatever its bytes (3.1): nothing is gated or built, and
-        # trailing bytes after an archive the process already serves change nothing (Q13
-        # is a refusal of a CHANGED download, 4.1).
+    content, sha256 = await asyncio.to_thread(_identify, raw)
+    if reads_unchanged(content, sha256, live.identity):
+        # THE SAME PUBLICATION, whatever its bytes where the live copy was read whole (3.1):
+        # nothing is gated or built, and trailing bytes after an archive the process already
+        # serves change nothing (Q13 is a refusal of a CHANGED download, 4.1). Over a live
+        # copy with a degraded member, other bytes of the same content go on to the gates
+        # and the build as a changed publication does (reads_unchanged says why).
         return _Ended(UNCHANGED, {})
 
     # Q25: no build beside the cold start's loads.
@@ -600,9 +657,10 @@ async def _decide(
     stage = await asyncio.to_thread(_write_stage, raw)
     handed_back = False
     try:
+        gates_at = io.clock()
         try:
             degraded = await asyncio.to_thread(
-                njt_static.refresh_gates, stage, raw, live, now=io.clock()
+                njt_static.refresh_gates, stage, raw, live, now=gates_at
             )
         except StaticValidationError as exc:
             static_shared._record(NJT, promoted=False, error=describe_failure(exc))
@@ -652,7 +710,7 @@ async def _decide(
             if not bounded:
                 return _Ended(HELD_BACK, {**held, "neither_could_judge": True})
         handed_back = True
-        return _Promote(stage, candidate, content, counts)
+        return _Promote(stage, candidate, content, counts, njt_static.service_day(gates_at))
     finally:
         if not handed_back:
             stage.unlink(missing_ok=True)

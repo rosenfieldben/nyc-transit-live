@@ -983,20 +983,24 @@ def _shift_to_future(day: str) -> int:
 async def test_a_candidate_that_runs_no_service_today_is_refused_in_a_refresh_and_promoted_cold(
     tmp_path, live, monkeypatch, shape
 ):
-    """Q12 (a) IN ITS TWO MEASURED SHAPES, judged on 20261128: in a refresh, refused with the
-    live generation the same object; the same archive at a cold start, promoted as today."""
+    """Q12 (a) IN ITS TWO MEASURED SHAPES, the design's shift of 132 days from 20261128 and
+    its only day 20270127, judged on 20261130: the fixture's 131 trips run on no weekend
+    day, and a day counts only where a trip's service runs (change 2 of Claude's pass on PR
+    #163), so the Saturday the design measured on is a day the live fixture runs nothing.
+    In a refresh, refused with the live generation the same object; the same archive at a
+    cold start, promoted as today."""
     assert _shift_to_future("20261128") == 132
     raw = archive(
         calendar_shifted(132) if shape.startswith("the fixture") else only_day("20270127")
     )
-    now = noon("20261128")
-    assert live.calendar.runs_on("20261128"), "precondition: the live one runs that day"
+    now = noon("20261130")
+    assert live.calendar.runs_on("20261130"), "precondition: the live one runs that day"
     app = world(live)
     record = static_refresh.ArchiveRefresh()
     outcome = await static_refresh.check_njt(app, record, "timer", io_for(Clock(now), body=raw))
     assert outcome == "refused"
     assert record.last_refresh_error == (
-        "invalid archive: schedules no service today (20261128), where the schedule serving does"
+        "invalid archive: schedules no service today (20261130), where the schedule serving does"
     )
     assert app.state.static["njt"] is live
     assert record.interlock_counts is None
@@ -2078,3 +2082,215 @@ async def test_a_builds_memory_is_read_before_it_and_after_it(live, monkeypatch)
         "vm_hwm_kb_before": 110,
         "vm_hwm_kb_after": 250,
     }
+
+
+# ---------------------------------------------------------------------------
+# Claude's pass on PR #163 at 5b78123: changes 1 to 4
+# ---------------------------------------------------------------------------
+
+
+def _stored_with_shapes_damaged() -> tuple[bytes, bytes]:
+    """(healthy, damaged): a STORED zip of the fixture, and the same bytes with one byte of
+    shapes.txt's data flipped. The central directory is untouched, so it records the
+    healthy member's CRC-32 and size for the damaged one too."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for name, body in members().items():
+            zf.writestr(zipfile.ZipInfo(name, date_time=(2026, 9, 1, 0, 0, 0)), body)
+    healthy = buf.getvalue()
+    with zipfile.ZipFile(io.BytesIO(healthy)) as zf:
+        info = zf.getinfo("shapes.txt")
+    # The local header: 30 fixed bytes, then the name and the extra field, whose two lengths
+    # are its last four bytes; the member's data follows, stored as written.
+    start = info.header_offset
+    name_len = int.from_bytes(healthy[start + 26 : start + 28], "little")
+    extra_len = int.from_bytes(healthy[start + 28 : start + 30], "little")
+    at = start + 30 + name_len + extra_len + info.file_size // 2
+    damaged = bytearray(healthy)
+    damaged[at] ^= 0x01
+    return healthy, bytes(damaged)
+
+
+async def _served(app) -> tuple[int, int]:
+    """(stations, route lines) as /api/njt-stops and /api/njt-routes serve them."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://served") as client:
+        stops = await client.get("/api/njt-stops")
+        routes = await client.get("/api/njt-routes")
+    assert (stops.status_code, routes.status_code) == (200, 200)
+    return len(stops.json()), len(routes.json())
+
+
+async def test_unchanged_never_hides_a_damaged_live_copy(tmp_path, njt_world, monkeypatch):
+    """CHANGE 1. `content` is read from the central directory, so a copy whose shapes.txt
+    data was damaged has the healthy copy's content, and reading the member is refused as
+    "Bad CRC-32". A cold start from it serves the stations and no lines, shapes.txt named
+    degraded; the same damaged bytes downloaded again read `unchanged` (the bytes are the
+    live ones); the healthy copy, the same content in other bytes, ends `promoted` and
+    /api/njt-routes serves the lines."""
+    healthy, damaged = _stored_with_shapes_damaged()
+    digest = static_shared.archive_content_digest
+    assert digest(damaged) == digest(healthy) == digest(archive()), "one content, three copies"
+    with zipfile.ZipFile(io.BytesIO(damaged)) as zf, pytest.raises(zipfile.BadZipFile) as bad:
+        zf.read("shapes.txt")
+    assert "Bad CRC-32" in str(bad.value), "zipfile's own verdict on the damaged copy"
+
+    cold = await _cold_start(tmp_path, monkeypatch, damaged, TU_NOW + 60)
+    assert cold is not None and list(cold.identity.degraded_members) == ["shapes.txt"]
+    app = njt_world
+    app.state.static["njt"] = static_refresh.assign_njt(app, cold, now=TU_NOW)
+    assert await _served(app) == (164, 0), "the stations and no lines"
+
+    record = static_refresh.ArchiveRefresh()
+    keep_body(app, TU, TU_NOW)
+    clock = Clock(TU_NOW + 60)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=damaged))
+        == "unchanged"
+    )
+    assert app.state.static["njt"].identity.sha256 == cold.identity.sha256
+
+    clock.advance(60)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=healthy))
+        == "promoted"
+    )
+    held = app.state.static["njt"]
+    assert (held.identity.content, held.identity.degraded_members) == (digest(healthy), {})
+    assert held.identity.sha256 != cold.identity.sha256
+    assert await _served(app) == (164, 11), "the stations and the lines"
+
+
+def _calendar_with(parts: dict[str, bytes], *, drop: set[str], add: list[str]) -> dict[str, bytes]:
+    """`parts` with every calendar_dates row on a day in `drop` removed and the rows in `add`
+    (service_id,YYYYMMDD) appended as added days."""
+    lines = parts["calendar_dates.txt"].decode("utf-8").split("\r\n")
+    kept = [lines[0]] + [line for line in lines[1:] if line and line.split(",")[1] not in drop]
+    rows = kept + [f"{row},1" for row in add]
+    return {**parts, "calendar_dates.txt": ("\r\n".join(rows) + "\r\n").encode("utf-8")}
+
+
+def _trip_services() -> set[str]:
+    rows = members()["trips.txt"].decode("utf-8").split("\r\n")
+    at = rows[0].split(",").index("service_id")
+    return {row.split(",")[at] for row in rows[1:] if row}
+
+
+async def test_a_day_only_a_service_no_trip_uses_runs_on_is_no_service(tmp_path, live):
+    """CHANGE 2. A candidate whose only calendar_dates rows for today (20261130) are under a
+    service_id no trip references, every trip id still joining, is `refused` under Q12 (a)
+    and the live generation is the same object."""
+    assert "NO-TRIP-RUNS-IT" not in _trip_services()
+    parts = _calendar_with(members(), drop={"20261130"}, add=["NO-TRIP-RUNS-IT,20261130"])
+    raw = archive(parts)
+    assert b"NO-TRIP-RUNS-IT,20261130,1" in parts["calendar_dates.txt"], "a row for today"
+    candidate = build(tmp_path, raw, "candidate.zip")
+    assert decode_counts(TU, candidate) == decode_counts(TU, live), "every trip id still joins"
+    assert live.calendar.runs_on("20261130"), "precondition: the live one runs that day"
+
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(noon("20261130")), body=raw)
+    io.max_body_age_s = noon("20261130") - TU_NOW + 60
+    assert await static_refresh.check_njt(app, record, "timer", io) == "refused"
+    assert record.last_refresh_error == (
+        "invalid archive: schedules no service today (20261130), where the schedule serving does"
+    )
+    assert app.state.static["njt"] is live
+
+
+def test_service_from_is_a_trips_first_day_and_service_through_the_gates_span(tmp_path):
+    """CHANGE 2'S SIDE ANSWER. `service_from` moves with the rule: it is the first day
+    ServiceCalendar.runs_on answers yes for, and a day only a service no trip uses runs
+    on (20260801) is not one. `service_through` does not: it is the gate's own span, the
+    one a cold start's calendar guard judges, which counts every service (20270601)."""
+    parts = _calendar_with(
+        members(), drop=set(), add=["NO-TRIP-RUNS-IT,20260801", "NO-TRIP-RUNS-IT,20270601"]
+    )
+    generation = build(tmp_path, archive(parts))
+    identity = generation.identity
+    assert (identity.service_from, identity.service_through) == ("20260818", "20270601")
+
+
+async def test_the_date_is_read_again_at_the_assignment(live, monkeypatch):
+    """CHANGE 3, on the injected clock. The gates judge Q12 (a) at 23:59:59 Eastern on
+    20261130 and the assignment comes at 00:00:02 on 20261201: a candidate that runs on the
+    30th and not on the 1st, where the live generation runs on both, is `refused` there.
+    The same candidate with the date unmoved is promoted, and a candidate that runs on the
+    1st is promoted across the same midnight: the second look refuses only no service."""
+    midnight = datetime(2026, 12, 1, tzinfo=NYC_TZ).timestamp()
+    assert live.calendar.runs_on("20261130") and live.calendar.runs_on("20261201")
+    not_the_first = archive(_calendar_with(members(), drop={"20261201"}, add=[]))
+    real_gates = njt_static.refresh_gates
+
+    async def check(raw: bytes, *, crosses: bool) -> tuple[str | None, object]:
+        app = world(live)
+        keep_body(app, TU, TU_NOW)
+        clock = Clock(midnight - 1)
+
+        def gates_then_the_clock_moves(*args, **kwargs):
+            judged = real_gates(*args, **kwargs)
+            if crosses:
+                clock.now = midnight + 2
+            return judged
+
+        monkeypatch.setattr(njt_static, "refresh_gates", gates_then_the_clock_moves)
+        io = io_for(clock, body=raw)
+        io.max_body_age_s = midnight - TU_NOW + 60  # the capture decodes at its own instant
+        record = static_refresh.ArchiveRefresh()
+        outcome = await static_refresh.check_njt(app, record, "timer", io)
+        return outcome, (record, app, clock)
+
+    outcome, (record, app, clock) = await check(not_the_first, crosses=True)
+    assert outcome == "refused"
+    assert record.last_refresh_error == (
+        "invalid archive: schedules no service today (20261201), where the schedule serving does"
+    )
+    assert app.state.static["njt"] is live
+    assert record.last_checked_at == midnight + 2
+
+    outcome, (record, app, _clock) = await check(not_the_first, crosses=False)
+    assert outcome == "promoted", record.last_refresh_error
+    outcome, (record, app, _clock) = await check(archive(retitled()), crosses=True)
+    assert outcome == "promoted", record.last_refresh_error
+    assert app.state.static["njt"].identity.promoted_at == midnight + 2
+
+
+@pytest.mark.parametrize(
+    ("service_through", "crossings"),
+    [
+        ("99991231", {"band": datetime(9999, 12, 2, tzinfo=NYC_TZ).timestamp()}),
+        ("00010110", {"past": datetime(1, 1, 11, tzinfo=NYC_TZ).timestamp()}),
+    ],
+)
+async def test_a_served_date_with_no_computable_crossing_stops_no_timer_check(
+    live, service_through, crossings
+):
+    """CHANGE 4. 99991231 has no midnight after it, and the band's 29 days before a date in
+    January of year 1 have none: each such crossing is no crossing, the other still is.
+    The cold start's first record is taken, and the worker's own loop runs the timer
+    check when it falls due."""
+    assert static_refresh.validity_crossings(service_through) == crossings
+    identity = static_shared.ArchiveIdentity(
+        **{**vars(live.identity), "service_through": service_through}
+    )
+    generation = njt_static.NjtGeneration(**{**vars(live), "identity": identity})
+    app = world(generation)
+    clock = Clock(TU_NOW)
+    posts: list = []
+    worker = static_refresh.RefreshWorker(app, io_for(clock, body=archive(), posts=posts))
+    worker.cold_start_promoted(static_refresh.assign_njt(app, generation, now=TU_NOW), None)
+    assert worker.next_action() == (TU_NOW + PERIOD, "timer")
+    clock.now = TU_NOW + PERIOD
+    runner = asyncio.create_task(worker.run())
+    try:
+        for _ in range(500):
+            if posts:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert len(posts) == 1, "the timer check ran"
+    assert (worker.njt.last_check, worker.njt.last_check_trigger) == ("unchanged", "timer")

@@ -26,6 +26,7 @@ import asyncio
 import importlib.util
 import io
 import json
+import math
 import socket
 import sys
 import time
@@ -369,6 +370,41 @@ async def _ticked(run) -> float:
     return max((b - a for a, b in zip(stamps, stamps[1:])), default=0.0) * 1000
 
 
+# A BUILD OF AT LEAST 1.2 s ALONE, the size A09's arm was written against (Claude's pass on
+# PR #163, change 6): a quarter of it, 300 ms, is several times a loaded machine's
+# scheduling noise. At 322 ms alone the limit was 80.5 ms, and on a two-core Linux box under
+# the suite's load the refresh path's longest gaps read 94, 116 and 99 ms in 2 of about 12
+# runs, with the code unchanged (the flake list, docs/reviews/map-redesign-rounds.md).
+BUILD_ALONE_MS = 1200.0
+
+
+def _timed_heavy_build(stage: Path) -> tuple[bytes, float]:
+    """(the archive, its build's shortest time alone in ms of three): the fixture's trips
+    copied until one build alone takes at least BUILD_ALONE_MS on the machine running this.
+    The count is read off a line through two single builds, 16 and 48 copies, aiming at a
+    third over the floor; a count that still falls short is scaled up and timed again."""
+
+    def alone(copies: int, times: int) -> tuple[bytes, float]:
+        heavy = archive(_heavy_members(copies))
+        stage.write_bytes(heavy)
+        took = []
+        for _ in range(times):
+            started = time.perf_counter()
+            njt_static.build_njt_generation(stage)
+            took.append((time.perf_counter() - started) * 1000)
+        return heavy, min(took)
+
+    _, low = alone(16, 1)
+    _, high = alone(48, 1)
+    per_copy = max((high - low) / 32, 0.1)
+    copies = max(16, math.ceil(48 + (BUILD_ALONE_MS * 4 / 3 - high) / per_copy))
+    while True:
+        heavy, s_ms = alone(copies, 3)
+        if s_ms >= BUILD_ALONE_MS:
+            return heavy, s_ms
+        copies = math.ceil(copies * BUILD_ALONE_MS * 4 / 3 / s_ms)
+
+
 @pytest.mark.parametrize("path", ["refresh", "cold start"])
 async def test_a_build_runs_off_the_serving_loop(tmp_path, live, monkeypatch, path):
     """A09'S RULE (a09_unbounded_upstream.py:92-96, `max_gap_ms < s_ms / 4` at :1089): the
@@ -376,16 +412,8 @@ async def test_a_build_runs_off_the_serving_loop(tmp_path, live, monkeypatch, pa
     timed alone, the quarter leaving room for a garbage collection on the worker thread.
     Inline, NJ Transit's build held the loop for 2,813.1 ms (verify_m4a.py part D). Through
     the refresh's check and through the cold start's load (mutation 4 at either)."""
-    heavy = archive(_heavy_members(16))
-    stage = tmp_path / "timed.zip"
-    stage.write_bytes(heavy)
-    alone = []
-    for _ in range(3):
-        started = time.perf_counter()
-        njt_static.build_njt_generation(stage)
-        alone.append((time.perf_counter() - started) * 1000)
-    s_ms = min(alone)
-    assert s_ms >= 100, f"precondition: a build long enough to time ({s_ms:.0f} ms)"
+    heavy, s_ms = _timed_heavy_build(tmp_path / "timed.zip")
+    assert s_ms >= BUILD_ALONE_MS, f"precondition: a build long enough to time ({s_ms:.0f} ms)"
 
     configure_njt(monkeypatch)
     gaps = []
@@ -411,6 +439,10 @@ async def test_a_build_runs_off_the_serving_loop(tmp_path, live, monkeypatch, pa
                 assert await njt_static.load_njt_static(now=TU_NOW) is not None
 
         gaps.append(await _ticked(run))
+        if gaps[-1] < s_ms / 4:
+            # The rule is the SHORTEST of three: once one run is under the quarter the
+            # verdict is reached, and the other runs would only spend time to repeat it.
+            break
     assert min(gaps) < s_ms / 4, f"longest gaps {gaps} ms against {s_ms:.0f} ms alone"
 
 

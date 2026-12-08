@@ -295,7 +295,9 @@ def finish(
         `deferred`, a refused check that reached no content and a refused check of the same
         content leave both.
       - interlock_counts is the check's own when it judged (`held_back`, a refresh's
-        `promoted`), and null otherwise (the third ruling).
+        `promoted`, and a `refused` check the assignment's second look refused after the
+        interlock judged it), and null otherwise (the third ruling: "at every check in which
+        it judges").
       - next_check_at runs from the check's end: the period after any outcome but a hold;
         a hold's rung, and while neither decode can judge, no later than one period after
         the hold began, when the bound promotes; null while deferred (the rulings' item 1).
@@ -304,7 +306,7 @@ def finish(
     record.last_check = outcome
     record.last_check_trigger = trigger
     record.last_refresh_error = None if outcome in (UNCHANGED, PROMOTED) else error
-    record.interlock_counts = counts if outcome in (HELD_BACK, PROMOTED) else None
+    record.interlock_counts = counts if outcome in (HELD_BACK, PROMOTED, REFUSED) else None
     if outcome in (REFUSED, FAILED):
         record.consecutive_failures += 1
     elif outcome in (UNCHANGED, PROMOTED, HELD_BACK):
@@ -584,19 +586,21 @@ async def check_njt(
             return done(FAILED, error=error)
 
         # THE DATE, READ AGAIN AT THE ASSIGNMENT (Claude's pass on PR #163, change 3). The
-        # gates judged Q12 (a) on the Eastern date at their own instant, and the build and the
-        # interlock come between them and here: a check that crosses midnight in between
+        # gates judged the date on the Eastern date at their own instant, and the build and
+        # the interlock come between them and here: a check that crosses midnight in between
         # would promote a candidate with no service on the day it starts serving. Judged
-        # again, on the candidate's calendar as built, only when the date moved; the instant
-        # read for it is the one the assignment is stamped with.
+        # again, only when the date moved, by the two rules that read it: the always-gate's
+        # service-date guard, on the candidate's own span (3.3: a refresh never promotes what
+        # a cold start would refuse; the second review's F2), then Q12 (a), on the
+        # candidate's calendar as built. The instant read for it is the one the assignment is
+        # stamped with. Such a refusal comes after the interlock judged, so it publishes the
+        # counts it judged by (the third ruling; the second review's F5).
         assigned_at = io.clock()
-        day = njt_static.service_day(assigned_at)
-        if day != decision.judged_on:
-            refusal = njt_static.no_service_today(live.calendar, decision.candidate.calendar, day)
-            if refusal is not None:
-                error = describe_failure(StaticValidationError(refusal))
-                static_shared._record(NJT, promoted=False, error=error)
-                return done(REFUSED, error=error, content=decision.content)
+        refusal = _second_look(live, decision, njt_static.service_day(assigned_at))
+        if refusal is not None:
+            error = describe_failure(StaticValidationError(refusal))
+            static_shared._record(NJT, promoted=False, error=error)
+            return done(REFUSED, error=error, content=decision.content, counts=decision.counts)
         promoted = assign_njt(app, decision.candidate, now=assigned_at)
         mark_crossings_passed(record, promoted, promoted.identity.promoted_at or 0.0)
         static_shared._record(NJT, promoted=True, degraded=promoted.identity.degraded_members)
@@ -612,6 +616,16 @@ async def check_njt(
     finally:
         if stage is not None:
             stage.unlink(missing_ok=True)
+
+
+def _second_look(live: NjtGeneration, decision: _Promote, day: str) -> str | None:
+    """The refusal the assignment's date makes of a candidate the gates passed on another
+    date, or None: nothing when the date has not moved."""
+    if day == decision.judged_on:
+        return None
+    through = decision.candidate.identity.service_through
+    expired = njt_static.schedule_expired(through, day) if through is not None else None
+    return expired or njt_static.no_service_today(live.calendar, decision.candidate.calendar, day)
 
 
 @dataclass(frozen=True)

@@ -641,7 +641,7 @@ def _parse_calendar_weeks(raw: IO[bytes]) -> dict[str, tuple[str, str, tuple[boo
 
 @dataclass(frozen=True)
 class ServiceCalendar:
-    """Which days a publication runs a train on, kept with its generation so a later refresh
+    """Which days a publication's trips run on, kept with its generation so a later refresh
     can ask it of the live one (the design's Q12 (a): a refresh refuses a candidate that
     schedules no service on today's Eastern date while the live generation does).
 
@@ -650,7 +650,8 @@ class ServiceCalendar:
     today under a service_id no trip uses made a candidate with no train today look like
     one with service. service_calendar() is given the trips' services and keeps only
     theirs, so `added` and `weekly` hold nothing else, on the live side as on the
-    candidate's.
+    candidate's. A trips.txt row counts whether or not stop_times.txt gives it a call, as
+    the rule reads ("some trip references"), and a trip with no service_id references none.
 
     BOTH GTFS SHAPES, for service_span's reason. NJ Transit ships no calendar.txt, so today
     `added` is the whole answer; a publication that adopted the ordinary shape would
@@ -828,14 +829,22 @@ def validate_njt_archive(zf: zipfile.ZipFile, *, now: float | None = None) -> No
     latest = service_span(zf)
     if latest is None:
         raise StaticValidationError("calendar_dates.txt schedules no service days")
-    today = _today(now)
+    expired = schedule_expired(latest, _today(now))
+    if expired is not None:
+        raise StaticValidationError(expired)
+
+
+def schedule_expired(latest: str, today: str) -> str | None:
+    """The service-date guard's refusal, or None: a publication whose last service day,
+    `latest`, is before `today`, both YYYYMMDD. Pure, so the always-gate and a refresh's
+    second look at the assignment (static_refresh.check_njt) judge by one rule.
+
+    String comparison is exact for zero-padded YYYYMMDD and needs no date arithmetic, and
+    _service_day has already dropped anything that is not a real calendar day, so an
+    impossible value cannot sort its way past this."""
     if latest < today:
-        # String comparison is exact for zero-padded YYYYMMDD and needs no date
-        # arithmetic, and _service_day has already dropped anything that is not a
-        # real calendar day, so an impossible value cannot sort its way past this.
-        raise StaticValidationError(
-            f"service ended {latest}, before today ({today}); the schedule has expired"
-        )
+        return f"service ended {latest}, before today ({today}); the schedule has expired"
+    return None
 
 
 def service_span(zf: zipfile.ZipFile) -> str | None:

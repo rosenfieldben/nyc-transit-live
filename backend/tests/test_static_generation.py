@@ -2317,48 +2317,91 @@ def test_service_from_is_a_trips_first_day_and_service_through_the_gates_span(tm
     assert (identity.service_from, identity.service_through) == ("20260818", "20270601")
 
 
-async def test_the_date_is_read_again_at_the_assignment(live, monkeypatch):
-    """CHANGE 3, on the injected clock. The gates judge Q12 (a) at 23:59:59 Eastern on
-    20261130 and the assignment comes at 00:00:02 on 20261201: a candidate that runs on the
-    30th and not on the 1st, where the live generation runs on both, is `refused` there.
-    The same candidate with the date unmoved is promoted, and a candidate that runs on the
-    1st is promoted across the same midnight: the second look refuses only no service."""
+async def test_the_date_is_read_again_at_the_assignment(tmp_path, live, monkeypatch):
+    """CHANGE 3, on the injected clock. The gates judge at 23:59:59 Eastern on 20261130 and
+    the assignment comes at 00:00:02 on 20261201: a candidate that runs on the 30th and not
+    on the 1st, where the live generation runs on both, is `refused` there under Q12 (a),
+    recorded as every refusal is (the download record, a hold of other content cleared) and
+    with the counts the interlock judged it by (the second review's F5 and F10). The same
+    candidate with the date unmoved is promoted, and a candidate that runs on the 1st is
+    promoted across the same midnight: the second look refuses only what the new date
+    refuses."""
     midnight = datetime(2026, 12, 1, tzinfo=NYC_TZ).timestamp()
     assert live.calendar.runs_on("20261130") and live.calendar.runs_on("20261201")
     not_the_first = archive(_calendar_with(members(), drop={"20261201"}, add=[]))
-    real_gates = njt_static.refresh_gates
-
-    async def check(raw: bytes, *, crosses: bool) -> tuple[str | None, object]:
-        app = world(live)
-        keep_body(app, TU, TU_NOW)
-        clock = Clock(midnight - 1)
-
-        def gates_then_the_clock_moves(*args, **kwargs):
-            judged = real_gates(*args, **kwargs)
-            if crosses:
-                clock.now = midnight + 2
-            return judged
-
-        monkeypatch.setattr(njt_static, "refresh_gates", gates_then_the_clock_moves)
-        io = io_for(clock, body=raw)
-        io.max_body_age_s = midnight - TU_NOW + 60  # the capture decodes at its own instant
-        record = static_refresh.ArchiveRefresh()
-        outcome = await static_refresh.check_njt(app, record, "timer", io)
-        return outcome, (record, app, clock)
-
-    outcome, (record, app, clock) = await check(not_the_first, crosses=True)
-    assert outcome == "refused"
-    assert record.last_refresh_error == (
+    outcome, record, app = await _across_midnight(live, not_the_first, monkeypatch, crosses=True)
+    error = (
         "invalid archive: schedules no service today (20261201), where the schedule serving does"
     )
+    assert (outcome, record.last_refresh_error) == ("refused", error)
     assert app.state.static["njt"] is live
     assert record.last_checked_at == midnight + 2
+    entry = static_shared.archive_status()["njt"]
+    assert (entry["last_download_error"], entry["failed_downloads"]) == (error, 1)
+    assert (record.held_back_since, record.held_back_content) == (None, None), "F10: cleared"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": decode_counts(TU, live),
+        "candidate": decode_counts(TU, build(tmp_path, not_the_first, "candidate.zip")),
+    }
 
-    outcome, (record, app, _clock) = await check(not_the_first, crosses=False)
+    outcome, record, _app = await _across_midnight(live, not_the_first, monkeypatch, crosses=False)
     assert outcome == "promoted", record.last_refresh_error
-    outcome, (record, app, _clock) = await check(archive(retitled()), crosses=True)
+    outcome, record, app = await _across_midnight(
+        live, archive(retitled()), monkeypatch, crosses=True
+    )
     assert outcome == "promoted", record.last_refresh_error
     assert app.state.static["njt"].identity.promoted_at == midnight + 2
+
+
+async def test_the_second_look_refuses_what_a_cold_start_would_on_the_new_date(
+    tmp_path, monkeypatch
+):
+    """THE SECOND REVIEW'S F2 (3.3: a refresh never promotes what a cold start would refuse).
+    A candidate whose last service day is 20261130 passes the gates at 23:59:59 that day;
+    at 00:00:02 on 20261201 the cold start's service-date guard refuses it, and so does the
+    second look, though the live generation runs no train on the 1st and Q12 (a) refuses
+    nothing there."""
+    live = build(tmp_path, archive(_calendar_with(members(), drop={"20261201"}, add=[])))
+    assert not live.calendar.runs_on("20261201")
+    ends_on_the_30th = archive(_calendar_until("20261130"))
+    outcome, record, app = await _across_midnight(live, ends_on_the_30th, monkeypatch, crosses=True)
+    expired = "service ended 20261130, before today (20261201); the schedule has expired"
+    assert (outcome, record.last_refresh_error) == ("refused", f"invalid archive: {expired}")
+    assert app.state.static["njt"] is live
+    stage = tmp_path / "ends.zip"
+    stage.write_bytes(ends_on_the_30th)
+    midnight = datetime(2026, 12, 1, tzinfo=NYC_TZ).timestamp()
+    with zipfile.ZipFile(stage) as zf, pytest.raises(static_shared.StaticValidationError) as gate:
+        njt_static.validate_njt_publication(zf, now=midnight + 2)
+    assert str(gate.value) == expired, "the cold start's own verdict at that instant"
+
+
+async def _across_midnight(live, raw: bytes, monkeypatch, *, crosses: bool):
+    """(outcome, record, app) of one check whose gates judge at 23:59:59 Eastern on
+    20261130; when `crosses`, the clock reads 00:00:02 on 20261201 from the gates' return
+    on. The record starts in a hold of another content, which a refusal clears."""
+    midnight = datetime(2026, 12, 1, tzinfo=NYC_TZ).timestamp()
+    real_gates = njt_static.refresh_gates
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    clock = Clock(midnight - 1)
+
+    def gates_then_the_clock_moves(*args, **kwargs):
+        judged = real_gates(*args, **kwargs)
+        if crosses:
+            clock.now = midnight + 2
+        return judged
+
+    monkeypatch.setattr(njt_static, "refresh_gates", gates_then_the_clock_moves)
+    monkeypatch.setattr(static_shared, "_ARCHIVE_STATUS", {})
+    io = io_for(clock, body=raw)
+    io.max_body_age_s = midnight - TU_NOW + 60  # the capture decodes at its own instant
+    record = static_refresh.ArchiveRefresh(
+        held_back_since=midnight - 3600, held_back_content="another publication"
+    )
+    outcome = await static_refresh.check_njt(app, record, "timer", io)
+    return outcome, record, app
 
 
 @pytest.mark.parametrize(
@@ -2432,8 +2475,10 @@ def test_a_weekly_pattern_on_no_weekday_to_99991231_builds(tmp_path):
     OverflowError, and every build of such a publication failed."""
     service = sorted(_trip_services())[0]
     started = time.perf_counter()
+    # The pattern starts before calendar_dates' first trip day, so a pattern on no weekday
+    # counted from its start_date would read 20260101 (the second review's F8).
     generation = build(
-        tmp_path, archive(_with_calendar_txt(f"{service},0,0,0,0,0,0,0,20260818,99991231"))
+        tmp_path, archive(_with_calendar_txt(f"{service},0,0,0,0,0,0,0,20260101,99991231"))
     )
     assert time.perf_counter() - started < 5, "the build ends without walking the range"
     identity = generation.identity
@@ -2458,3 +2503,72 @@ def test_a_pattern_on_no_weekday_runs_on_no_day_and_is_never_walked():
     )
     assert sundays.first_day() == "00010107"
     assert time.perf_counter() - started < 1, "answered without walking the range"
+
+
+def test_the_walk_ends_on_a_patterns_last_day_and_never_past_it():
+    """THE SECOND REVIEW'S F9, the ordinal walk's two ends. A pattern on Saturdays alone from
+    Monday 20261130 to Saturday 20261205 starts on its last day, 20261205 (the range's end
+    is inclusive). A pattern on Thursdays alone whose range is the calendar's last day,
+    99991231, a Friday, runs on no day, and asking raises nothing: a walk a day at a time
+    steps past 99991231 and raises OverflowError. On Fridays alone it starts that day."""
+    saturdays = (False,) * 5 + (True, False)
+    last_day = njt_static.ServiceCalendar(
+        added=frozenset(), weekly=(("20261130", "20261205", saturdays, frozenset()),)
+    )
+    assert last_day.first_day() == "20261205"
+    assert datetime(9999, 12, 31).weekday() == 4
+    thursdays = (False,) * 3 + (True,) + (False,) * 3
+    fridays = (False,) * 4 + (True,) + (False,) * 2
+    for flags, first in ((thursdays, None), (fridays, "99991231")):
+        calendar = njt_static.ServiceCalendar(
+            added=frozenset(), weekly=(("99991231", "99991231", flags, frozenset()),)
+        )
+        assert calendar.first_day() == first
+
+
+async def test_over_a_live_copy_degraded_by_its_publication_other_bytes_are_built_again(
+    tmp_path, live
+):
+    """CHANGE 1 AS RULED, AND ITS COST (the second review's F1, left for Claude). A live
+    generation whose shapes.txt draws nothing in the publication itself, not by damage:
+    the same members zipped again in other bytes (another member date) have its content,
+    and go on to the gates and the build as a changed publication does. The decorative gate
+    finds the same member degraded and, over a live generation without its lines, promotes
+    the candidate with it named: an identical generation swapped in. The same bytes read
+    `unchanged`."""
+    parts = members()
+    parts["shapes.txt"] = parts["shapes.txt"].split(b"\r\n", 1)[0] + b"\r\n"
+    raw = archive(parts)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, body in parts.items():
+            zf.writestr(zipfile.ZipInfo(name, date_time=(2026, 9, 2, 0, 0, 0)), body)
+    rezipped = buf.getvalue()
+    assert static_shared.archive_content_digest(rezipped) == static_shared.archive_content_digest(
+        raw
+    )
+    assert rezipped != raw
+    degraded = static_shared.ArchiveIdentity(
+        **{
+            **vars(build(tmp_path, raw).identity),
+            "degraded_members": {"shapes.txt": "draws nothing"},
+        }
+    )
+    lineless = njt_static.NjtGeneration(
+        **{**vars(build(tmp_path, raw, "lineless.zip")), "identity": degraded}
+    )
+    app = world(lineless)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    assert await static_refresh.check_njt(app, record, "timer", io_for(clock, body=raw)) == (
+        "unchanged"
+    )
+    clock.advance(60)
+    assert (
+        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=rezipped))
+        == "promoted"
+    )
+    held = app.state.static["njt"]
+    assert held is not lineless and list(held.identity.degraded_members) == ["shapes.txt"]
+    assert held.identity.content == lineless.identity.content

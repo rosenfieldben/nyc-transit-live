@@ -4755,9 +4755,10 @@ _ONE_FAIL = [
 
 
 def _drive_main(monkeypatch, results, env):
-    """main() over a stubbed run_all, with the push variables exactly as given."""
+    """main() over a stubbed _run_all, with the push variables exactly as given. No verdict
+    rides with these results (None), which main() hands the push file as a loud run."""
     monkeypatch.setattr(cm, "make_httpx_fetcher", lambda: None)
-    monkeypatch.setattr(cm, "run_all", lambda *a, **k: list(results))
+    monkeypatch.setattr(cm, "_run_all", lambda *a, **k: (list(results), None))
     for name in ("GITHUB_STEP_SUMMARY", cm.PUSH_FILE_VAR):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -5011,20 +5012,24 @@ def test_exit_code_is_zero_for_all_warn_and_one_for_any_fail(monkeypatch, tmp_pa
 
     # 1. An all-WARN run exits 0. Force one by stubbing run_all to a WARN-only list,
     #    which keeps the assertion about main()'s exit rule rather than about which
-    #    checks happen to warn today.
-    monkeypatch.setattr(cm, "run_all", lambda *a, **k: [cm.Result("x", cm.WARN, "w")])
+    #    checks happen to warn today. main() reads _run_all, which run_all wraps, and no
+    #    verdict rides with these results (None).
+    monkeypatch.setattr(cm, "_run_all", lambda *a, **k: ([cm.Result("x", cm.WARN, "w")], None))
     monkeypatch.delenv("MONITOR_STATUS_URL", raising=False)
     assert cm.main() == 0
 
     # 2. A run containing any FAIL exits 1, even alongside passes and warns.
     monkeypatch.setattr(
         cm,
-        "run_all",
-        lambda *a, **k: [
-            cm.Result("a", cm.PASS, "p"),
-            cm.Result("b", cm.WARN, "w"),
-            cm.Result("c", cm.FAIL, "f"),
-        ],
+        "_run_all",
+        lambda *a, **k: (
+            [
+                cm.Result("a", cm.PASS, "p"),
+                cm.Result("b", cm.WARN, "w"),
+                cm.Result("c", cm.FAIL, "f"),
+            ],
+            None,
+        ),
     )
     assert cm.main() == 1
 

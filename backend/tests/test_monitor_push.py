@@ -570,6 +570,9 @@ def test_the_script_imports_only_the_standard_library():
             imported |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
+    # typing since claude/monitor-upstream-quiet, for the NamedTuple the upstream-only
+    # verdict is read into (monitor_push.UpstreamOnly); standard library, as
+    # monitor_issue's own typing import is.
     assert imported == {
         "__future__",
         "collections.abc",
@@ -578,6 +581,7 @@ def test_the_script_imports_only_the_standard_library():
         "re",
         "sys",
         "time",
+        "typing",
         "urllib.error",
         "urllib.request",
     }

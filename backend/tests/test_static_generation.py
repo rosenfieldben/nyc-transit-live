@@ -2358,3 +2358,43 @@ async def test_a_served_date_with_no_computable_crossing_stops_no_timer_check(
         await asyncio.gather(runner, return_exceptions=True)
     assert len(posts) == 1, "the timer check ran"
     assert (worker.njt.last_check, worker.njt.last_check_trigger) == ("unchanged", "timer")
+
+
+async def test_the_live_side_counts_only_a_trips_service_too(live):
+    """CHANGE 2, THE LIVE SIDE. On 20261128, a Saturday, the fixture's calendar_dates has rows
+    only for services no trip uses, so the live generation runs no train that day; a
+    candidate with no row at all on it is not refused under Q12 (a), and is promoted."""
+    assert "20261128" in members()["calendar_dates.txt"].decode("utf-8"), "rows that day"
+    assert not live.calendar.runs_on("20261128")
+    raw = archive(_calendar_with(retitled(), drop={"20261128"}, add=[]))
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(noon("20261128")), body=raw)
+    io.max_body_age_s = noon("20261128") - TU_NOW + 60  # the capture decodes at its own instant
+    assert await static_refresh.check_njt(app, record, "timer", io) == "promoted"
+
+
+def _with_calendar_txt(row: str) -> dict[str, bytes]:
+    """The fixture with a calendar.txt of one row (the GTFS columns in order)."""
+    header = (
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date"
+    )
+    return {**members(), "calendar.txt": f"{header}\r\n{row}\r\n".encode()}
+
+
+def test_a_weekly_pattern_on_no_weekday_to_99991231_builds(tmp_path):
+    """BESIDE CHANGE 4. A calendar.txt row with every weekday 0, its days left to
+    calendar_dates, running to 99991231: the build ends, service_from is calendar_dates'
+    first trip day and service_through the gate's span, 99991231, whose crossing past it
+    is no crossing. Walked a day at a time, service_from took about 7 s and then raised
+    OverflowError, and every build of such a publication failed."""
+    service = sorted(_trip_services())[0]
+    started = time.perf_counter()
+    generation = build(
+        tmp_path, archive(_with_calendar_txt(f"{service},0,0,0,0,0,0,0,20260818,99991231"))
+    )
+    assert time.perf_counter() - started < 5, "the build ends without walking the range"
+    identity = generation.identity
+    assert (identity.service_from, identity.service_through) == ("20260818", "99991231")
+    assert list(static_refresh.validity_crossings(identity.service_through)) == ["band"]

@@ -110,7 +110,7 @@ import zipfile
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import IO
 
@@ -680,14 +680,24 @@ class ServiceCalendar:
         its range on one of its weekdays and not among its removals, not its start_date."""
         days = list(self.added)
         for start, end, flags, removed in self.weekly:
-            day = datetime.strptime(start, "%Y%m%d").date()
-            last = datetime.strptime(end, "%Y%m%d").date()
-            while day <= last:
+            if not any(flags):
+                # A PATTERN ON NO WEEKDAY RUNS ON NO DAY, the ordinary shape of a
+                # calendar.txt row whose days are all in calendar_dates: walked, a range to
+                # 99991231 took about 7 s and then raised OverflowError past the calendar's
+                # last day, failing every build of the publication (found beside change 4
+                # of Claude's pass on PR #163).
+                continue
+            # By ordinal, which ends at the range's last day and never steps past it. With a
+            # weekday flagged, the walk ends within a week of each removed day.
+            for ordinal in range(
+                datetime.strptime(start, "%Y%m%d").toordinal(),
+                datetime.strptime(end, "%Y%m%d").toordinal() + 1,
+            ):
+                day = datetime.fromordinal(ordinal)
                 stamp = day.strftime("%Y%m%d")
                 if flags[day.weekday()] and stamp not in removed:
                     days.append(stamp)
                     break
-                day += timedelta(days=1)
         return min(days, default=None)
 
 

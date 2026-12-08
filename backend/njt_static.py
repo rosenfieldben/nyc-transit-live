@@ -695,7 +695,9 @@ class ServiceCalendar:
                 datetime.strptime(end, "%Y%m%d").toordinal() + 1,
             ):
                 day = datetime.fromordinal(ordinal)
-                stamp = day.strftime("%Y%m%d")
+                # Written out, not strftime: glibc's %Y does not pad a year below 1000, so on
+                # Linux year 1 read "10107" where the feed writes "00010107" (CI, 37818a4).
+                stamp = f"{day.year:04d}{day.month:02d}{day.day:02d}"
                 if flags[day.weekday()] and stamp not in removed:
                     days.append(stamp)
                     break

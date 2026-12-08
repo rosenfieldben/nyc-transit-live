@@ -2272,14 +2272,22 @@ def _trip_services() -> set[str]:
     return {row.split(",")[at] for row in rows[1:] if row}
 
 
-async def test_a_day_only_a_service_no_trip_uses_runs_on_is_no_service(tmp_path, live):
-    """CHANGE 2. A candidate whose only calendar_dates rows for today (20261130) are under a
-    service_id no trip references, every trip id still joining, is `refused` under Q12 (a)
-    and the live generation is the same object."""
+@pytest.mark.parametrize("shape", ["a calendar_dates row", "a calendar.txt weekly pattern"])
+async def test_a_day_only_a_service_no_trip_uses_runs_on_is_no_service(tmp_path, live, shape):
+    """CHANGE 2. A candidate whose only service today (20261130, a Monday) is under a
+    service_id no trip references, as a calendar_dates row or as a calendar.txt pattern
+    running every weekday, every trip id still joining, is `refused` under Q12 (a) and the
+    live generation is the same object."""
     assert "NO-TRIP-RUNS-IT" not in _trip_services()
-    parts = _calendar_with(members(), drop={"20261130"}, add=["NO-TRIP-RUNS-IT,20261130"])
+    if shape == "a calendar_dates row":
+        parts = _calendar_with(members(), drop={"20261130"}, add=["NO-TRIP-RUNS-IT,20261130"])
+        assert b"NO-TRIP-RUNS-IT,20261130,1" in parts["calendar_dates.txt"], "a row for today"
+    else:
+        parts = _with_calendar_txt(
+            "NO-TRIP-RUNS-IT,1,1,1,1,1,1,1,20261101,20261231",
+            _calendar_with(members(), drop={"20261130"}, add=[]),
+        )
     raw = archive(parts)
-    assert b"NO-TRIP-RUNS-IT,20261130,1" in parts["calendar_dates.txt"], "a row for today"
     candidate = build(tmp_path, raw, "candidate.zip")
     assert decode_counts(TU, candidate) == decode_counts(TU, live), "every trip id still joins"
     assert live.calendar.runs_on("20261130"), "precondition: the live one runs that day"
@@ -2407,12 +2415,13 @@ async def test_the_live_side_counts_only_a_trips_service_too(live):
     assert await static_refresh.check_njt(app, record, "timer", io) == "promoted"
 
 
-def _with_calendar_txt(row: str) -> dict[str, bytes]:
-    """The fixture with a calendar.txt of one row (the GTFS columns in order)."""
+def _with_calendar_txt(row: str, parts: dict[str, bytes] | None = None) -> dict[str, bytes]:
+    """`parts` (the fixture by default) with a calendar.txt of one row (the GTFS columns in
+    order)."""
     header = (
         "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date"
     )
-    return {**members(), "calendar.txt": f"{header}\r\n{row}\r\n".encode()}
+    return {**(parts or members()), "calendar.txt": f"{header}\r\n{row}\r\n".encode()}
 
 
 def test_a_weekly_pattern_on_no_weekday_to_99991231_builds(tmp_path):
@@ -2430,3 +2439,22 @@ def test_a_weekly_pattern_on_no_weekday_to_99991231_builds(tmp_path):
     identity = generation.identity
     assert (identity.service_from, identity.service_through) == ("20260818", "99991231")
     assert list(static_refresh.validity_crossings(identity.service_through)) == ["band"]
+
+
+def test_a_pattern_on_no_weekday_runs_on_no_day_and_is_never_walked():
+    """BESIDE CHANGE 4, the walk itself: a pattern with no weekday flagged, over every day of
+    the calendar from 00010101 to 99991231, runs on no day and is answered without walking
+    its 3.65 million days; a pattern on Sundays alone over the same range starts on the
+    first Sunday, 00010107 (00010101 was a Monday in Python's proleptic calendar)."""
+    assert datetime(1, 1, 1).weekday() == 0
+    every_day = ("00010101", "99991231")
+    started = time.perf_counter()
+    nothing = njt_static.ServiceCalendar(
+        added=frozenset(), weekly=((*every_day, (False,) * 7, frozenset()),)
+    )
+    assert nothing.first_day() is None
+    sundays = njt_static.ServiceCalendar(
+        added=frozenset(), weekly=((*every_day, (False,) * 6 + (True,), frozenset()),)
+    )
+    assert sundays.first_day() == "00010107"
+    assert time.perf_counter() - started < 1, "answered without walking the range"

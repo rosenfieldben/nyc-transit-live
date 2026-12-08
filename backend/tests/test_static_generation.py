@@ -2526,16 +2526,10 @@ def test_the_walk_ends_on_a_patterns_last_day_and_never_past_it():
         assert calendar.first_day() == first
 
 
-async def test_over_a_live_copy_degraded_by_its_publication_other_bytes_are_built_again(
-    tmp_path, live
-):
-    """CHANGE 1 AS RULED, AND ITS COST (the second review's F1, left for Claude). A live
-    generation whose shapes.txt draws nothing in the publication itself, not by damage:
-    the same members zipped again in other bytes (another member date) have its content,
-    and go on to the gates and the build as a changed publication does. The decorative gate
-    finds the same member degraded and, over a live generation without its lines, promotes
-    the candidate with it named: an identical generation swapped in. The same bytes read
-    `unchanged`."""
+def _lineless_publication(tmp_path, degraded_as: str = "shapes.txt"):
+    """(raw, rezipped, live): a publication whose own shapes.txt draws nothing, the same
+    members zipped again in other bytes (another member date), and a live generation built
+    from the first that names `degraded_as` degraded."""
     parts = members()
     parts["shapes.txt"] = parts["shapes.txt"].split(b"\r\n", 1)[0] + b"\r\n"
     raw = archive(parts)
@@ -2544,19 +2538,41 @@ async def test_over_a_live_copy_degraded_by_its_publication_other_bytes_are_buil
         for name, body in parts.items():
             zf.writestr(zipfile.ZipInfo(name, date_time=(2026, 9, 2, 0, 0, 0)), body)
     rezipped = buf.getvalue()
-    assert static_shared.archive_content_digest(rezipped) == static_shared.archive_content_digest(
-        raw
+    digest = static_shared.archive_content_digest
+    assert digest(rezipped) == digest(raw) and rezipped != raw, "one content, other bytes"
+    built = build(tmp_path, raw, "lineless.zip")
+    identity = static_shared.ArchiveIdentity(
+        **{**vars(built.identity), "degraded_members": {degraded_as: "draws nothing"}}
     )
-    assert rezipped != raw
-    degraded = static_shared.ArchiveIdentity(
-        **{
-            **vars(build(tmp_path, raw).identity),
-            "degraded_members": {"shapes.txt": "draws nothing"},
-        }
-    )
-    lineless = njt_static.NjtGeneration(
-        **{**vars(build(tmp_path, raw, "lineless.zip")), "identity": degraded}
-    )
+    return raw, rezipped, njt_static.NjtGeneration(**{**vars(built), "identity": identity})
+
+
+def _recording(monkeypatch, module, name: str) -> list:
+    """Every call of module.name, recorded, the real one still run."""
+    calls: list = []
+    real = getattr(module, name)
+
+    def recorded(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, recorded)
+    return calls
+
+
+async def test_over_a_live_copy_degraded_by_its_publication_other_bytes_read_unchanged(
+    tmp_path, monkeypatch
+):
+    """F1, NARROWED (Claude's confirmation at f8d70e4): arm (c). A live generation whose
+    shapes.txt draws nothing in the publication itself, not by damage: the same members in
+    other bytes fail the decorative gate, run alone, on that same member, so the download
+    is no better than the copy serving and reads `unchanged`, the live generation the same
+    object and no build run; with NJ Transit's 33-byte trailer after it, too, since the
+    gate runs alone and Q13's refusal does not. The very bytes serving read `unchanged` by
+    arm (b), the gate never run."""
+    raw, rezipped, lineless = _lineless_publication(tmp_path)
+    builds = _recording(monkeypatch, njt_static, "build_njt_generation")
+    gates = _recording(monkeypatch, njt_static, "decorative_failure")
     app = world(lineless)
     keep_body(app, TU, TU_NOW)
     record = static_refresh.ArchiveRefresh()
@@ -2564,11 +2580,78 @@ async def test_over_a_live_copy_degraded_by_its_publication_other_bytes_are_buil
     assert await static_refresh.check_njt(app, record, "timer", io_for(clock, body=raw)) == (
         "unchanged"
     )
-    clock.advance(60)
-    assert (
-        await static_refresh.check_njt(app, record, "timer", io_for(clock, body=rezipped))
-        == "promoted"
+    assert gates == [], "arm (b): the very bytes serving, no gate run"
+    trailer = b'{"errorMessage":"Invalid token."}'
+    for body in (rezipped, rezipped + trailer):
+        clock.advance(60)
+        assert await static_refresh.check_njt(app, record, "timer", io_for(clock, body=body)) == (
+            "unchanged"
+        )
+    assert len(gates) == 2, "arm (c) ran for each copy in other bytes"
+    assert app.state.static["njt"] is lineless
+    assert builds == [], "no build ran"
+
+
+async def test_arm_c_counts_only_a_member_the_live_generation_names_degraded(tmp_path, monkeypatch):
+    """F1's arm (c) asks whether the gate failed on a member THE LIVE GENERATION NAMES
+    DEGRADED. Over a live generation that names another member, the same content in other
+    bytes, whose shapes.txt the gate fails on, goes on to the gates: in replacing mode,
+    since the live generation does not name shapes.txt, it is refused there."""
+    _raw, rezipped, live_other = _lineless_publication(tmp_path, degraded_as="stop_times.txt")
+    gates = _recording(monkeypatch, njt_static, "decorative_failure")
+    app = world(live_other)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(Clock(TU_NOW + 60), body=rezipped)
     )
-    held = app.state.static["njt"]
-    assert held is not lineless and list(held.identity.degraded_members) == ["shapes.txt"]
-    assert held.identity.content == lineless.identity.content
+    assert len(gates) == 1
+    assert outcome == "refused"
+    assert record.last_refresh_error.startswith("invalid archive: shapes.txt")
+    assert app.state.static["njt"] is live_other
+
+
+async def test_arm_c_runs_after_q25s_settle_and_only_where_a_and_b_fail(
+    tmp_path, live, monkeypatch
+):
+    """F1's arm (c) runs only where arms (a) and (b) both fail, and after Q25's settle:
+    over a live generation that names no degraded member, other bytes of its content read
+    `unchanged` with the gate never run; over one that does, with a warmup still in its
+    first attempt, the check waits in the settle loop before the gate runs."""
+    gates = _recording(monkeypatch, njt_static, "decorative_failure")
+    app = world(live)
+    io_whole = io_for(Clock(TU_NOW + 60), body=archive() + b"\x00" * 10)
+    outcome = await static_refresh.check_njt(
+        app, static_refresh.ArchiveRefresh(), "timer", io_whole
+    )
+    assert outcome == "unchanged"
+    assert gates == [], "arm (a): no gate run"
+
+    monkeypatch.setattr(static_refresh, "SETTLE_POLL_S", 0.001)
+    _raw, rezipped, lineless = _lineless_publication(tmp_path)
+    app = world(lineless, subway_static_status="loading")
+    io = io_for(Clock(TU_NOW + 60), body=rezipped)
+    settles = _counting_settle(io)
+    check = asyncio.create_task(
+        static_refresh.check_njt(app, static_refresh.ArchiveRefresh(), "timer", io)
+    )
+    assert await _settles_again(settles), "the check waits in Q25's settle loop"
+    assert gates == [], "no gate before the settle"
+    app.state.subway_static_status = "ready"
+    assert await asyncio.wait_for(check, 10) == "unchanged"
+    assert len(gates) == 1
+
+
+async def test_the_second_look_refuses_nothing_where_the_live_generation_runs_nothing(
+    tmp_path, monkeypatch
+):
+    """Claude's surviving mutant of no_service_today (its live side cut away): across the
+    same midnight, a candidate with no service on 20261201 and a span that runs past it,
+    over a live generation with none that day either, is `promoted`. Q12 (a) refuses only
+    where the live generation runs that day."""
+    live = build(tmp_path, archive(_calendar_with(members(), drop={"20261201"}, add=[])))
+    assert not live.calendar.runs_on("20261201")
+    candidate = archive(_calendar_with(retitled(), drop={"20261201"}, add=[]))
+    outcome, record, app = await _across_midnight(live, candidate, monkeypatch, crosses=True)
+    assert outcome == "promoted", record.last_refresh_error
+    assert app.state.static["njt"].identity.service_through == "20270501", "a span past it"

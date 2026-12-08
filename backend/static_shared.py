@@ -291,8 +291,9 @@ def require_parsed(parse: Callable[[], object], member: str, what: str) -> None:
         raise StaticValidationError(f"{member} yielded no usable {what}", member=member)
 
 
-def validate_archive(path: Path, validate: Callable[[zipfile.ZipFile], None]) -> None:
-    """Open `path` as a zip and run the loader's validator over it.
+def validate_archive(path: Path | IO[bytes], validate: Callable[[zipfile.ZipFile], None]) -> None:
+    """Open `path` as a zip and run the loader's validator over it. A stream of bytes in
+    memory is taken too (njt_static.decorative_failure), under the same one failure type.
 
     THE ONE FAILURE TYPE AT THIS BOUNDARY. Anything that goes wrong while reading
     an archive means the archive is unreadable, so everything below

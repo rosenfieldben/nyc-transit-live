@@ -16,8 +16,9 @@ WHAT IT DOES, IN THE ORDER A CHECK RUNS (the design's 3.2):
      `deferred`; a refused token is posted once, and the next post waits for a token of a
      different mint (Q18). A usage-limit refusal is `failed` and waits for its timer (Q2).
   3. A body whose `content` equals the live generation's is `unchanged`, and where the live
-     generation names a degraded member its bytes must equal the live one's too
-     (reads_unchanged). Otherwise the candidate runs every gate a cold start runs, and the
+     generation names a degraded member its bytes must equal the live one's too, or the
+     decorative gate alone must find it no better (reads_unchanged). Otherwise the
+     candidate runs every gate a cold start runs, and the
      refusals only a refresh makes (Q12 (a), Q13, items 13 and 14), and is built off the
      loop (njt_static.refresh_gates, build_njt_generation). A refusal, or a builder that
      raises, is `refused`, and the live generation keeps serving untouched.
@@ -455,24 +456,42 @@ class RefreshIO:
     max_body_age_s: float = cache.OBS_MAX_S
 
 
-def reads_unchanged(content: str | None, sha256: str, live: ArchiveIdentity) -> bool:
+def reads_unchanged(
+    content: str | None,
+    sha256: str,
+    live: ArchiveIdentity,
+    decorative_failure: str | None = None,
+) -> bool:
     """Whether a download is the publication the live generation already serves (3.1, and
-    3.2's `unchanged`): its `content` equals the live one's and, where the live generation
-    names a degraded member, its `sha256` does too.
+    3.2's `unchanged`): its `content` equals the live one's, and one of these holds:
+      (a) the live generation names no degraded member;
+      (b) its `sha256` equals the live identity's;
+      (c) the decorative gate, run alone on the download, failed on a member the live
+          generation names degraded (`decorative_failure`, njt_static.decorative_failure),
+          so the download is no better than the copy serving.
+    Pure: the caller runs the gate, and only where (a) and (b) both fail.
 
-    WHY THE BYTES TOO WHEN A MEMBER IS DEGRADED (Claude's pass on PR #163, change 1).
-    `content` is read from the central directory: each member's name, CRC-32 and size as the
-    directory RECORDS them, not as the member's data holds them. A copy whose shapes.txt data
-    was damaged (one byte flipped in a stored zip, which reading then refuses as "Bad CRC-32")
-    has the healthy publication's content. A cold start promotes that copy with shapes.txt
-    degraded and no lines drawn, and compared by content alone every later healthy download
-    of the same publication read `unchanged`, so the lines stayed missing until NJ Transit
-    republished. A live generation that names no degraded member had every member it serves
-    from read whole, its CRC checked, so its content is the whole comparison.
+    WHY NOT CONTENT ALONE (Claude's pass on PR #163, change 1). `content` is read from the
+    central directory: each member's name, CRC-32 and size as the directory RECORDS them,
+    not as the member's data holds them. A copy whose shapes.txt data was damaged (one byte
+    flipped in a stored zip, which reading then refuses as "Bad CRC-32") has the healthy
+    publication's content. A cold start promotes that copy with shapes.txt degraded and no
+    lines drawn, and compared by content alone every later healthy download of the same
+    publication read `unchanged`. A live generation that names no degraded member had every
+    member it serves from read whole, its CRC checked, so its content is the whole
+    comparison (a); the live bytes themselves are the copy serving (b).
+
+    WHY (c) (Claude's confirmation at f8d70e4, the pass's F1). Without it, over a
+    publication whose own shapes.txt draws nothing, every download in other bytes was built
+    and swapped in again, or held on the rungs at about 8 downloads a period, and whether
+    two downloads of one publication are the same bytes is unmeasured (Q17). A healthy copy
+    of a damaged one passes the gate, so it still goes on and is promoted.
     """
     if content is None or content != live.content:
         return False
-    return not live.degraded_members or sha256 == live.sha256
+    if not live.degraded_members or sha256 == live.sha256:
+        return True
+    return decorative_failure is not None and decorative_failure in live.degraded_members
 
 
 def _identify(raw: bytes) -> tuple[str | None, str]:
@@ -657,16 +676,22 @@ async def _decide(
     back is unlinked here."""
     content, sha256 = await asyncio.to_thread(_identify, raw)
     if reads_unchanged(content, sha256, live.identity):
-        # THE SAME PUBLICATION, whatever its bytes where the live copy was read whole (3.1):
-        # nothing is gated or built, and trailing bytes after an archive the process already
-        # serves change nothing (Q13 is a refusal of a CHANGED download, 4.1). Over a live
-        # copy with a degraded member, other bytes of the same content go on to the gates
-        # and the build as a changed publication does (reads_unchanged says why).
+        # THE SAME PUBLICATION, whatever its bytes where the live copy was read whole, or
+        # the very bytes serving (3.1): nothing is gated or built, and trailing bytes after
+        # an archive the process already serves change nothing (Q13 is a refusal of a
+        # CHANGED download, 4.1). reads_unchanged says why each arm.
         return _Ended(UNCHANGED, {})
 
-    # Q25: no build beside the cold start's loads.
+    # Q25: no gate or build beside the cold start's loads.
     while not cold_start_settled(app.state):
         await io.sleep(SETTLE_POLL_S)
+
+    if content is not None and content == live.identity.content:
+        # Arm (c): the same content in other bytes over a live copy with a degraded member.
+        # The decorative gate alone, off the loop, says whether this copy is any better.
+        failed = await asyncio.to_thread(njt_static.decorative_failure, raw)
+        if reads_unchanged(content, sha256, live.identity, failed):
+            return _Ended(UNCHANGED, {})
 
     stage = await asyncio.to_thread(_write_stage, raw)
     handed_back = False

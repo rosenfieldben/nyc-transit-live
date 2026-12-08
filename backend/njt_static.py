@@ -704,6 +704,19 @@ class ServiceCalendar:
         return min(days, default=None)
 
 
+def decorative_failure(raw: bytes) -> str | None:
+    """The member the decorative gate, validate_njt_geometry, fails on when it runs ALONE on
+    `raw`, the bytes in memory, or None when it passes: "archive" for a failure that names
+    none, as refresh_gates keys degraded members. The always-gate and the framing refusals
+    do not run, so bytes after the archive's end change nothing here (Claude's confirmation
+    of PR #163: F1's arm (c), static_refresh.reads_unchanged)."""
+    try:
+        validate_archive(io.BytesIO(raw), validate_njt_geometry)
+    except StaticValidationError as exc:
+        return exc.member or "archive"
+    return None
+
+
 def trip_services(trips: dict[str, dict]) -> frozenset[str]:
     """The service_ids the trips reference (`trips` as _parse_trips returns it, so a
     repeated trip_id counts with its first row, as the generation holds it)."""

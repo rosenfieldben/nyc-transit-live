@@ -51,6 +51,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import njt_generations
 import pytest
 
 import njt_auth
@@ -1928,9 +1929,9 @@ async def test_the_three_consumers_make_no_request_during_a_refused_token_hold(
     assert cache.cooldown_remaining() == 600.0
 
     app = main.app
-    monkeypatch.setattr(app.state, "njt_static_status", "ready", raising=False)
-    monkeypatch.setattr(app.state, "njt_stops", {"109": {}}, raising=False)
-    monkeypatch.setattr(app.state, "njt_trips", {}, raising=False)
+    # A held generation (Release 2, Step 1), from which "ready" is derived.
+    generation = njt_generations.from_tables(stops={"109": {}})
+    monkeypatch.setattr(app.state, "static", {"njt": generation}, raising=False)
     monkeypatch.setattr(app.state, "feed_cache", {"njt": main._fresh_entry()}, raising=False)
     monkeypatch.setattr(app.state, "alerts_cache", main._fresh_alerts_entry(), raising=False)
 

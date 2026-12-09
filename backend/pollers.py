@@ -28,6 +28,7 @@ from google.protobuf.message import DecodeError
 import env_seams
 import main
 import njt_auth
+import static_refresh
 from cache import (
     FEED_RETENTION_ENABLED,
     FEED_RETENTION_MAX_S,
@@ -1092,14 +1093,20 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
         _drop_departed_kept_rows(app, "njt")
         _note_failure(entry, status, detail, log=log)
 
-    if getattr(app.state, "njt_static_status", None) != "ready":
+    # THE GENERATION IS TAKEN ONCE, HERE, BEFORE THE AWAIT (the design's reader rule, 3.1),
+    # and every write below names the rows by it: a swap while this poll awaits its POST
+    # leaves this poll decoding, and its rows named, under the generation it took. Reading
+    # app.state.static["njt"] again after the await would name rows decoded under one
+    # publication with another's stations (100 of 144 boards, verify_m4a.py part E).
+    generation = static_refresh.njt_generation(app.state)
+    if generation is None:
         # Not ready covers BOTH the warming case and the not-configured one, and
         # they must read differently to an operator. "not-configured" is terminal
         # and says so; anything else is the ordinary quiet warming path the PATH
         # and ferry refreshers take (log=False, because the single transition log
         # belongs to _set_static_status rather than to a poll loop running every
         # POLL_INTERVAL_S).
-        if getattr(app.state, "njt_static_status", None) == "not-configured":
+        if static_refresh.njt_static_status(app.state) == "not-configured":
             fail(
                 503,
                 f"NJ Transit is not configured ({njt_auth.NOT_CONFIGURED_WHY}); "
@@ -1119,9 +1126,7 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
     _note_first_attempt(entry)
     try:
         trains, arrivals, feed_timestamp, identity = await main.fetch_njt_trains(
-            getattr(app.state, "njt_stops", None) or {},
-            getattr(app.state, "njt_trips", None) or {},
-            getattr(app.state, "njt_lines", None) or {},
+            generation.stops, generation.trips, generation.lines
         )
     except njt_auth.NjtNotConfigured as exc:
         # Unreachable behind the status guard above, and handled anyway so the
@@ -1196,13 +1201,20 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
         # (feeds.njt.IdentityReport). Surfaced on /api/status rather than only logged, so
         # a drift that starts is visible without reading logs.
         **identity.counts(),
+        # The generation those counts were decoded under (3.5), by its content digest.
+        "generation": generation.identity.content,
     }
     now = time.time()
     # The run njt-schedule-behind is raised from. A failed poll never reaches here, so
-    # only a decode can start, lengthen or end it (feeds.njt.behind_run says why).
-    app.state.njt_behind_run = njt_feed.behind_run(
-        getattr(app.state, "njt_behind_run", None), identity, now
+    # only a decode can start, lengthen or end it (feeds.njt.behind_run says why). A run
+    # held under ANOTHER generation says nothing about this one: the swap ends it, and
+    # this decode starts one if the trains contradict the new schedule too (4.3).
+    previous_run = (
+        getattr(app.state, "njt_behind_run", None)
+        if getattr(app.state, "njt_rows_generation", None) is generation
+        else None
     )
+    app.state.njt_behind_run = njt_feed.behind_run(previous_run, identity, now)
     entry.update(
         data=trains,
         fetched_at=now,
@@ -1227,6 +1239,18 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
     # last-known arrivals on the same fetched_at, consistent with the cache, less
     # any whose time has passed (_drop_departed_kept_rows, Amendment 1's Q9).
     app.state.njt_arrivals = arrivals
+    # THE GENERATION THE ROWS ABOVE WERE DECODED UNDER, written in the same block, with no
+    # await between, as the rows themselves: a board names these rows from it, never from
+    # the newest generation (routes/njt.py), so a swap that landed during this poll's await
+    # serves no row under the other generation's names.
+    app.state.njt_rows_generation = generation
+    # The body this decode read, kept for the refresh's interlock (Q21, 4.3), and the
+    # worker told a decode happened, which a deferred check waits for.
+    if identity.body is not None:
+        app.state.njt_trip_update_body = identity.body
+    worker = getattr(app.state, "static_refresh", None)
+    if worker is not None:
+        worker.note_njt_decode()
 
 
 # EVERY SOURCE THE POLL CYCLE REFRESHES, and the single place that list exists.
@@ -1273,6 +1297,35 @@ FEED_REFRESHERS = (
     ("ferry", "_refresh_ferry"),
     ("njt", "_refresh_njt"),
 )
+
+
+async def _sleep_between_cycles(app: FastAPI) -> None:
+    """The poll loop's sleep after a cycle: POLL_INTERVAL_S, or less when a static
+    generation was swapped (the design's 3.1).
+
+    A SWAP ENDS THE SLEEP and never the cycle. static_refresh.assign_njt sets
+    app.state.poll_wake; set during a cycle, the next one starts as soon as this one ends,
+    and set during the sleep, the sleep ends then. Either way the next NJ Transit poll is
+    the next cycle's, never one started beside the poll in flight, which holds the old
+    generation and would end last and overwrite the new poll's rows (mutation 8).
+
+    asyncio.sleep(POLL_INTERVAL_S) STAYS THE TIMING PRIMITIVE, raced against the wake,
+    so the tests that clock this loop by patching that sleep still see one call a cycle."""
+    wake = getattr(app.state, "poll_wake", None)
+    if wake is None:
+        await asyncio.sleep(POLL_INTERVAL_S)
+        return
+    if wake.is_set():
+        wake.clear()
+        return
+    sleeper = asyncio.ensure_future(asyncio.sleep(POLL_INTERVAL_S))
+    waker = asyncio.ensure_future(wake.wait())
+    try:
+        await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        sleeper.cancel()
+        waker.cancel()
+        wake.clear()
 
 
 async def _poll_feeds(app: FastAPI) -> None:
@@ -1359,7 +1412,7 @@ async def _poll_feeds(app: FastAPI) -> None:
                 # ExceptionGroup, so neither is an Exception and both pass straight
                 # through to the lifespan that owns them.
                 logger.exception("feed poll cycle failed unexpectedly")
-            await asyncio.sleep(POLL_INTERVAL_S)
+            await _sleep_between_cycles(app)
 
 
 # The per-system detail for a system that failed while the poll could not say WHY:

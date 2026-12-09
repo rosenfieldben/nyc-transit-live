@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 
 import httpx
+import njt_generations
 import pytest
 from test_f03_boards import NOW
 
@@ -109,9 +110,14 @@ def fresh(monkeypatch):
         "ferry_stops": {"18": {"id": "18", "name": "Wall St/Pier 11", "lat": 0, "lon": 0}},
         "ferry_arrivals": {},
         "ferry_feed_health": None,
-        "njt_static_status": "ready",
-        "njt_stops": {"109": {"name": "New York Penn Station", "lat": 0, "lon": 0}},
-        "njt_trips": {},
+        # NJ Transit ready to poll: a held generation (Release 2, Step 1), from which the
+        # status is derived.
+        "static": {
+            "njt": njt_generations.from_tables(
+                stops={"109": {"name": "New York Penn Station", "lat": 0, "lon": 0}}
+            )
+        },
+        "njt_rows_generation": None,
         "njt_arrivals": {},
         "njt_feed_health": None,
         "railroad_stops": {
@@ -272,6 +278,10 @@ async def test_the_503_before_any_poll_stays(fresh, monkeypatch):
     # Assigned, not patched: the fixture patched these names, and pytest 9.2 restores a
     # patched app.state name from the instance __dict__, which Starlette's State keeps empty.
     app_module.app.state.njt_static_status = "not-configured"
+    # A deployment that is not configured holds no generation, and since Release 2, Step 1
+    # the status is derived from the one held, so the fixture's comes out of the map it
+    # patched in (and that map goes when the fixture is undone).
+    held = app_module.app.state.static.pop("njt")
     await pollers._refresh_njt(app_module.app, None)
     response = await _get("/api/njt-arrivals/109")
     assert response.status_code == 503
@@ -281,6 +291,7 @@ async def test_the_503_before_any_poll_stays(fresh, monkeypatch):
     assert app_module.app.state.feed_cache["path"].get("systems") is None
     assert app_module.app.state.feed_cache["path"]["error"]["status"] == 503
     app_module.app.state.njt_static_status = "loading"
+    assert held is not None
     await pollers._refresh_njt(app_module.app, None)
     assert app_module.app.state.feed_cache["njt"].get("systems") is None
     response = await _get("/api/njt-arrivals/109")

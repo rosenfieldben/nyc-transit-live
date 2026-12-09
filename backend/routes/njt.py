@@ -20,6 +20,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import static_refresh
 from cache import (
     _require_filled_cache,
     _serve_cached,
@@ -73,11 +74,14 @@ async def get_njt_stops(request: Request, response: Response) -> list[dict]:
     reason is published on /api/status rather than guessed at from an empty list.
     """
     app = request.app
-    status = getattr(app.state, "njt_static_status", "loading")
+    # ONE GENERATION PER REQUEST (the design's reader rule, 3.1): the stations and their
+    # routes come from one publication, and the status is derived from it.
+    generation = static_refresh.njt_generation(app.state)
+    status = static_refresh.njt_static_status(app.state)
     if not _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading."):
         return []
-    stops = getattr(app.state, "njt_stops", None) or {}
-    station_routes = getattr(app.state, "njt_station_routes", None) or {}
+    stops = generation.stops if generation is not None else {}
+    station_routes = generation.station_routes if generation is not None else {}
     # Merge the routes-per-station index (H5) onto each stop dict without mutating
     # the cached app.state stops. Each station carries the route ids its trips run
     # under, which is what the feed says: Port Jervis's came back as MAIN and BERG
@@ -118,10 +122,11 @@ async def get_njt_routes(request: Request, response: Response) -> list[dict]:
     here"; /api/status carries the reason.
     """
     app = request.app
-    status = getattr(app.state, "njt_static_status", "loading")
+    generation = static_refresh.njt_generation(app.state)
+    status = static_refresh.njt_static_status(app.state)
     if not _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading."):
         return []
-    return getattr(app.state, "njt_routes", None) or []
+    return generation.routes if generation is not None else []
 
 
 @router.get("/api/njt-trains", response_model=NjtFeed)
@@ -176,7 +181,15 @@ async def get_njt_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["njt"]
     _require_filled_cache(entry)
-    stops = getattr(app.state, "njt_stops", None) or {}
+    # THE ROWS' OWN GENERATION NAMES THEM (the design's live-state rule, 3.1): the one the
+    # poll that wrote njt_arrivals decoded under, which until the first poll under a new
+    # generation lands is the old one. Naming them from the newest would put another
+    # station's name on a board keyed by the old ids, as on 100 of 144 boards when a swap
+    # landed during the poll's await (verify_m4a.py part E).
+    generation = getattr(app.state, "njt_rows_generation", None) or static_refresh.njt_generation(
+        app.state
+    )
+    stops = generation.stops if generation is not None else {}
     if not _NJT_STOP_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown NJ Transit stop {stop_id}.")
     return {

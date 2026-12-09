@@ -32,6 +32,9 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
+import io
+import json
 import logging
 import os
 import tempfile
@@ -39,6 +42,7 @@ import time
 import zipfile
 import zlib
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TypeVar
 
@@ -287,8 +291,9 @@ def require_parsed(parse: Callable[[], object], member: str, what: str) -> None:
         raise StaticValidationError(f"{member} yielded no usable {what}", member=member)
 
 
-def validate_archive(path: Path, validate: Callable[[zipfile.ZipFile], None]) -> None:
-    """Open `path` as a zip and run the loader's validator over it.
+def validate_archive(path: Path | IO[bytes], validate: Callable[[zipfile.ZipFile], None]) -> None:
+    """Open `path` as a zip and run the loader's validator over it. A stream of bytes in
+    memory is taken too (njt_static.decorative_failure), under the same one failure type.
 
     THE ONE FAILURE TYPE AT THIS BOUNDARY. Anything that goes wrong while reading
     an archive means the archive is unreadable, so everything below
@@ -323,6 +328,245 @@ def validate_archive(path: Path, validate: Callable[[zipfile.ZipFile], None]) ->
         raise StaticValidationError(f"not a readable zip archive ({exc})") from exc
     except Exception as exc:
         raise StaticValidationError(f"unreadable archive ({type(exc).__name__})") from exc
+
+
+def archive_content_digest(raw: bytes) -> str | None:
+    """The archive's `content` digest: the SHA-256, in hex, of every member's name, CRC-32
+    and uncompressed size as its central directory records them; None when zipfile cannot
+    open the bytes.
+
+    WHY IT STANDS BESIDE sha256. Two zips of the same members differ byte for byte when
+    they are written in another order, at another compression level or at another time,
+    so a sha256 that moved does not say the publication did. This is equal across all of
+    those, and moves when any member's bytes do, through its CRC-32 or its size. Whether
+    NJ Transit's two downloads of one publication are byte-identical is what the first
+    runs of this line measure (Q17); until then a refresh compares by this (3.1).
+
+    THE RECIPE, recorded in the design's 3.1, and written to move into static_shared
+    unchanged at Step 1:
+      - every entry of the central directory, directories and repeated names included;
+      - for each, its name, its CRC-32 as 8 lowercase hex digits and its uncompressed size
+        as an integer. Uncompressed, because the compressed size moves with the compression
+        level;
+      - the triples sorted as tuples;
+      - the sorted list written as JSON, each triple a list of the name and the CRC-32 as
+        strings and the size as a number, ASCII only and with no spaces, and that text
+        hashed whole: [["a.txt","3610a686",5],["b.txt","8cdc1683",1]].
+    JSON BECAUSE A NAME IS THE PUBLISHER'S TEXT and can hold any character. A listing of
+    name, tab, CRC, tab, size, newline (the recipe until Claude's pass at 2339e1e, the
+    adversarial round's F11) let one member named "stops.txt<TAB>00000000<TAB>0<LF>trips.txt"
+    write the same text as two members, "stops.txt" and "trips.txt"; JSON quotes every name
+    and escapes every character in it that could end one, so two different lists never
+    write the same text. ASCII only, so the bytes hashed are one encoding's whatever the
+    names hold.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            entries = zf.infolist()
+    except Exception:  # noqa: BLE001 - whatever opening raises, zipfile cannot open these bytes
+        # BROAD ON PURPOSE, and safe to be: the bytes are in memory, so no descriptor or disk
+        # is involved, and every error opening them is about the bytes.
+        return None
+    triples = sorted((info.filename, f"{info.CRC:08x}", info.file_size) for info in entries)
+    text = json.dumps([list(t) for t in triples], ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+# The zip format's end-of-central-directory record: a four-byte signature, 22 bytes in
+# all, followed by the archive comment it declares. How far back from the last byte
+# zipfile searches for it is the running interpreter's, and is no constant here
+# (archive_trailing_bytes).
+_EOCD_SIGNATURE = b"PK\x05\x06"
+_EOCD_SIZE = 22
+
+
+def archive_trailing_bytes(raw: bytes) -> int | None:
+    """How many bytes follow the archive's end, 0 for none; None exactly when zipfile, on
+    the interpreter running this, cannot open the bytes.
+
+    THE END IS WHERE zipfile FINDS IT, asked of zipfile itself. Its end record is the last
+    end-record signature in the bytes: zipfile takes either the last 22 bytes, when they
+    are a record that declares no comment, or the last signature in a window that reaches
+    the final byte. The archive ends after that record and the comment zipfile read with
+    it (ZipFile.comment), which a comment declared longer than what follows cuts short.
+    Clamped at 0 for a signature inside a record zipfile took from the last 22 bytes.
+
+    NO WINDOW OF OUR OWN. How far back zipfile searches differs between patch releases of
+    one minor version: on 3.12.3 the final (1 << 16) + 22 = 65,558 bytes, so an archive
+    followed by 65,536 bytes opens there, and on 3.12.13 and 3.14.3 the final 65,557, so
+    it does not (Claude's pass at 2339e1e; the design's "Open at the build", item 12). A
+    window written here would disagree with the zipfile beside it on one of them, and the
+    line would print a content beside trailing=unreadable. Opening the bytes keeps the
+    two in step: both are None or neither is.
+
+    WHY IT IS PRINTED. A complete archive with bytes after it opens, and the app promotes
+    it today: 2.7's case T4 is the archive followed by NJ Transit's 33-byte invalid-token
+    JSON. The design's Q13 has a refresh refuse one, and nobody has measured whether the
+    real API archive ever carries any."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            comment = len(zf.comment)
+    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
+        return None
+    # zipfile found an end record, so a signature is there to find.
+    at = raw.rfind(_EOCD_SIGNATURE)
+    return max(len(raw) - (at + _EOCD_SIZE + comment), 0)
+
+
+def archive_leading_bytes(raw: bytes) -> int | None:
+    """Where the archive's first member starts in the bytes as received, 0 when nothing is
+    in front of it; None exactly when zipfile, on the interpreter running this, cannot open
+    the bytes.
+
+    HOW IT IS READ (the design's "Open at the build", item 13). zipfile reads each member's
+    local-header offset from the central directory and adds to it the count of bytes it
+    finds in front of the archive: the end record's position less the directory's size and
+    its recorded offset (its `concat`). So the smallest ZipInfo.header_offset is where the
+    first member starts in these bytes, whether the bytes in front were prepended to an
+    archive written alone or the directory's offsets were written to count them. An archive
+    with no member has no first member, and reads 0.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            offsets = [info.header_offset for info in zf.infolist()]
+    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
+        return None
+    return min(offsets, default=0)
+
+
+def archive_repeated_names(raw: bytes) -> list[str] | None:
+    """The member names the central directory gives more than once, sorted, [] for none;
+    None exactly when zipfile cannot open the bytes.
+
+    FROM infolist(), NOT namelist()'s lookup. zipfile keeps every entry of the central
+    directory in infolist(), and its lookup by name (getinfo, open) keeps the LAST entry of
+    a name, so two archives that list the same name twice in another order read different
+    bytes under that name while the content digest, which takes every entry, is equal (Step
+    0's second review, F3; the design's "Open at the build", item 14).
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = [info.filename for info in zf.infolist()]
+    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
+        return None
+    seen: set[str] = set()
+    repeated: set[str] = set()
+    for name in names:
+        (repeated if name in seen else seen).add(name)
+    return sorted(repeated)
+
+
+# The three refusals a refresh makes on the bytes and a cold start does not (the design's
+# Q13, and "Open at the build" items 13 and 14), as /api/status words them. A cold start
+# promotes all three as today: refusing there would serve no schedule at all, where a
+# refresh keeps the generation it holds.
+TRAILING_BYTES_REFUSAL = "bytes after the archive's end"
+LEADING_BYTES_REFUSAL = "bytes before the archive's start"
+REPEATED_NAME_REFUSAL = "a member name appears twice"
+
+
+def refuse_in_a_refresh(raw: bytes) -> None:
+    """Raise StaticValidationError when a refresh must refuse these bytes on their framing
+    alone: bytes after the archive's end (Q13), bytes before its start (item 13), or a
+    member named twice (item 14).
+
+    CALLED ONLY WHERE zipfile OPENS THE BYTES, after `unchanged` is ruled out and beside the
+    cold start's gates. Bytes it cannot open have no `content` and are refused by the
+    always-gate as "not a readable zip archive" (validate_archive), which is the one refusal
+    that leaves a hold in force (the design's item 5); every refusal here knows its content.
+    Each reader below answers None only for bytes zipfile cannot open, so a None here is
+    one of those and is left to the gate.
+    """
+    trailing = archive_trailing_bytes(raw)
+    if trailing:
+        raise StaticValidationError(TRAILING_BYTES_REFUSAL)
+    leading = archive_leading_bytes(raw)
+    if leading:
+        raise StaticValidationError(LEADING_BYTES_REFUSAL)
+    if archive_repeated_names(raw):
+        raise StaticValidationError(REPEATED_NAME_REFUSAL)
+
+
+@dataclass(frozen=True)
+class ArchiveIdentity:
+    """Which publication a generation was built from (the design's 3.1): what /api/status
+    publishes as static_archives.<archive>.generation, and what a refresh compares by.
+
+    `content` IS THE COMPARISON, not `sha256` (archive_content_digest says why). `etag` and
+    `last_modified` are the publisher's own, None where it sent none: NJ Transit's getGTFS
+    sent neither on Step 0's run 496, and its download path keeps no headers.
+    `service_from` and `service_through` are read for identity, not as gates; for NJ
+    Transit `service_through` is the gate's own service_span, so the valid-through date the
+    operator reads and the one the gate judged cannot differ. `trailing_bytes` is what a
+    cold start promoted after the archive's end (a refresh refuses any, Q13).
+    `promoted_at` is None until the generation is assigned, and then the wall-clock instant
+    of that assignment (dataclasses.replace at the one statement that assigns it).
+    """
+
+    archive: str
+    sha256: str
+    content: str | None
+    size: int
+    etag: str | None
+    last_modified: str | None
+    feed_version: str | None
+    service_from: str | None
+    service_through: str | None
+    degraded_members: dict[str, str]
+    trailing_bytes: int
+    built_at: float
+    promoted_at: float | None = None
+    # The bus index's per-borough identities (Step 4); None for every archive until then.
+    boroughs: dict[str, ArchiveIdentity | None] | None = None
+
+    def published(self) -> dict:
+        """The identity as /api/status serves it (models.ArchiveIdentityStatus)."""
+        return {
+            "archive": self.archive,
+            "sha256": self.sha256,
+            "content": self.content,
+            "size": self.size,
+            "etag": self.etag,
+            "last_modified": self.last_modified,
+            "feed_version": self.feed_version,
+            "service_from": self.service_from,
+            "service_through": self.service_through,
+            "degraded_members": dict(self.degraded_members),
+            "trailing_bytes": self.trailing_bytes,
+            "built_at": self.built_at,
+            "promoted_at": self.promoted_at,
+            "boroughs": None,
+        }
+
+
+def archive_identity(
+    archive: str,
+    raw: bytes,
+    *,
+    built_at: float,
+    degraded_members: dict[str, str] | None = None,
+    feed_version: str | None = None,
+    service_from: str | None = None,
+    service_through: str | None = None,
+    etag: str | None = None,
+    last_modified: str | None = None,
+) -> ArchiveIdentity:
+    """The identity of `raw`, the bytes as received. Pure: hashes and reads in memory."""
+    trailing = archive_trailing_bytes(raw)
+    return ArchiveIdentity(
+        archive=archive,
+        sha256=hashlib.sha256(raw).hexdigest(),
+        content=archive_content_digest(raw),
+        size=len(raw),
+        etag=etag,
+        last_modified=last_modified,
+        feed_version=feed_version,
+        service_from=service_from,
+        service_through=service_through,
+        degraded_members=dict(degraded_members or {}),
+        trailing_bytes=trailing or 0,
+        built_at=built_at,
+    )
 
 
 def cached_archive_is_valid(path: Path, validate: Callable[[zipfile.ZipFile], None]) -> bool:

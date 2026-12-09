@@ -63,7 +63,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import env_seams
@@ -557,6 +557,19 @@ class IdentityWarning(NamedTuple):
     trip_id: str = ""
 
 
+class TripUpdateBody(NamedTuple):
+    """One trip-update body as a decode read it, and the wall-clock instant it was decoded
+    at (the `now` handed to decode_njt_trip_updates).
+
+    WHAT THE TRAINS POLL KEEPS FOR THE STATIC REFRESH (the design's 4.3 and Q21): the
+    refresh's interlock decodes the latest body again, against a candidate generation and
+    against the live one, and judges only on a body decoded within OBS_MAX_S of the moment
+    it takes it (interlock_body_is_usable)."""
+
+    raw: bytes
+    decoded_at: float
+
+
 @dataclass(frozen=True)
 class IdentityReport:
     """What one decode found about its trains' identities.
@@ -572,6 +585,11 @@ class IdentityReport:
     joined: int
     checked: int
     warnings: list[IdentityWarning]
+    # THE BODY RIDES THE REPORT, so the trains poll can keep it for the refresh's interlock
+    # without widening the 4-tuple decode_njt_trip_updates and fetch_njt_trains return,
+    # which the tests' stand-in fetches build. None from a report built by hand. Left out
+    # of equality and repr: it is what was read, not what was found.
+    body: TripUpdateBody | None = field(default=None, compare=False, repr=False)
 
     def of_kind(self, kind: str) -> list[IdentityWarning]:
         return [warning for warning in self.warnings if warning.kind == kind]
@@ -667,6 +685,72 @@ def behind_run(run: BehindRun | None, report: IdentityReport, now: float) -> Beh
 def behind_past_hold(run: BehindRun | None) -> bool:
     """Whether a run has lasted long enough for /healthz to name it."""
     return run is not None and run.latest - run.since >= SCHEDULE_BEHIND_HOLD_S
+
+
+# ---------------------------------------------------------------------------
+# The static refresh's interlock (Release 2, Step 1; the design's Q21 and 3.2)
+# ---------------------------------------------------------------------------
+
+
+def interlock_body_is_usable(
+    body: TripUpdateBody | None, taken_at: float, max_age_s: float
+) -> bool:
+    """Whether the interlock may judge on `body`, taken at `taken_at`: one the trains poll
+    decoded no more than `max_age_s` (OBS_MAX_S, 600 s) before.
+
+    THE TERMS A ROW'S AGE IS HELD TO (the design's "Open at the build", item 4). The age is
+    the moment the interlock takes the body less the moment the poll decoded it, both on the
+    wall clock, after the download and the build and not at the check's start; and a body
+    is within the bound at exactly `max_age_s`, as a railroad row is within OBS_MAX_S at
+    `clock - observed <= max_s` (feeds/railroad.py:248, :473), past it only beyond. The
+    bound is passed in because this module cannot import cache at load (feeds/railroad.py
+    reads it inside a function for the same cycle)."""
+    return body is not None and taken_at - body.decoded_at <= max_age_s
+
+
+def count_trip_updates(raw: bytes) -> int:
+    """Every entity of a body that carries a trip update, CANCELED and DELETED included:
+    interlock_counts' `trip_updates` (the design's third ruling's reading)."""
+    return sum(1 for entity in parse_feed(raw).entity if entity.HasField("trip_update"))
+
+
+def holds_candidate_back(live: IdentityReport, candidate: IdentityReport) -> bool:
+    """Q21's interlock: keep the live generation, because the trains are in step under it
+    and not under the candidate.
+
+    The live decode can judge (checked at least the floor, can_judge_schedule) and is in step
+    (schedule_behind does not hold for it), AND the candidate's decode is behind (the same
+    rule holds for it) or joins fewer of the body's trips than the live decode by at least
+    the floor and by at least one in four of the live decode's joined. The floor and the
+    share are the behind rule's own (SCHEDULE_BEHIND_MIN_MISMATCHES, SCHEDULE_BEHIND_ONE_IN),
+    so a difference that rule calls noise is noise here too; whole numbers, as
+    schedule_disagrees compares them. The margin is provisional (the second ruling), and
+    Step 2 replaces "joins fewer" with Q9's count of misses that are not ADDED.
+
+    WHAT IT DOES NOT HOLD. A live decode that cannot judge, or one that is itself behind,
+    holds nothing back: the trains are not in step with what is serving. Neither decode
+    able to judge is the other hold, bounded by one timer period, which the refresh owns
+    (neither_can_judge)."""
+    live_mismatches = len(live.of_kind(NUMBER_MISMATCH))
+    if not can_judge_schedule(live.checked) or schedule_behind(live_mismatches, live.checked):
+        return False
+    if schedule_behind(len(candidate.of_kind(NUMBER_MISMATCH)), candidate.checked):
+        return True
+    fewer = live.joined - candidate.joined
+    return fewer >= SCHEDULE_BEHIND_MIN_MISMATCHES and fewer * SCHEDULE_BEHIND_ONE_IN >= live.joined
+
+
+def neither_can_judge(live: IdentityReport, candidate: IdentityReport) -> bool:
+    """Whether neither decode checked enough trips to judge by: the interlock's bounded hold
+    (Q21), at most one timer period from the candidate's first hold."""
+    return not can_judge_schedule(live.checked) and not can_judge_schedule(candidate.checked)
+
+
+def interlock_counts(report: IdentityReport) -> dict[str, int]:
+    """One decode's entry in static_archives.njt.interlock_counts: three of the five keys of
+    IdentityReport.counts(), under the names njt_feeds publishes them by (the third ruling)."""
+    counts = report.counts()
+    return {key: counts[key] for key in ("joined", "checked", "number_mismatches")}
 
 
 def _own_last_stop(tu, stops: dict[str, dict]) -> dict | None:
@@ -1001,7 +1085,7 @@ def decode_njt_trip_updates(
             }
         )
 
-    report = IdentityReport(joined, checked, warnings)
+    report = IdentityReport(joined, checked, warnings, body=TripUpdateBody(raw, now))
     return trains, _trim_njt_arrivals(arrivals), feed_header, report
 
 

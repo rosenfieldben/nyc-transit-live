@@ -34,6 +34,7 @@ import path_static
 import pollers
 import railroad_static
 import static_data
+import static_refresh
 from feeds import alerts, buses, ferry, path, railroad, subway
 from feeds import njt as njt_feed
 
@@ -79,6 +80,9 @@ EXPECTED_DEFAULTS: dict[str, object] = {
     # The one base the mint cooldown ladder starts from, for a failed mint and a
     # refused fresh token alike (njt_auth.MINT_COOLDOWN_BASE_S, arithmetic beside it).
     "NJT_MINT_COOLDOWN_BASE_S": 600.0,
+    # NJ Transit's static refresh period (Release 2, Step 1; the design's Q2): six hours,
+    # not jittered, from a check's end.
+    "NJT_REFRESH_PERIOD_S": 21600.0,
     # Timing.
     "POLL_INTERVAL_S": 20,
     "ALERT_POLL_INTERVAL_S": 60,
@@ -187,6 +191,7 @@ def test_static_archive_urls_unchanged():
 
 def test_timing_constants_unchanged():
     assert pollers.POLL_INTERVAL_S == 20
+    assert static_refresh.NJT_PERIOD_S == 21600
     assert pollers.ALERT_POLL_INTERVAL_S == 60
     assert cache.FEED_RETENTION_MAX_S == 600
     assert main.STATIC_RETRY_S == 300
@@ -400,6 +405,30 @@ def test_a_degenerate_cooldown_base_refuses_to_start(value):
     assert f"{name} must be a positive, finite number of seconds" in result.stderr, (
         "the refusal names the variable, malformed values included"
     )
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "-inf", "2s", ""])
+def test_a_degenerate_refresh_period_refuses_to_start(value):
+    """NJ Transit's static refresh period is strict too (env_seams.positive_seconds; Release
+    2, Step 1): each refresh is a full getGTFS download, so a period of zero or less, nan or
+    inf would download without pause or never, and a typo must not start a process doing
+    either. The contract tier sets it to a few seconds, which is accepted below."""
+    name = "NJT_REFRESH_PERIOD_S"
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import static_refresh"],
+        cwd=BACKEND,
+        env={**os.environ, name: value},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode != 0, f"{name}={value!r} was accepted"
+    assert f"{name} must be a positive, finite number of seconds" in result.stderr
+
+
+def test_a_short_refresh_period_is_accepted():
+    out = _resolve("__import__('static_refresh').NJT_PERIOD_S", {"NJT_REFRESH_PERIOD_S": "4"})
+    assert out == "4.0"
 
 
 @pytest.mark.parametrize("value", ["1801", "0.5", "1e-9"])

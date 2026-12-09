@@ -84,6 +84,7 @@ import static_shared  # noqa: E402
 from cache import FEED_STALE_AFTER_S  # noqa: E402
 from cache import _sanitize_upstream as _sanitize  # noqa: E402
 from feeds import njt as njt_feed  # noqa: E402
+from static_shared import archive_content_digest, archive_trailing_bytes  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Result model
@@ -1785,89 +1786,6 @@ def _unparseable(exc: BaseException, refusal: str | None, system: str, prefix: s
 # already downloads every archive, NJ Transit's on the run's one token, so printing what
 # it got costs no mint and no request. The four public lines print the same, which the
 # design's Step 5 compares with what production holds.
-
-# The zip format's end-of-central-directory record: a four-byte signature, 22 bytes in
-# all, followed by the archive comment it declares. How far back from the last byte
-# zipfile searches for it is the running interpreter's, and is no constant here
-# (archive_trailing_bytes).
-_EOCD_SIGNATURE = b"PK\x05\x06"
-_EOCD_SIZE = 22
-
-
-def archive_content_digest(raw: bytes) -> str | None:
-    """The archive's `content` digest: the SHA-256, in hex, of every member's name, CRC-32
-    and uncompressed size as its central directory records them; None when zipfile cannot
-    open the bytes.
-
-    WHY IT STANDS BESIDE sha256. Two zips of the same members differ byte for byte when
-    they are written in another order, at another compression level or at another time,
-    so a sha256 that moved does not say the publication did. This is equal across all of
-    those, and moves when any member's bytes do, through its CRC-32 or its size. Whether
-    NJ Transit's two downloads of one publication are byte-identical is what the first
-    runs of this line measure (Q17); until then a refresh compares by this (3.1).
-
-    THE RECIPE, recorded in the design's 3.1, and written to move into static_shared
-    unchanged at Step 1:
-      - every entry of the central directory, directories and repeated names included;
-      - for each, its name, its CRC-32 as 8 lowercase hex digits and its uncompressed size
-        as an integer. Uncompressed, because the compressed size moves with the compression
-        level;
-      - the triples sorted as tuples;
-      - the sorted list written as JSON, each triple a list of the name and the CRC-32 as
-        strings and the size as a number, ASCII only and with no spaces, and that text
-        hashed whole: [["a.txt","3610a686",5],["b.txt","8cdc1683",1]].
-    JSON BECAUSE A NAME IS THE PUBLISHER'S TEXT and can hold any character. A listing of
-    name, tab, CRC, tab, size, newline (the recipe until Claude's pass at 2339e1e, the
-    adversarial round's F11) let one member named "stops.txt<TAB>00000000<TAB>0<LF>trips.txt"
-    write the same text as two members, "stops.txt" and "trips.txt"; JSON quotes every name
-    and escapes every character in it that could end one, so two different lists never
-    write the same text. ASCII only, so the bytes hashed are one encoding's whatever the
-    names hold.
-    """
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            entries = zf.infolist()
-    except Exception:  # noqa: BLE001 - whatever opening raises, zipfile cannot open these bytes
-        # BROAD ON PURPOSE, and safe to be: the bytes are in memory, so no descriptor or disk
-        # is involved, and every error opening them is about the bytes.
-        return None
-    triples = sorted((info.filename, f"{info.CRC:08x}", info.file_size) for info in entries)
-    text = json.dumps([list(t) for t in triples], ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("ascii")).hexdigest()
-
-
-def archive_trailing_bytes(raw: bytes) -> int | None:
-    """How many bytes follow the archive's end, 0 for none; None exactly when zipfile, on
-    the interpreter running this, cannot open the bytes.
-
-    THE END IS WHERE zipfile FINDS IT, asked of zipfile itself. Its end record is the last
-    end-record signature in the bytes: zipfile takes either the last 22 bytes, when they
-    are a record that declares no comment, or the last signature in a window that reaches
-    the final byte. The archive ends after that record and the comment zipfile read with
-    it (ZipFile.comment), which a comment declared longer than what follows cuts short.
-    Clamped at 0 for a signature inside a record zipfile took from the last 22 bytes.
-
-    NO WINDOW OF OUR OWN. How far back zipfile searches differs between patch releases of
-    one minor version: on 3.12.3 the final (1 << 16) + 22 = 65,558 bytes, so an archive
-    followed by 65,536 bytes opens there, and on 3.12.13 and 3.14.3 the final 65,557, so
-    it does not (Claude's pass at 2339e1e; the design's "Open at the build", item 12). A
-    window written here would disagree with the zipfile beside it on one of them, and the
-    line would print a content beside trailing=unreadable. Opening the bytes keeps the
-    two in step: both are None or neither is.
-
-    WHY IT IS PRINTED. A complete archive with bytes after it opens, and the app promotes
-    it today: 2.7's case T4 is the archive followed by NJ Transit's 33-byte invalid-token
-    JSON. The design's Q13 has a refresh refuse one, and nobody has measured whether the
-    real API archive ever carries any."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            comment = len(zf.comment)
-    except Exception:  # noqa: BLE001 - as archive_content_digest: the bytes are in memory
-        return None
-    # zipfile found an end record, so a signature is there to find.
-    at = raw.rfind(_EOCD_SIGNATURE)
-    return max(len(raw) - (at + _EOCD_SIZE + comment), 0)
-
 
 # How much of one publisher's string a line prints. An ETag is a quoted hash and a
 # Last-Modified an HTTP date, both far shorter; a broken or hostile one must not flood the

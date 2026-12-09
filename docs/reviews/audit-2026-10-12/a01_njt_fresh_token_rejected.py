@@ -114,11 +114,15 @@ WHAT IS PRODUCTION CODE HERE (nothing below is re-implemented):
     TOKEN_CACHE as import built it. njt_auth.mint reads the fake's bytes, so every
     exception type is the one production raises.
   * pollers._refresh_njt -> main.fetch_njt_trains -> njt_post, behind the real
-    njt_static_status gate (arms 2, 3 and 5), and pollers._refresh_alerts ->
-    main.fetch_service_alerts with the NJ Transit alert feed's njt_post (arm 2).
+    static gate (arms 2, 3 and 5), which since Release 2, Step 1 reads the held
+    generation, app.state.static["njt"], where it read njt_static_status before; and
+    pollers._refresh_alerts -> main.fetch_service_alerts with the NJ Transit alert
+    feed's njt_post (arm 2).
   * Arm 4: main.lifespan, warmups._warm_njt_static, pollers._poll_feeds with its
     real TaskGroup cycle, pollers._poll_alerts, and the NJ Transit consumers they
-    run.
+    run; and the static refresh worker the lifespan starts beside them since Release
+    2, Step 1 (static_refresh_task), whose first check is its 6 h timer's, so it makes
+    no request in the drive.
   * routes.status /api/status and /healthz, served through the real ASGI app.
   * The cadences and the budget, read live: pollers.POLL_INTERVAL_S,
     pollers.ALERT_POLL_INTERVAL_S (checked against env_seams.DEFAULTS),
@@ -159,8 +163,14 @@ WHAT IS INJECTED (the faults, stated plainly):
     scaled by CADENCE_SCALE (ratio kept); the five non-NJT feed refreshers are no-ops
     (one of them marks each feed cycle); pollers._refresh_alerts is wrapped by a
     pass-through that marks each alert cycle; the four non-NJT static warmups and the
-    bus index build idle; and njt_static's loader returns F07's stub tables so the
-    REAL NJT warmup reaches ready without a request.
+    bus index build idle; and njt_static's loader returns the generation the real
+    derivation (njt_static.generation_from_parse) builds from F07's stub tables (the
+    tables themselves before Release 2, Step 1), so the REAL NJT warmup assigns it and
+    reaches ready without a request.
+  * Arms 2, 3 and 5 seed a fresh app state (seed_app) holding a generation built from
+    F05's tables, stop "109" and no trips or lines: the same tables F05 seeded as
+    app.state.njt_stops and njt_trips before Release 2, Step 1 moved them into one
+    generation.
   * DATA_DIR is a fresh temporary directory; the repository's data/ is never written.
 
 WHAT IT READS BY NAME, and why that is not a pin. The counts come from the fake, the
@@ -332,6 +342,8 @@ import main as main_module  # noqa: E402
 import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
 import pollers  # noqa: E402
+import static_refresh  # noqa: E402
+import static_shared  # noqa: E402
 from feeds import alerts as alerts_feed  # noqa: E402
 from google.transit import gtfs_realtime_pb2 as pb  # noqa: E402
 from starlette.datastructures import State  # noqa: E402
@@ -588,10 +600,30 @@ async def serve(path: str, client_class: type = httpx.AsyncClient) -> httpx.Resp
         return await client.get(path)
 
 
+def seed_generation() -> njt_static.NjtGeneration:
+    """The NJ Transit generation seed_app holds: F05's tables (stop "109", no trips, no
+    lines) and empty others, built directly from those tables rather than from an
+    archive, as backend/tests/njt_generations.from_tables builds one (a witness may not
+    import the tests, so the few lines are here). No service span, so it has no
+    validity crossing."""
+    return njt_static.NjtGeneration(
+        identity=static_shared.archive_identity(
+            "njt", b"a01 seed: F05's tables, no archive", built_at=0.0
+        ),
+        stops={"109": {}},
+        station_routes={},
+        routes=[],
+        trips={},
+        lines={},
+        stop_schedule={},
+        calendar=njt_static.ServiceCalendar(added=frozenset(), weekly=()),
+    )
+
+
 def seed_app() -> dict:
     """The app state a running process has once NJ Transit static is ready, as
-    F05 seeds it: an njt feed entry, a stop table, and a fresh alerts entry
-    (whose health map comes from the real active-feed set).
+    F05 seeds it: an njt feed entry, a generation holding F05's stop table, and a
+    fresh alerts entry (whose health map comes from the real active-feed set).
 
     A NEW State EACH TIME, not attributes overwritten on the old one, so nothing
     a drive leaves behind (including state a future repair might add that this
@@ -600,10 +632,16 @@ def seed_app() -> dict:
     app = main_module.app
     app.state = State()
     app.state.feed_cache = {"njt": cache_module._fresh_entry()}
-    app.state.njt_stops = {"109": {}}
-    app.state.njt_trips = {}
+    # The tables F05 seeded as app.state.njt_stops and njt_trips (njt_lines unset, read
+    # as empty), held as the ONE generation readers take since Release 2, Step 1. The
+    # trains poll's static gate reads the generation, so without one it reports "still
+    # loading" and never polls, whatever njt_static_status says.
+    app.state.static = {"njt": seed_generation()}
     app.state.njt_arrivals = {}
     app.state.njt_feed_health = None
+    # The stored string the warmup still writes beside its assignment. It decides nothing
+    # now (static_refresh.njt_static_status derives "ready" from the generation); it is
+    # set so the seeded state is the one a running process has.
     app.state.njt_static_status = "ready"
     app.state.alerts_cache = cache_module._fresh_alerts_entry()
     return app.state.feed_cache["njt"]
@@ -1319,6 +1357,25 @@ NJT_STATIC_STUB = {
 }
 
 
+def stub_generation() -> njt_static.NjtGeneration:
+    """What load_njt_static returns for NJT_STATIC_STUB since Release 2, Step 1 (it
+    returned the tables themselves before): the real derivation,
+    njt_static.generation_from_parse, over a fresh copy of the tables, as
+    backend/tests/njt_generations.from_parse builds it. No service span is given, so the
+    refresh worker the lifespan now starts has no validity crossing to act on, and its
+    first check is its timer's, NJT_PERIOD_S (6 h) after the cold start: never inside a
+    drive that lasts seconds, so it adds no NJ Transit request to arm 4's counts."""
+    data = copy.deepcopy(NJT_STATIC_STUB)
+    days = frozenset(day for days in data["calendar_dates"].values() for day in days)
+    return njt_static.generation_from_parse(
+        data,
+        identity=static_shared.archive_identity(
+            "njt", b"a01 arm 4: F07's stub tables, no archive", built_at=0.0
+        ),
+        calendar=njt_static.ServiceCalendar(added=days, weekly=()),
+    )
+
+
 def form_fields(request: httpx.Request) -> dict[str, str]:
     """The text fields of a POST body: multipart/form-data, which is how njt_auth's
     transport sends them (files=, one (None, value) per field), or urlencoded."""
@@ -1408,8 +1465,10 @@ async def as_shipped_drive() -> dict:
     async def idle(*_args, **_kwargs) -> None:
         await asyncio.Event().wait()
 
-    async def njt_static_stub(*_args, **_kwargs) -> dict:
-        return copy.deepcopy(NJT_STATIC_STUB)
+    async def njt_static_stub(*_args, **_kwargs) -> njt_static.NjtGeneration:
+        # A generation, as the loader returns one now; a dict would make the real warmup
+        # raise on generation.stops outside its catch and never assign anything.
+        return stub_generation()
 
     real_njt_refresher = pollers._refresh_njt
     real_refresh_alerts = pollers._refresh_alerts
@@ -1453,9 +1512,12 @@ async def as_shipped_drive() -> dict:
     install(fake)
     try:
         async with main_module.lifespan(app):
+            # NJ Transit static is ready where the readers now read it: the status derived
+            # from the held generation (static_refresh.njt_static_status), not the stored
+            # string, which no longer makes anything ready.
             out["came_up"] = await _wait_for(
                 lambda: (
-                    getattr(app.state, "njt_static_status", None) == "ready"
+                    static_refresh.njt_static_status(app.state) == "ready"
                     and len(feed_marks) >= 3
                     and len(alert_marks) >= 2
                     and fake.data_posts >= 2

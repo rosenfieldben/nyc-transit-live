@@ -28,6 +28,7 @@ import zipfile
 from pathlib import Path
 
 import httpx
+import njt_generations
 import pytest
 
 import ferry_static
@@ -908,7 +909,10 @@ def _njt_paths(tmp_path, monkeypatch):
 
 
 async def _load_njt():
-    return await njt_static.load_njt_static()
+    # The loader returns its generation, or None, since Release 2, Step 1; the table reads
+    # the stations it serves, which is what the other four loaders' stops are.
+    generation = await njt_static.load_njt_static()
+    return {"stops": generation.stops} if generation is not None else {}
 
 
 # NJ TRANSIT ALONGSIDE THE FOUR, for the cases that are one rule across every loader
@@ -927,7 +931,9 @@ NJT_LOADER = Loader(
     njt_static._REQUIRED_MEMBERS,
     warm=warmups._warm_njt_static,
     status="njt_static_status",
-    fault="_parse_zip",
+    # Where the load reads and the cached check does not: the parse inside the builder,
+    # which runs in a worker thread since Release 2, Step 1.
+    fault="_parse_open",
 )
 FIVE_LOADERS = [*LOADERS, NJT_LOADER]
 FIVE_IDS = [loader.name for loader in FIVE_LOADERS]
@@ -1479,14 +1485,36 @@ async def test_status_exposes_per_archive_download_state(tmp_path, monkeypatch):
     )
 
 
-async def test_status_static_archives_is_empty_before_any_download():
-    # A cold boot with a warm cache downloads nothing, so the map is empty rather
-    # than carrying misleading nulls for archives nothing has touched.
+async def test_status_static_archives_is_empty_before_any_download(monkeypatch):
+    # A boot that holds no generation and has downloaded nothing publishes an empty map
+    # rather than misleading nulls for archives nothing has touched. Since Release 2, Step
+    # 1 a held generation publishes an entry with no download at all (the test below), so
+    # "a warm cache downloads nothing" no longer means "empty" for NJ Transit; this is the
+    # state before any generation (the design's 4.8).
     app = app_module.app
+    monkeypatch.setattr(app.state, "static", {}, raising=False)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         body = (await client.get("/api/status")).json()
     assert body["static_archives"] == {}
+
+
+async def test_status_a_held_njt_generation_publishes_its_entry_with_no_download(monkeypatch):
+    """3.5's rule, where 4.8's test above pinned the one-shot shape: every held generation
+    publishes an entry, its identity in it, though nothing was downloaded in this process
+    (a cold start served from a warm cache). NJ Transit's alone until Step 4."""
+    app = app_module.app
+    generation = njt_generations.from_tables(stops={"109": {"name": "Penn", "lat": 0, "lon": 0}})
+    monkeypatch.setattr(app.state, "static", {"njt": generation}, raising=False)
+    monkeypatch.delattr(app.state, "static_refresh", raising=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        body = (await client.get("/api/status")).json()
+    assert list(body["static_archives"]) == ["njt"]
+    entry = body["static_archives"]["njt"]
+    assert entry["generation"]["content"] == "test-generation"
+    assert entry["last_promoted_at"] == generation.identity.promoted_at
+    assert (entry["failed_downloads"], entry["last_download_error"]) == (0, None)
 
 
 # The member set each validator enforces, WRITTEN OUT HERE rather than read from

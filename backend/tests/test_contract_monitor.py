@@ -3465,7 +3465,15 @@ def test_the_counts_this_reads_are_the_counts_the_app_publishes():
 
     mirrored = {*cm._NJT_VERDICT_COUNTS, *cm._NJT_OTHER_COUNTS}
     assert mirrored == set(cm.njt_feed.IdentityReport(0, 0, []).counts())
-    assert mirrored == set(models.NjtFeedHealth.model_fields) - {"total", "ok", "failed"}
+    # `generation` (Release 2, Step 1) names the publication the counts were decoded
+    # under and is no count, so it joins the exclusion set rather than the mirror (the
+    # design's 4.8).
+    assert mirrored == set(models.NjtFeedHealth.model_fields) - {
+        "total",
+        "ok",
+        "failed",
+        "generation",
+    }
 
 
 def test_production_not_configured_has_no_schedule_to_be_behind():

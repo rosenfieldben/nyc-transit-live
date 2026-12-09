@@ -93,6 +93,9 @@ SEAM_NAMES = (
     # beside the token seam rather than among the timings, and both are read strictly.
     "NJT_DAILY_MINT_ALLOWANCE",
     "NJT_MINT_COOLDOWN_BASE_S",
+    # NJ Transit's static refresh timer (Release 2, Step 1): six hours from a check's end,
+    # which the contract tier compresses to see a refresh beside both pollers.
+    "NJT_REFRESH_PERIOD_S",
     # Timing.
     "POLL_INTERVAL_S",
     "ALERT_POLL_INTERVAL_S",

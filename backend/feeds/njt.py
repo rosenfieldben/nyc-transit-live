@@ -775,9 +775,14 @@ def interlock_holds_back(
     ONE RULE, TWO READERS (Claude's second pass on PR #165, item 1). The worker asks it of
     its two decodes of one body (holds_candidate_back); the contract monitor asks it before
     any FAIL on production:njt-schedule, production's last decode as the live side and the
-    run's own decode of its download as the candidate, so the monitor never licenses a
-    Redeploy onto a publication the worker would hold back. Keyword arguments, so neither
-    reader can hand a live count in a candidate's place."""
+    run's own decode of its download as the candidate, so the monitor does not license a
+    Redeploy onto a publication the worker would hold back BY THE SAME COUNTS. The worker's
+    two counts are of one body; the monitor's are of two, production's last poll and the
+    run's own minutes later, so a train missing from both schedules that runs in one body and
+    not the other moves the monitor's difference and not the worker's (the third review
+    round's F2; the runbook's third void clause, the worker's own judgment of the same
+    publication, is the backstop). Keyword arguments, so neither reader can hand a live count
+    in a candidate's place."""
     if not can_judge_schedule(live_checked) or schedule_behind(live_mismatches, live_checked):
         return False
     if schedule_behind(candidate_mismatches, candidate_checked):

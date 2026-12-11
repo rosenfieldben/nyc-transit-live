@@ -826,8 +826,10 @@ def test_a_usage_limit_refusal_keeps_its_period_through_the_bounded_hold():
             usage_limited=True,
         )
         assert (record.next_check_at, record.next_trigger) == (T + 18600 + 21600, "timer")
-        respond(record, NO_EVIDENCE, now=T + 18700)
-        assert record.next_check_at == T + 18600 + 21600
+        # A run that starts after the refusal asks nothing before that wait (Q2). (The third
+        # review round's F6: this step used to respond with no evidence, which could not fail.)
+        respond(record, Evidence(stop=stop_run(T + 18700)), now=T + 18700)
+        assert (record.evidence_due, record.next_check_at) == (None, T + 18600 + 21600)
     record = after_a_timer_check()
     _neither_hold(record, ended_at=T)
     _ended(record, "failed", ended_at=T + 18600)
@@ -968,11 +970,17 @@ def test_the_outside_reviews_sequence_reaches_its_33rd_check_at_23_h_51_min_1_s(
 
 
 def test_no_check_begins_within_the_first_rungs_shortest_wait_of_the_one_before():
-    """Item 5 (b), the guarantee: over every sequence of the eight outcomes up to 5 long,
-    cycled or the last repeated (74,888 runs), no check begins less than the first rung's
-    shortest wait, 540 s, after the one before it, the one check at once apart (1 s after
-    the timer check, the run's start). So at most 41 checks in any 6 h and 161 in any 24 h,
-    the ceiling the code enforces, and each is reached. Ruling A adds no cap below it."""
+    """Item 5 (b), as the pass asked it: over every sequence of the eight outcomes up to 5
+    long, cycled or the last repeated (74,888 runs), no check begins less than the first
+    rung's shortest wait, 540 s, after the one before it, the one check at once apart (1 s
+    after the timer check, the run's start), so at most 41 checks in any 6 h and 161 in any
+    24 h, each reached.
+
+    ON THIS HARNESS'S LATTICE ONLY (the third review round's F3, left for a ruling): at the
+    shortest jitter every rung and the period are multiples of 540 s, and each check ends at
+    its own start. The worker does not enforce the 540 s: a bounded hold's promotion, and a
+    check pulled back to it, can begin sooner (the test below pins two such cases), so this
+    is a figure of the harness, not a guarantee of the code."""
     runs, shortest_gap, most_6h, most_24h = 0, float("inf"), 0, 0
     for length in range(1, 6):
         for outcomes in itertools.product(_LADDER_OUTCOMES, repeat=length):
@@ -984,6 +992,67 @@ def test_no_check_begins_within_the_first_rungs_shortest_wait_of_the_one_before(
                 most_6h = max(most_6h, _most_in_any(times, 21600.0))
                 most_24h = max(most_24h, _most_in_any(times, 86400.0))
     assert (runs, shortest_gap, most_6h, most_24h) == (74888, 540.0, 41, 161)
+
+
+def test_the_worker_does_not_enforce_the_540_s_ceiling_off_the_lattice():
+    """The third review round's F3, pinned and left for a ruling: the ceiling of item 5 (b)
+    is the harness's, not the code's. (1) A hold neither decode can judge, of one content,
+    begun at 100 s at the jitter 0.96 (rand 0.3): its rungs land at 676 to 21,412 s, and the
+    bounded promotion, a period after the hold began, comes 288 s after the last of them.
+    (2) At the shortest jitter, a failed check that ends 5 s before such a hold's bound is
+    followed by the bound's check 5 s later. Making 540 s a guarantee would take a floor on
+    the spacing of checks in the worker, which item 5 asked not to change."""
+    record = after_a_timer_check(ended_at=0.0)
+    starts, now = [], 100.0
+    while not (
+        record.held_back_content == "candidate"
+        and record.held_back_since is not None
+        and now - record.held_back_since >= static_refresh.NJT_PERIOD_S
+    ):
+        starts.append(round(now))
+        static_refresh.finish(
+            record,
+            "held_back",
+            trigger="timer",
+            ended_at=now,
+            error=static_refresh.TRAINS_NOT_ON_IT,
+            content="candidate",
+            counts={"trip_updates": None, "live": None, "candidate": None},
+            neither_could_judge=True,
+            rand=lambda: 0.3,
+        )
+        now = record.next_check_at
+    assert starts == [100, 676, 1828, 4132, 7588, 11044, 14500, 17956, 21412]
+    assert (round(now), round(now - starts[-1])) == (21700, 288), "the promotion's check"
+
+    record = after_a_timer_check(ended_at=0.0)
+    static_refresh.finish(
+        record,
+        "held_back",
+        trigger="timer",
+        ended_at=0.0,
+        error=static_refresh.TRAINS_NOT_ON_IT,
+        content="candidate",
+        counts={"trip_updates": None, "live": None, "candidate": None},
+        neither_could_judge=True,
+        rand=shortest,
+    )
+    static_refresh.finish(
+        record, "failed", trigger="timer", ended_at=21595.0, error="the reason", rand=shortest
+    )
+    assert record.next_check_at == 21600.0
+
+
+def test_promotions_in_turn_pass_q3s_10_and_30_with_nothing_failed_and_no_hold():
+    """The third review round's F3, its second half: Q3's 10 in 6 h and 30 in 24 h hold
+    where nothing fails, no hold stands and nothing is promoted. A run starting under each
+    new generation after each promotion reads 12 and 32 with an unchanged check between,
+    and 41 and 161 with none, a publication every nine minutes (the ceiling's own row)."""
+    assert len(_ladder(["promoted", "unchanged"], cycle=True, horizon=21600.0)) == 12
+    assert len(_ladder(["promoted", "unchanged"], cycle=True, horizon=86400.0)) == 32
+    assert len(_ladder(["promoted"], cycle=True, horizon=21600.0)) == 41
+    assert len(_ladder(["promoted"], cycle=True, horizon=86400.0)) == 161
+    assert len(_ladder(["unchanged"], cycle=True, horizon=86400.0)) == 30
 
 
 def test_a_run_that_starts_on_the_rungs_or_with_an_ask_pending_asks_nothing_more():

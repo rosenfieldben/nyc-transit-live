@@ -5582,14 +5582,49 @@ def test_the_interlock_is_asked_of_production_as_the_live_side():
     assert "licenses" not in line.detail and "promoted at" not in line.detail
 
 
-def test_an_interlock_that_cannot_be_asked_licenses_nothing():
+def test_the_interlock_is_asked_of_two_bodies_where_the_worker_reads_one():
+    """The third review round's F2, pinned and left for a ruling: production's last poll
+    carried six trains missing from both schedules (missed 6) that this run's later body no
+    longer carries, and this run's download lacks eight running trip ids (missed 8). The line
+    asks the rule of 6 beside 8, a difference of 2, and FAILs; the worker, reading either one
+    body (0 beside 8, or 6 beside 14), would hold the download back. The runbook's third void
+    clause, the worker's own judgment of the same publication, is the backstop."""
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(missed=8),
+        njt_feeds={**_ONE_STOP_SHORT, "missed": 6},
+        static_archives=_refreshed(),
+    )
+    assert line.status == cm.FAIL
+    assert "this FAIL licenses the README's Redeploy" in line.detail
+    for live_missed, candidate_missed in ((0, 8), (6, 14)):
+        assert cm.njt_feed.interlock_holds_back(
+            live_checked=86,
+            live_mismatches=0,
+            live_missed=live_missed,
+            candidate_checked=86,
+            candidate_mismatches=0,
+            candidate_missed=candidate_missed,
+        )
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        pytest.param({"checked": "86"}, id="checked-text"),
+        # The third review round's F5: more mismatches than trips checked is no decode either,
+        # and read as counts it is a live side behind, which the rule never holds back.
+        pytest.param({"number_mismatches": 90}, id="mismatches-over-checked"),
+    ],
+)
+def test_an_interlock_that_cannot_be_asked_licenses_nothing(unreadable):
     """Production's checked and number_mismatches not two counts, beside witness counts it can
     read: the rule has no live side to be asked of, so the witness arm issues no licence the
     rule might contradict. The mismatch arm says why it cannot judge either."""
     line = _schedule_line(
         _fresh(86),
         own=_witness_counts(),
-        njt_feeds={**_ONE_STOP_SHORT, "checked": "86"},
+        njt_feeds={**_ONE_STOP_SHORT, **unreadable},
         static_archives=_refreshed(),
     )
     assert (line.status, line.detail) == (

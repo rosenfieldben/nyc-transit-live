@@ -1231,7 +1231,10 @@ do not: their train numbers in step where production's contradict its schedule, 
 line's second arm, a MISS or stop witness under its trigger where production's is past its
 threshold. It shows too that production does not hold the publication the run downloaded and,
 by the second arm, that the app's interlock would not hold that download back: either is a
-`WARN` instead. Not by `last_check`, and not by judgment alone. The licence holds only while
+`WARN` instead. The second is the worker's rule asked of production's last decode beside this
+run's own, two trip-update bodies minutes apart, so a train running in one and not the other
+moves it; the worker's own judgment of the same publication is the third clause below. Not by
+`last_check`, and not by judgment alone. The licence holds only while
 that `FAIL` still describes production: a check production completes after that run's download
 and that reads `promoted` voids it (the refresh took the publication), and so does `/healthz`
 no longer naming `njt-schedule-behind`. The `FAIL` prints the two values the first of these is
@@ -1243,10 +1246,17 @@ it. After the two instants the `FAIL` prints two contents: the first 16 hex digi
 run's download's content digest and of production's `static_archives.njt.generation.content`. A
 third clause voids the licence, read immediately before the Redeploy:
 `static_archives.njt.held_back_content` beginning with the 16 hex digits the `FAIL` names for
-that run's download voids it (production's interlock is holding that very publication back; wait for the
-hold's next check). Read `static_archives.njt` and `/healthz` immediately before the Redeploy.
-On the licence the Redeploy goes ahead whatever `last_check` reads, and a hold of another
-publication does not stop it, but conditions 4 and 5 still apply: under a mint hold it waits
+that run's download voids it (production's interlock is holding that very publication back;
+wait for the hold's next check), unless production's last decode cannot judge or is behind
+(`njt_feeds.checked` under 5, or `number_mismatches` 5 or more and a quarter or more of
+`checked`): then its interlock holds nothing back, the hold is the record of an earlier check,
+and the worker's next check would promote it. A fourth clause voids it too: a hold begun after
+that run's download completed (`held_back_since` later than the download time the `FAIL`
+prints), whatever its content, since NJ Transit serves that publication now and a Redeploy, a
+cold start with no interlock, would load it. Read `static_archives.njt` and `/healthz`
+immediately before the Redeploy. On the licence the Redeploy goes ahead whatever `last_check`
+reads, and a hold of another publication begun before that run's download does not stop it,
+but conditions 4 and 5 still apply: under a mint hold it waits
 for the hold's end unless Ben decides otherwise. A held-back check alone ("the trains are not
 on this publication yet") is never the case: a Redeploy would load the very publication the
 interlock is keeping out. It costs about half a minute to two minutes to the first promotion
@@ -1637,8 +1647,11 @@ asks the worker's rule itself, production's last decode as the live side (`njt_f
 `checked`, `number_mismatches` and `missed`) and this run's as the candidate; where it holds
 the candidate back, as where this run misses three or more trip ids production's decode does
 not, the line is a `WARN` that licenses nothing and gives both sides' `missed`, so the licence
-never sends a Redeploy onto a publication the worker would keep out. The first arm need not ask
-it: its `FAIL` needs production behind, and the interlock holds nothing back from a live
+agrees with the worker on the same counts. The two decodes are of two trip-update bodies,
+production's last poll and this run's, where the worker reads one, so a train missing from
+both schedules that runs in one and not the other can move the line's comparison; the
+runbook's third void clause reads the worker's own judgment of the same publication. The
+first arm need not ask it: its `FAIL` needs production behind, and the interlock holds nothing back from a live
 generation that is behind. Both sides past is a `WARN` (NJ Transit at odds with itself), and so
 are a download the app's gate refuses and a run with nothing to set beside it, which includes a
 stop witness of this run's that cannot say (a trip at an absent stop id, no measured pair, or a

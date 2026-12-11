@@ -126,11 +126,23 @@ def test_a_hold_of_the_publication_the_fail_names_voids_the_licence():
         "A third clause voids the licence, read immediately before the Redeploy: "
         "`static_archives.njt.held_back_content` beginning with the 16 hex digits the `FAIL` "
         "names for that run's download voids it (production's interlock is holding that very "
-        "publication back; wait for the hold's next check)."
+        "publication back; wait for the hold's next check), unless production's last decode "
+        "cannot judge or is behind (`njt_feeds.checked` under 5, or `number_mismatches` 5 or "
+        "more and a quarter or more of `checked`): then its interlock holds nothing back, the "
+        "hold is the record of an earlier check, and the worker's next check would promote it."
+    ) in runbook
+    # The third review round's F1: a hold begun after the download, of any content, is a
+    # publication NJ Transit serves now, which a Redeploy (a cold start, no interlock) loads.
+    assert (
+        "A fourth clause voids it too: a hold begun after that run's download completed "
+        "(`held_back_since` later than the download time the `FAIL` prints), whatever its "
+        "content, since NJ Transit serves that publication now and a Redeploy, a cold start "
+        "with no interlock, would load it."
     ) in runbook
     assert (
         "On the licence the Redeploy goes ahead whatever `last_check` reads, and a hold of "
-        "another publication does not stop it, but conditions 4 and 5 still apply"
+        "another publication begun before that run's download does not stop it, but "
+        "conditions 4 and 5 still apply"
     ) in runbook
     assert "whether or not a hold is in force" not in runbook
 

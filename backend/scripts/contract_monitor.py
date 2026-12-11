@@ -4466,11 +4466,17 @@ def _judge_production_witnesses(
         _licence_times' two instants and two contents.
 
     The four rows before the FAIL are asked in that order, the first that applies naming
-    itself (item 2). THE LICENCE NEVER CONTRADICTS THE INTERLOCK (item 1): reproduced by
+    itself (item 2). THE LICENCE ASKS THE INTERLOCK'S OWN RULE (item 1): reproduced by
     Claude, production one stop id short of the committed schedule (86 joined, 86 checked, 0
     mismatches, 0 missed, 42 trips at the absent id) beside downloads restoring the stop and
     lacking 0, 1, 2, 3 or 81 of the feed's trip ids read FAIL five times, while the worker
-    held the last two back. The MISS witness's own read is ruling B's (item 6, at `reads`).
+    held the last two back; now the last two are WARN. The rule is asked of two bodies,
+    production's last poll and this run's own, where the worker asks it of one, so a train
+    missing from both schedules that runs in one and not the other moves this arm's
+    difference and not the worker's (the third review round's F2, left for a ruling): the
+    licence agrees with the interlock on the same counts, and the runbook's third void
+    clause reads the worker's own judgment of the same publication. The MISS witness's own
+    read is ruling B's (item 6, at `reads`).
 
     Each row is one clause naming every witness that reads so; the arm's verdict is the
     worst of them. A fault in this run's own witness read never crashes the run."""
@@ -4554,7 +4560,8 @@ def _judge_production_witnesses(
     # THE ROWS THAT TURN THIS ARM'S FAIL INTO A WARN, in item 2's order (Claude's second pass on
     # PR #165), the first that applies naming itself; each licenses nothing. The interlock is
     # asked last, of production's last decode as the live side and this run's as the
-    # candidate, so this arm never licenses a Redeploy onto a download the app would hold back.
+    # candidate: on the same counts this arm licenses nothing the app would hold back (on two
+    # bodies the counts can differ; the docstring's F2).
     holds = _interlock_would_hold(data, prod, fresh, own) if under else False
     if under and refused:
         verdicts.append(WARN)

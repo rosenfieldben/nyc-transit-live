@@ -1,0 +1,1258 @@
+"""The refresh worker's evidence triggers, Q3's rungs, the bound on downloads, and Q4's code
+(Release 2, Step 2; the design's 3.2 and 6.2, and the Decisions' Q3, Q4, Q9, Q18 and Q21).
+
+What these pin, by the design's numbers:
+  A. respond_to_evidence and finish, pure: the start of a behind, MISS or stop run is a check
+     at once, labelled by its trigger; while any run holds, each check takes the next of Q3's
+     rungs from its end (600, 1200, 2400, 3600 s, jittered 0.9 to 1.1); once none holds the
+     archive returns to its timer (mutation 3); after a promotion a run waits for the first
+     rung; evidence that ends and starts again climbs the ladder, and only a timer or
+     validity check that ends with none returns it to the first rung.
+  B. Step 2's condition 7, through RefreshWorker: everything due in one poll is one check;
+     a run that starts while a check is in flight, waits in Q25's settle, or waits out a
+     mint hold with no token starts no second one; a usage-limit refusal takes no rung, and
+     no run starts a check before its timer.
+  C. Mutations 8, 9 and 11: the rungs end only once every run has ended, and a MISS count,
+     or a count of trips at absent stop ids, moving about its trigger is one run, one check.
+  D. Q4's static-refresh-failing: the failures arm at the third refusal, with /healthz still
+     answering 200 (mutation 6's companion); held_back a good check (mutation 12); the age
+     arm's boundary and the mint holds it leaves out; "expired"; nothing before a first check.
+  E. The interlock judged by Q9's count of misses that are not ADDED.
+  F. The clocks the evidence is read on: a swap between a run's start and the worker's look,
+     a process with no evidence yet, and Eastern midnight for a hold's span.
+  G. Extreme values stop nothing.
+
+HERMETIC: no socket (getGTFS is an injected fetch, /healthz an ASGI transport), no credential,
+and every clock injected. Where the worker's own loop runs, the test waits on events it sets
+itself, never on time. Expectations are literals, or come from code these tests are not about
+(zipfile, the decoder, zoneinfo).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import io
+import json
+import math
+import types
+import warnings
+import zipfile
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+import bus_static
+import main as app_module
+import njt_auth
+import njt_static
+import static_refresh
+import static_shared
+from feeds import njt as njt_feed
+from feeds.shared import NYC_TZ
+from routes import status as status_routes
+
+pytestmark = pytest.mark.anyio
+
+FIXTURES = Path(__file__).parent / "fixtures"
+GTFS = FIXTURES / "njt_gtfs"
+TU = (FIXTURES / "njt_tu.pb").read_bytes()
+# The capture's own instant, inside the fixture's span (20260818 to 20270501), so a candidate
+# built from it is in service on every clock these tests read.
+TU_NOW = json.loads((FIXTURES / "njt_tu_expected.json").read_text(encoding="utf-8"))["now"]
+# Q2's timer, 6 h, and the bound on its age arm, three of them (Q4).
+PERIOD = 21600.0
+THREE_PERIODS = 64800.0
+MEMORY = {"vm_rss_kb": 300_000, "vm_hwm_kb": 310_000}
+TOKEN = njt_auth.BorrowedToken("tok-1", 1)
+# A base instant for the pure tests: any will do, and a whole one keeps every sum exact.
+T = 1_000_000.0
+
+Evidence = static_refresh.Evidence
+NO_EVIDENCE = static_refresh.NO_EVIDENCE
+
+
+# ---------------------------------------------------------------------------
+# Archives, generations and a world to check in (after test_static_generation.py, whose
+# helpers are private to it and change under its own branch's edits)
+# ---------------------------------------------------------------------------
+
+
+def members() -> dict[str, bytes]:
+    """The committed fixture publication, member by member, as bytes."""
+    return {path.name: path.read_bytes() for path in sorted(GTFS.glob("*.txt"))}
+
+
+def archive(parts: dict[str, bytes] | None = None) -> bytes:
+    """A deflated zip of `parts` (the fixture by default), every member dated alike so two
+    builds of one member set are the same bytes."""
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, body in (parts or members()).items():
+                info = zipfile.ZipInfo(name, date_time=(2026, 9, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, body)
+    return buf.getvalue()
+
+
+def renamed_trips(prefix: str = "R") -> dict[str, bytes]:
+    """The fixture with every trip id replaced by one the capture's trains do not carry: a
+    publication the trains are not on."""
+    parts = members()
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = parts[name].decode("utf-8").split("\r\n")
+        out = [lines[0]] + [prefix + line if line else line for line in lines[1:]]
+        parts[name] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+def retitled(stop_id: str = "38", name: str = "A STATION RENAMED") -> dict[str, bytes]:
+    """The fixture with one station's name changed: another publication whose trips the
+    capture's trains are still on."""
+    parts = members()
+    lines = parts["stops.txt"].decode("utf-8").split("\r\n")
+    header = lines[0].split(",")
+    at, named = header.index("stop_id"), header.index("stop_name")
+    out = [lines[0]]
+    for line in lines[1:]:
+        cells = line.split(",")
+        if line and cells[at] == stop_id:
+            cells[named] = f'"{name}"'
+        out.append(",".join(cells))
+    parts["stops.txt"] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+def refused_candidate(prefix: str) -> bytes:
+    """A publication the gate refuses (a stops.txt of headers only), its trips renamed by
+    `prefix` so each prefix is another content: another candidate, not the same one again."""
+    parts = renamed_trips(prefix)
+    parts["stops.txt"] = parts["stops.txt"].split(b"\r\n", 1)[0] + b"\r\n"
+    return archive(parts)
+
+
+def build(tmp_path: Path, raw: bytes, name: str = "live.zip") -> njt_static.NjtGeneration:
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return njt_static.build_njt_generation(path, clock=lambda: 1.0)
+
+
+class Clock:
+    """The wall clock a check reads, moved by the test alone."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class MonoClock:
+    """The token cache's monotonic clock, moved by the test."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def world(live: njt_static.NjtGeneration, **state) -> types.SimpleNamespace:
+    """An app whose NJ Transit generation is `live`, its cold start settled."""
+    values = {
+        "static": {"njt": live},
+        "njt_static_status": "ready",
+        "subway_static_status": "ready",
+        "railroad_static_status": "ready",
+        "path_static_status": "ready",
+        "ferry_static_status": "ready",
+        "njt_trip_update_body": None,
+        **state,
+    }
+    return types.SimpleNamespace(state=types.SimpleNamespace(**values))
+
+
+def io_for(
+    clock: Clock,
+    *,
+    body=None,
+    borrowed: njt_auth.BorrowedToken | None = TOKEN,
+    posts: list | None = None,
+    during_fetch: float = 0.0,
+    gate=None,
+) -> static_refresh.RefreshIO:
+    """A check's I/O: `body` is what getGTFS answers or raises (or a callable returning it,
+    read at each POST), `during_fetch` the seconds the download takes on the clock, every
+    POST appended to `posts`, and `gate`, when given, awaited inside the POST, which is how a
+    test holds a check in flight."""
+
+    async def fetch(token):
+        if posts is not None:
+            posts.append(token)
+        if gate is not None:
+            await gate()
+        clock.advance(during_fetch)
+        served = body() if callable(body) else body
+        if isinstance(served, Exception):
+            raise served
+        return served
+
+    async def no_sleep(_seconds):
+        await asyncio.sleep(0)
+
+    return static_refresh.RefreshIO(
+        clock=clock,
+        borrow=lambda: borrowed,
+        fetch=fetch,
+        memory=lambda: dict(MEMORY),
+        rand=lambda: 0.5,  # the jitter's middle: each rung exactly as written
+        sleep=no_sleep,
+    )
+
+
+def keep_body(app, raw: bytes, decoded_at: float) -> None:
+    app.state.njt_trip_update_body = njt_feed.TripUpdateBody(raw, decoded_at)
+
+
+def held_world(live, clock: Clock, **io_kwargs):
+    """An app holding `live` as assigned at clock.now, and a worker whose cold start promoted
+    it then: the archive's first check, from whose end the timer runs (3.9)."""
+    app = world(live)
+    held = static_refresh.assign_njt(app, live, now=clock.now)
+    worker = static_refresh.RefreshWorker(app, io_for(clock, **io_kwargs))
+    worker.cold_start_promoted(held, None)
+    return app, held, worker
+
+
+async def look(worker: static_refresh.RefreshWorker, clock: Clock):
+    """What the worker's loop does when it looks at clock.now (RefreshWorker.run without its
+    waits): the check due now, run to its end, as (trigger, outcome); None when none is due."""
+    action = worker.next_action()
+    if action is None or action[0] > clock.now:
+        return None
+    return action[1], await worker.check(action[1])
+
+
+def checks_ended(worker: static_refresh.RefreshWorker) -> asyncio.Event:
+    """An event set as each check the worker's own loop runs returns, so a test waits on the
+    check's end and never on time."""
+    ended = asyncio.Event()
+    real = worker.check
+
+    async def check(trigger):
+        try:
+            return await real(trigger)
+        finally:
+            ended.set()
+
+    worker.check = check  # run() calls self.check, which the instance attribute shadows
+    return ended
+
+
+async def settle_loop() -> None:
+    """A few turns of the event loop, so the worker's loop reaches its next wait."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+async def stop(runner: asyncio.Task) -> None:
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+
+# The witnesses' runs, as feeds.njt hands them out, and the counts that move them.
+
+
+def behind(at: float) -> njt_feed.BehindRun:
+    return njt_feed.BehindRun(since=at, latest=at)
+
+
+def miss(at: float) -> njt_feed.MissRun:
+    return njt_feed.MissRun(at, at, None, None)
+
+
+def stop_run(at: float) -> njt_feed.StopRun:
+    return njt_feed.StopRun(since=at, latest=at)
+
+
+def witnessed(
+    *, running: int = 90, missed: int = 0, absent_stop_trips: int = 0, measured_pairs: int = 0
+) -> njt_feed.WitnessCounts:
+    return njt_feed.WitnessCounts(
+        running=running,
+        added=0,
+        missed=missed,
+        absent_stop_trips=absent_stop_trips,
+        absent_stop_calls=absent_stop_trips,
+        measured_pairs=measured_pairs,
+        fast_pairs=0,
+    )
+
+
+def report(joined: int, checked: int, mismatches: int = 0) -> njt_feed.IdentityReport:
+    warned = [njt_feed.IdentityWarning(njt_feed.NUMBER_MISMATCH, "") for _ in range(mismatches)]
+    return njt_feed.IdentityReport(joined=joined, checked=checked, warnings=warned)
+
+
+def decode(app, held, now: float, counts: njt_feed.WitnessCounts, found: njt_feed.IdentityReport):
+    """One decode of the trains poll under `held`, the generation it decoded under the last
+    time too, moving the three runs as pollers._refresh_njt and _read_witnesses move them."""
+    state = app.state
+    state.njt_behind_run = njt_feed.behind_run(getattr(state, "njt_behind_run", None), found, now)
+    state.njt_miss_run = njt_feed.miss_run(
+        getattr(state, "njt_miss_run", None), counts, found.checked, now
+    )
+    state.njt_stop_run = njt_feed.stop_run(getattr(state, "njt_stop_run", None), counts, now)
+    state.njt_rows_generation = held
+
+
+# The pure functions, each call with the middle of the jitter unless a test says otherwise.
+
+
+def mid() -> float:
+    return 0.5
+
+
+def after_a_timer_check(ended_at: float = T) -> static_refresh.ArchiveRefresh:
+    """A record whose last check was a timer check that ended `unchanged` with no evidence:
+    the archive on its timer, its rung index at the first rung."""
+    record = static_refresh.ArchiveRefresh()
+    static_refresh.finish(record, "unchanged", trigger="timer", ended_at=ended_at, rand=mid)
+    return record
+
+
+def respond(record, evidence: Evidence, now: float, rand=mid) -> None:
+    static_refresh.respond_to_evidence(record, evidence, now=now, rand=rand)
+
+
+def answer(record, evidence: Evidence, *, trigger: str, ended_at: float, rand=mid) -> None:
+    """A check that ended `unchanged` with `evidence` read at its end."""
+    static_refresh.finish(
+        record, "unchanged", trigger=trigger, ended_at=ended_at, rand=rand, evidence=evidence
+    )
+
+
+def arms(record, generation, now: float, holds=()) -> tuple[str, ...]:
+    return static_refresh.refresh_failing_arms(record, generation, now=now, holds=holds)
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory):
+    """The fixture publication built once: a generation is frozen, and nothing here mutates
+    one (assign_njt assigns a copy)."""
+    return build(tmp_path_factory.mktemp("live"), archive())
+
+
+@pytest.fixture(autouse=True)
+def _stage_beside_the_cache(tmp_path, monkeypatch):
+    """A check writes its stage beside the cache file, and promotes over it: a temp one; and
+    the download record a check writes is this test's own."""
+    monkeypatch.setattr(njt_static, "NJT_STATIC_ZIP", tmp_path / "cache" / "gtfs_njt.zip")
+    monkeypatch.setattr(static_shared, "_ARCHIVE_STATUS", {})
+
+
+def test_the_period_these_literals_assume_is_q2s_six_hours():
+    """Every literal below is written against Q2's 6 h; an environment that overrode it
+    (NJT_REFRESH_PERIOD_S) would fail here first, by name, rather than everywhere."""
+    assert static_refresh.NJT_PERIOD_S == PERIOD == 6 * 3600
+    assert static_refresh.HELD_BACK_RUNGS_S == (600.0, 1200.0, 2400.0, 3600.0)
+
+
+# ---------------------------------------------------------------------------
+# A. respond_to_evidence and finish, pure (3.2, Q3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("evidence", "trigger"),
+    [
+        (Evidence(behind=behind(T + 100)), "behind"),
+        (Evidence(miss=miss(T + 100)), "miss"),
+        (Evidence(stop=stop_run(T + 100)), "stop"),
+        # Two starting in one decode ask one check, labelled by the first in 3.5's order.
+        (Evidence(miss=miss(T + 100), stop=stop_run(T + 100)), "miss"),
+    ],
+)
+def test_a_runs_start_is_a_check_at_once_labelled_by_its_trigger(evidence, trigger):
+    record = after_a_timer_check()
+    respond(record, evidence, now=T + 100)
+    assert (record.evidence_due, record.evidence_trigger) == (T + 100, trigger)
+    assert (record.next_check_at, record.next_trigger) == (T + PERIOD, "timer"), "timer kept"
+
+
+@pytest.mark.parametrize(
+    ("rand", "steps"),
+    [
+        (0.5, [600.0, 1200.0, 2400.0, 3600.0, 3600.0]),
+        (0.0, [540.0, 1080.0, 2160.0, 3240.0, 3240.0]),
+        (1.0, [660.0, 1320.0, 2640.0, 3960.0, 3960.0]),
+    ],
+)
+def test_while_evidence_holds_each_check_takes_the_next_rung_from_its_end(rand, steps):
+    """Q3's rungs, 10, 20 and 40 minutes and then every 60, each from the END of the check
+    before it (the rulings' item 1), jittered 0.9 to 1.1; labelled by the open run; and a run
+    a check answered asks nothing again."""
+    record = after_a_timer_check()
+    evidence = Evidence(behind=behind(T + 100))
+    respond(record, evidence, now=T + 100, rand=lambda: rand)
+    end = T + 160
+    taken = []
+    for _ in range(5):
+        answer(record, evidence, trigger="behind", ended_at=end, rand=lambda: rand)
+        respond(record, evidence, now=end + 1, rand=lambda: rand)
+        assert (record.evidence_due, record.next_trigger) == (None, "behind")
+        taken.append(record.next_check_at - end)
+        end = record.next_check_at + 45  # each rung's check takes 45 s
+    if rand == 0.5:
+        assert taken == steps
+    else:
+        assert taken == pytest.approx(steps)
+
+
+def test_when_the_evidence_ends_the_archive_returns_to_its_timer():
+    """MUTATION 3. Ended between two rungs: next_check_at goes back to the last check's end
+    plus the period, labelled `timer`; and a rung's check during which it ended takes the
+    period from its own end, not the next rung."""
+    record = after_a_timer_check()
+    evidence = Evidence(behind=behind(T + 100))
+    respond(record, evidence, now=T + 100)
+    answer(record, evidence, trigger="behind", ended_at=T + 160)
+    answer(record, evidence, trigger="behind", ended_at=T + 800)
+    assert record.next_check_at == T + 800 + 1200
+    respond(record, NO_EVIDENCE, now=T + 900)
+    assert (record.next_check_at, record.next_trigger) == (T + 800 + 21600, "timer")
+    assert record.evidence_due is None
+
+    record = after_a_timer_check()
+    respond(record, evidence, now=T + 100)
+    answer(record, evidence, trigger="behind", ended_at=T + 160)
+    answer(record, NO_EVIDENCE, trigger="behind", ended_at=T + 790)
+    assert (record.next_check_at, record.next_trigger) == (T + 790 + 21600, "timer")
+
+
+@pytest.mark.parametrize("promoted_by", ["cold-start", "timer"])
+def test_after_a_promotion_a_run_waits_for_the_first_rung_from_its_end(promoted_by):
+    """3.2: the check that promoted the generation read the publication moments before, so
+    a run's start asks the NEXT rung from that check's end, and at once once that is past."""
+    for rand, due in ((0.5, T + 600), (0.0, T + 540)):
+        record = static_refresh.ArchiveRefresh()
+        static_refresh.finish(record, "promoted", trigger=promoted_by, ended_at=T, rand=mid)
+        respond(record, Evidence(stop=stop_run(T + 20)), now=T + 20, rand=lambda: rand)
+        assert (record.evidence_due, record.evidence_trigger) == (pytest.approx(due), "stop")
+    record = static_refresh.ArchiveRefresh()
+    static_refresh.finish(record, "promoted", trigger=promoted_by, ended_at=T, rand=mid)
+    respond(record, Evidence(behind=behind(T + 700)), now=T + 700)
+    assert (record.evidence_due, record.evidence_trigger) == (T + 700, "behind")
+
+
+def test_evidence_that_ends_and_starts_again_climbs_the_ladder_it_does_not_restart_it():
+    """The second run waits for rung 1, 1200 s after the last check's end, where a restart
+    would check at once; at once only where that rung is already past. The wait spends no
+    rung (as the wait after a promotion spends none), so its own check takes rung 1 from its
+    end and the index then reads 2: the build's rule, measured into the design's bound."""
+    record = after_a_timer_check()
+    first = Evidence(behind=behind(T + 100))
+    respond(record, first, now=T + 100)
+    assert record.evidence_due == T + 100
+    answer(record, first, trigger="behind", ended_at=T + 160)
+    assert record.next_check_at == T + 160 + 600
+    respond(record, NO_EVIDENCE, now=T + 300)
+    assert record.next_check_at == T + 160 + 21600, "back on the timer"
+    late = copy.deepcopy(record)
+
+    second = Evidence(miss=miss(T + 400))
+    respond(record, second, now=T + 400)
+    assert (record.evidence_due, record.evidence_trigger) == (T + 160 + 1200, "miss")
+    answer(record, second, trigger="miss", ended_at=T + 1400)
+    assert (record.next_check_at, record.next_trigger) == (T + 1400 + 1200, "miss")
+    answer(record, second, trigger="miss", ended_at=T + 2700)
+    assert record.next_check_at == T + 2700 + 2400
+
+    respond(late, Evidence(miss=miss(T + 5000)), now=T + 5000)
+    assert late.evidence_due == T + 5000
+
+
+@pytest.mark.parametrize("resets", ["timer", "validity"])
+def test_the_rung_index_returns_to_the_first_only_at_a_timer_or_validity_check_with_none(resets):
+    record = after_a_timer_check()
+    first = Evidence(behind=behind(T + 100))
+    respond(record, first, now=T + 100)
+    answer(record, first, trigger="behind", ended_at=T + 160)
+    answer(record, first, trigger="behind", ended_at=T + 800)
+    assert record.evidence_rung == 2
+    end = T + 2000
+    for index, trigger in ((3, "behind"), (4, "miss"), (5, "stop")):
+        # An evidence check that ends with none: the period, and a rung spent all the same,
+        # since the evidence asked for it (the review round: a run that ended while its
+        # check was in flight, or during a hold, must not buy a check at once again).
+        answer(record, NO_EVIDENCE, trigger=trigger, ended_at=end)
+        assert (record.next_check_at, record.evidence_rung) == (end + 21600, index)
+        end += 21600
+    # A new run 100 s after the last end waits for the ceiling's rung from it: the index is
+    # what it reads, held at the last of Q3's rungs.
+    probe = copy.deepcopy(record)
+    last = record.last_checked_at
+    respond(probe, Evidence(stop=stop_run(last + 100)), now=last + 100)
+    assert probe.evidence_due == last + 3600
+    # A timer check that ends WITH evidence takes the ceiling's rung and climbs.
+    other = Evidence(stop=stop_run(end - 10))
+    answer(record, other, trigger="timer", ended_at=end)
+    assert (record.next_check_at, record.evidence_rung) == (end + 3600, 6)
+    # The timer (or a crossing) ending with none: the first rung again.
+    end += 3600
+    answer(record, NO_EVIDENCE, trigger=resets, ended_at=end)
+    assert (record.next_check_at, record.next_trigger, record.evidence_rung) == (
+        end + 21600,
+        "timer",
+        0,
+    )
+    respond(record, Evidence(miss=miss(end + 50)), now=end + 50)
+    assert record.evidence_due == end + 50, "a run's start is a check at once again"
+
+
+def _hold(record, evidence: Evidence, *, trigger: str, ended_at: float) -> None:
+    """A check that ended `held_back` on one candidate, with `evidence` read at its end."""
+    static_refresh.finish(
+        record,
+        "held_back",
+        trigger=trigger,
+        ended_at=ended_at,
+        content="candidate",
+        counts={"trip_updates": None, "live": None, "candidate": None},
+        rand=mid,
+        evidence=evidence,
+    )
+
+
+def test_a_run_that_ends_and_starts_again_during_a_hold_climbs_the_ladder():
+    """THE REVIEW ROUND'S FINDING, condition 7: a held-back check spent no rung, so during a
+    hold a behind run that ended and started again bought a check at once at every start,
+    15 getGTFS POSTs in 1,050 s through the worker where a plain episode makes 1. Now a
+    check the evidence asked for spends a rung whatever its outcome: each start after the
+    first waits for the next of Q3's rungs from the last check's end."""
+    record = after_a_timer_check()
+    _hold(record, NO_EVIDENCE, trigger="timer", ended_at=T + 10)
+    assert record.evidence_rung == 0
+    starts = []
+    last_end = T + 10
+    for k in range(5):
+        at = last_end + 20
+        run = Evidence(behind=behind(at))
+        respond(record, run, now=at)
+        starts.append(record.evidence_due - last_end)
+        ended = max(at, record.evidence_due) + 30
+        _hold(record, run, trigger="behind", ended_at=ended)
+        respond(record, NO_EVIDENCE, now=ended + 20)
+        last_end = ended
+    # At once, then 1200, 2400, 3600 and 3600 from the last check's end: the ladder, not five
+    # checks at once. A start after the check at once waits for the rung that check spent's
+    # successor (the index stands at 1), so a run that keeps ending and starting again
+    # skips the first rung, as the plain flapping episode does: fewer downloads, not more.
+    assert starts == [20.0, 1200.0, 2400.0, 3600.0, 3600.0]
+    assert record.evidence_rung == 5
+
+
+def test_a_run_that_ends_while_its_check_is_in_flight_still_spends_the_rung():
+    """The same finding's other door: a run that started a check and ended before it did
+    (a download at peak takes seconds, a decode comes every 20 s) left the index where it
+    was, so the next start was a check at once again."""
+    record = after_a_timer_check()
+    first = Evidence(stop=stop_run(T + 100))
+    respond(record, first, now=T + 100)
+    assert record.evidence_due == T + 100
+    answer(record, NO_EVIDENCE, trigger="stop", ended_at=T + 130)
+    assert record.evidence_rung == 1
+    respond(record, Evidence(stop=stop_run(T + 150)), now=T + 150)
+    assert record.evidence_due == T + 130 + 1200
+
+
+def test_a_held_back_timer_check_that_ends_with_none_returns_to_the_first_rung():
+    """The review round's second finding: the held_back branch skipped the reset a timer,
+    validity or cold-start check ending with no evidence makes."""
+    record = after_a_timer_check()
+    respond(record, Evidence(miss=miss(T + 100)), now=T + 100)
+    answer(record, Evidence(miss=miss(T + 100)), trigger="miss", ended_at=T + 160)
+    assert record.evidence_rung == 1
+    _hold(record, NO_EVIDENCE, trigger="timer", ended_at=T + 30000)
+    assert record.evidence_rung == 0
+    respond(record, Evidence(behind=behind(T + 30050)), now=T + 30050)
+    assert record.evidence_due == T + 30050, "a run's start is a check at once again"
+
+
+def test_a_usage_limit_refusal_and_a_promotion_spend_no_rung():
+    """Q2: a usage-limit refusal climbs no rungs, evidence or not, and a promotion is the end
+    a run under the new generation takes its next rung from (3.2): neither moves the index."""
+    record = after_a_timer_check()
+    run = Evidence(behind=behind(T + 100))
+    static_refresh.finish(
+        record,
+        "failed",
+        trigger="behind",
+        ended_at=T + 130,
+        error="NJ Transit getGTFS usage limit reached",
+        rand=mid,
+        evidence=run,
+        usage_limited=True,
+    )
+    assert record.evidence_rung == 0
+    static_refresh.finish(
+        record, "promoted", trigger="behind", ended_at=T + 22000, rand=mid, evidence=NO_EVIDENCE
+    )
+    assert record.evidence_rung == 0
+    respond(record, Evidence(behind=behind(T + 22020)), now=T + 22020)
+    assert record.evidence_due == T + 22000 + 600
+
+
+async def test_the_rungs_retry_while_the_trains_contradict_and_stop_when_they_agree(live):
+    """Run 445's shape, through the worker: the publication unchanged while the trains
+    contradict it. A check at the run's start, then 10, 20, 40 and 60 minutes, each from its
+    check's end; when a decode finds the trains in step the next check is the timer's, from
+    the last check's end (mutation 3)."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    app, held, worker = held_world(live, clock, body=archive(), posts=posts, during_fetch=30)
+    clock.advance(1000)
+    refuted = report(86, 86, 30)
+    decode(app, held, clock.now, witnessed(), refuted)
+    rungs = []
+    for _ in range(5):
+        assert await look(worker, clock) == ("behind", "unchanged")
+        end = clock.now
+        rungs.append(worker.njt.next_check_at - end)
+        clock.now = worker.njt.next_check_at
+        decode(app, held, clock.now, witnessed(), refuted)
+    assert rungs == [600.0, 1200.0, 2400.0, 3600.0, 3600.0]
+    decode(app, held, clock.now, witnessed(), report(86, 86, 0))
+    assert app.state.njt_behind_run is None
+    assert worker.next_action() == (end + 21600, "timer")
+    assert len(posts) == 5
+
+
+# ---------------------------------------------------------------------------
+# B. The bound on downloads (Step 2's condition 7), through the worker
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("due", ["the timer", "a hold's rung"])
+async def test_everything_due_in_one_poll_is_one_check(live, due):
+    """The timer due (or a hold's rung), and a behind, a MISS and a stop run all starting in
+    the one decode: ONE check, one getGTFS POST, labelled by the first run, and next_check_at
+    on a rung (the evidence's first, or the hold's second)."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    candidate = archive(renamed_trips())
+    served = {"raw": archive()}
+    app, held, worker = held_world(
+        live, clock, body=lambda: served["raw"], posts=posts, during_fetch=30
+    )
+    clock.now = worker.njt.next_check_at
+    rung = 600.0
+    if due == "a hold's rung":
+        served["raw"] = candidate
+        keep_body(app, TU, clock.now)
+        assert await look(worker, clock) == ("timer", "held_back")
+        assert worker.njt.next_check_at == clock.now + 600
+        clock.now = worker.njt.next_check_at
+        keep_body(app, TU, clock.now)
+        rung = 1200.0
+    del posts[:]
+    app.state.njt_rows_generation = held
+    app.state.njt_behind_run = behind(clock.now)
+    app.state.njt_miss_run = miss(clock.now)
+    app.state.njt_stop_run = stop_run(clock.now)
+
+    assert worker.next_action() == (clock.now, "behind")
+    outcome = await look(worker, clock)
+    end = clock.now
+    assert outcome == ("behind", "unchanged" if due == "the timer" else "held_back")
+    assert posts == [TOKEN]
+    assert worker.next_action() == (end + rung, "behind")
+
+
+async def test_a_run_that_starts_while_a_check_is_in_flight_starts_no_second_check(live):
+    """The worker's own loop. The timer's check is in its download when a decode starts a
+    behind run and wakes the worker: that check, read at its end, answers it. One POST, and
+    the next check is the first rung from that end."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    in_flight, release = asyncio.Event(), asyncio.Event()
+
+    async def gate():
+        in_flight.set()
+        await release.wait()
+
+    app, held, worker = held_world(
+        live, clock, body=archive(), posts=posts, during_fetch=30, gate=gate
+    )
+    app.state.njt_rows_generation = held
+    clock.now = worker.njt.next_check_at
+    ended = checks_ended(worker)
+    runner = asyncio.create_task(worker.run())
+    try:
+        await asyncio.wait_for(in_flight.wait(), 30)
+        app.state.njt_behind_run = behind(clock.now)
+        worker.note_njt_decode()
+        release.set()
+        await asyncio.wait_for(ended.wait(), 30)
+        await settle_loop()
+        end = clock.now
+        assert posts == [TOKEN]
+        assert (worker.njt.last_check, worker.njt.last_check_trigger) == ("unchanged", "timer")
+        assert worker.njt.next_check_at == end + 600
+        assert worker.next_action() == (end + 600, "behind")
+    finally:
+        await stop(runner)
+
+
+async def test_a_run_that_starts_during_q25s_settle_starts_no_second_check(live):
+    """A check that falls due while a warmup is still in its first attempt waits in Q25's
+    settle with a candidate to build; a behind run starting then is answered by that check,
+    which ends held back: one POST, and the hold's own first rung next."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    app, held, worker = held_world(
+        live, clock, body=archive(renamed_trips()), posts=posts, during_fetch=30
+    )
+    app.state.njt_rows_generation = held
+    app.state.subway_static_status = "loading"
+    settling, settled = asyncio.Event(), asyncio.Event()
+
+    async def settle(_seconds):
+        settling.set()
+        await settled.wait()
+
+    worker.io.sleep = settle
+    clock.now = worker.njt.next_check_at
+    keep_body(app, TU, clock.now)
+    ended = checks_ended(worker)
+    runner = asyncio.create_task(worker.run())
+    try:
+        await asyncio.wait_for(settling.wait(), 30)
+        assert posts == [TOKEN]
+        app.state.njt_behind_run = behind(clock.now)
+        worker.note_njt_decode()
+        app.state.subway_static_status = "ready"
+        settled.set()
+        await asyncio.wait_for(ended.wait(), 30)
+        await settle_loop()
+        end = clock.now
+        assert posts == [TOKEN]
+        assert (worker.njt.last_check, worker.njt.last_check_trigger) == ("held_back", "timer")
+        assert worker.next_action() == (end + 600, "timer")
+    finally:
+        await stop(runner)
+
+
+async def test_a_run_during_a_mint_hold_with_no_token_waits_for_one_then_is_one_check(live):
+    """No token to borrow (a mint hold the pollers wait out): the check is deferred, waiting
+    for a decode. Runs starting then start nothing while there is nothing to borrow; once a
+    token is, the deferred check runs again, by its own trigger, and is the one check."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    token: dict = {"value": None}
+    app, held, worker = held_world(live, clock, body=archive(), posts=posts, during_fetch=30)
+    worker.io.borrow = lambda: token["value"]
+    clock.now = worker.njt.next_check_at
+    assert await look(worker, clock) == ("timer", "deferred")
+    assert (worker.njt.waiting, worker.njt.next_check_at) == ("decode", None)
+    clock.advance(20)
+    app.state.njt_rows_generation = held
+    app.state.njt_behind_run = behind(clock.now)
+    assert worker.next_action() is None
+    clock.advance(20)
+    app.state.njt_stop_run = stop_run(clock.now)
+    assert worker.next_action() is None
+    assert posts == []
+    token["value"] = njt_auth.BorrowedToken("tok-2", 2)
+    assert worker.next_action() == (clock.now, "timer")
+    assert await look(worker, clock) == ("timer", "unchanged")
+    end = clock.now
+    assert posts == [njt_auth.BorrowedToken("tok-2", 2)]
+    assert worker.next_action() == (end + 600, "behind")
+
+
+async def test_a_usage_limit_refusal_takes_no_rung_and_no_run_starts_a_check_before_the_timer(
+    live,
+):
+    """Q2: getGTFS's usage limit while a behind run is open is `failed`, its next check the
+    timer from its end and no rung; a MISS run starting before that timer starts nothing.
+    At the timer the check runs, and with the runs still open the rungs begin."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    served: dict = {"raw": njt_auth.NjtUsageLimitError(njt_auth.GTFS_USAGE_LIMIT_MESSAGE)}
+    app, held, worker = held_world(
+        live, clock, body=lambda: served["raw"], posts=posts, during_fetch=30
+    )
+    clock.advance(700)
+    app.state.njt_rows_generation = held
+    app.state.njt_behind_run = behind(clock.now)
+    assert await look(worker, clock) == ("behind", "failed")
+    end = clock.now
+    record = worker.njt
+    assert record.last_refresh_error == "NJ Transit getGTFS usage limit reached"
+    assert (record.next_check_at, record.next_trigger) == (end + 21600, "timer")
+    clock.advance(60)
+    app.state.njt_miss_run = miss(clock.now)
+    assert worker.next_action() == (end + 21600, "timer")
+    clock.now = end + 21600 - 1
+    assert await look(worker, clock) is None
+    assert posts == [TOKEN]
+    clock.now = end + 21600
+    served["raw"] = archive()
+    assert await look(worker, clock) == ("timer", "unchanged")
+    assert worker.next_action() == (clock.now + 600, "behind")
+    assert len(posts) == 2
+
+
+# ---------------------------------------------------------------------------
+# C. Mutations 8, 9 and 11, the runs moved by feeds.njt, the checks by the worker
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ends", ["miss", "behind"])
+async def test_the_rungs_continue_while_any_one_run_holds(live, ends):
+    """MUTATION 8, on 2026-11-22's shape: 42 of 50 joined trips refuted and 8 missed. One
+    run then ends at a decode that can judge (the misses thinned to none while the trains
+    are still refuted, or the trains in step while 8 still miss), the other holds: the
+    first rung stands, and the check at it takes the second."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    app, held, worker = held_world(live, clock, body=archive(), posts=posts, during_fetch=30)
+    clock.advance(1000)
+    shape, refuted = witnessed(running=50, missed=8), report(42, 42, 42)
+    decode(app, held, clock.now, shape, refuted)
+    assert worker.next_action() == (clock.now, "behind")
+    assert await look(worker, clock) == ("behind", "unchanged")
+    first_end = clock.now
+    if ends == "miss":
+        after = (witnessed(running=50, missed=0), refuted)
+    else:
+        after = (shape, report(42, 42, 0))
+    clock.advance(20)
+    decode(app, held, clock.now, *after)
+    still = {"miss": app.state.njt_miss_run, "behind": app.state.njt_behind_run}
+    assert still.pop(ends) is None and None not in still.values(), "one ended, one holds"
+    assert worker.next_action()[0] == first_end + 600, "still on the first rung"
+    clock.now = first_end + 600
+    decode(app, held, clock.now, *after)
+    assert (await look(worker, clock))[1] == "unchanged"
+    assert worker.njt.next_check_at == clock.now + 1200, "the second rung: the rungs go on"
+    assert len(posts) == 2
+
+
+@pytest.mark.parametrize("first", ["unchanged", "held_back"])
+async def test_a_miss_count_moving_about_its_trigger_is_one_run_and_one_check(live, first):
+    """MUTATION 9. Misses 2, 3, 2, 3 across decodes of four checked trips, none of which can
+    end a run: one MISS run, from the first 3, and one check, whether that check put the
+    archive on the evidence's rungs or on a hold's."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    raw = archive() if first == "unchanged" else archive(renamed_trips())
+    app, held, worker = held_world(live, clock, body=raw, posts=posts, during_fetch=30)
+    clock.advance(1000)
+    start = clock.now
+    checks = []
+    for missed in (2, 3, 2, 3):
+        clock.advance(20)
+        keep_body(app, TU, clock.now)
+        decode(app, held, clock.now, witnessed(running=10, missed=missed), report(4, 4))
+        done = await look(worker, clock)
+        if done is not None:
+            checks.append(done)
+    assert checks == [("miss", first)]
+    assert posts == [TOKEN]
+    assert app.state.njt_miss_run.since == start + 40
+    assert worker.next_action() == (start + 40 + 30 + 600, "miss")
+
+
+@pytest.mark.parametrize("first", ["unchanged", "held_back"])
+async def test_a_stop_count_moving_about_its_trigger_is_one_run_and_one_check(live, first):
+    """MUTATION 11. Trips at an absent stop id 4, 5, 4, 5 in decodes that measured no pair,
+    so none can end a stop run: one stop run, from the first 5, and one check."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    raw = archive() if first == "unchanged" else archive(renamed_trips())
+    app, held, worker = held_world(live, clock, body=raw, posts=posts, during_fetch=30)
+    clock.advance(1000)
+    start = clock.now
+    checks = []
+    for absent in (4, 5, 4, 5):
+        clock.advance(20)
+        keep_body(app, TU, clock.now)
+        decode(app, held, clock.now, witnessed(absent_stop_trips=absent), report(86, 86))
+        done = await look(worker, clock)
+        if done is not None:
+            checks.append(done)
+    assert checks == [("stop", first)]
+    assert posts == [TOKEN]
+    # From the first 5 to the last, the check's 30 s download between them.
+    assert app.state.njt_stop_run == njt_feed.StopRun(since=start + 40, latest=start + 110)
+    assert worker.next_action() == (start + 40 + 30 + 600, "stop")
+
+
+# ---------------------------------------------------------------------------
+# D. static-refresh-failing (Q4, Q18)
+# ---------------------------------------------------------------------------
+
+# The arrivals indexes /healthz's observations-qualified rule reads, empty for these probes.
+_ARRIVALS_INDEXES = (
+    "subway_arrivals_by_system",
+    "railroad_arrivals",
+    "path_arrivals",
+    "ferry_arrivals",
+    "njt_arrivals",
+)
+
+
+def serve_healthz(monkeypatch, generation, worker, clock: Clock) -> None:
+    """The real app's /healthz over a state holding `generation` and `worker`, one fresh feed,
+    and nothing else degraded, read on `clock`: a token cache of its own, so no other test's
+    mint holds reach the age arm."""
+    state = app_module.app.state
+    monkeypatch.setattr(status_routes, "time", types.SimpleNamespace(time=clock))
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    monkeypatch.setattr(bus_static, "_status", "ready")
+    values = {
+        "feed_cache": {
+            "buses": {"data": [1], "fetched_at": None, "feed_timestamp": None, "error": None}
+        },
+        "static": {"njt": generation},
+        "static_refresh": worker,
+        "njt_rows_generation": None,
+        "njt_behind_run": None,
+        "njt_miss_run": None,
+        "njt_stop_run": None,
+        "subway_static_status": "loading",
+        "subway_routes": [],
+        "subway_feed_health": None,
+        "subway_unmapped_routes": {},
+        "subway_station_routes": {},
+        **{index: {} for index in _ARRIVALS_INDEXES},
+    }
+    for name, value in values.items():
+        monkeypatch.setattr(state, name, value, raising=False)
+
+
+async def healthz(clock: Clock) -> tuple[int, dict]:
+    """GET /healthz at clock.now, the one feed polled just now."""
+    app_module.app.state.feed_cache["buses"].update(
+        fetched_at=clock.now, feed_timestamp=clock.now - 5
+    )
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://healthz") as client:
+        response = await client.get("/healthz")
+    return response.status_code, response.json()
+
+
+async def test_three_refused_candidates_raise_failures_at_the_third_and_healthz_answers_200(
+    live, monkeypatch
+):
+    """Q4, and MUTATION 6's companion: three successive candidates the gate refuses, on the
+    rungs a behind run keeps the archive on, raise the code at the third and not the second,
+    and /healthz answers 200 throughout, the code among `degraded` and never a reason."""
+    clock = Clock(TU_NOW + 60)
+    app, held, worker = held_world(live, clock)
+    serve_healthz(monkeypatch, held, worker, clock)
+    assert await healthz(clock) == (200, {"status": "pass", "degraded": []})
+    clock.advance(1000)
+    app.state.njt_rows_generation = held
+    app.state.njt_behind_run = behind(clock.now)
+    seen = []
+    for prefix in ("A", "B", "C"):
+        worker.io = io_for(clock, body=refused_candidate(prefix), during_fetch=30)
+        clock.now = max(clock.now, worker.next_action()[0])
+        assert await look(worker, clock) == ("behind", "refused")
+        seen.append(
+            (
+                worker.njt.consecutive_failures,
+                arms(worker.njt, held, clock.now),
+                await healthz(clock),
+            )
+        )
+    healthy = (200, {"status": "pass", "degraded": []})
+    assert seen == [
+        (1, (), healthy),
+        (2, (), healthy),
+        (3, ("failures",), (200, {"status": "pass", "degraded": ["static-refresh-failing"]})),
+    ]
+
+
+async def test_a_candidate_held_back_past_three_periods_raises_no_arm(live):
+    """MUTATION 12 (the second ruling): a held-back check is a good check. After one failed
+    check, a candidate held back at every check for more than three timer periods: the
+    failures reset by the first hold, held_back_since the first hold's time throughout, and
+    no arm raised at any check or the instant before it."""
+    clock = Clock(TU_NOW + 60)
+    app, held, worker = held_world(live, clock)
+    clock.now = worker.njt.next_check_at
+    worker.io = io_for(
+        clock, body=njt_auth.NjtUpstreamError("NJ Transit returned HTTP 503"), during_fetch=30
+    )
+    assert await look(worker, clock) == ("timer", "failed")
+    assert worker.njt.consecutive_failures == 1
+    worker.io = io_for(clock, body=archive(renamed_trips()), during_fetch=30)
+    first_hold = None
+    holds = 0
+    while first_hold is None or clock.now - first_hold <= THREE_PERIODS:
+        clock.now = worker.njt.next_check_at
+        assert arms(worker.njt, held, clock.now) == ()
+        keep_body(app, TU, clock.now)
+        assert await look(worker, clock) == ("timer", "held_back")
+        holds += 1
+        first_hold = first_hold or clock.now
+        assert (worker.njt.consecutive_failures, worker.njt.held_back_since) == (0, first_hold)
+        assert arms(worker.njt, held, clock.now) == ()
+    assert holds == 21  # 630, 1230 and 2430 s apart, then 3630 each, past 64800 s
+
+
+def test_the_age_arm_is_raised_one_second_past_three_periods_and_not_at_them(live):
+    """Strictly older than three timer periods, 64800 s at Q2's 6 h."""
+    record = after_a_timer_check()
+    assert arms(record, live, T + 64800) == ()
+    assert arms(record, live, T + 64801) == ("age",)
+
+
+def test_the_time_under_a_mint_hold_is_left_out_of_the_age_arm_once(live):
+    """Q4 and Q18: only time under a hold that njt-mint-allowance or njt-mint-quota names is
+    left out, clipped to [last good check, now], and overlapping spans counted once."""
+    record = after_a_timer_check()
+    cases = [
+        (((T + 1000, T + 8200),), 7200),  # two hours, wholly inside
+        (((T - 3600, T + 3600),), 3600),  # begun before the good check: from it
+        (((T + 1000, T + 5000), (T + 3000, T + 8000)), 7000),  # overlapping, once
+        (((T - 9000, T - 1000), (T + 90000, T + 99000)), 0),  # before it, and after now
+    ]
+    for holds, left_out in cases:
+        assert arms(record, live, T + 64800 + left_out, holds) == (), holds
+        assert arms(record, live, T + 64801 + left_out, holds) == ("age",), holds
+
+
+@pytest.mark.parametrize("hold", ["allowance", "quota"])
+async def test_a_hold_begun_at_23_00_eastern_is_left_out_to_the_next_midnight_and_a_minute(
+    live, hold
+):
+    """The token cache records each hold /healthz names on the wall clock it was injected
+    with; one begun at 23:00 Eastern runs to the next Eastern midnight plus the 60 s margin,
+    and the age arm leaves exactly that span out."""
+    wall = datetime(2026, 12, 9, 23, 0, tzinfo=NYC_TZ).timestamp()
+    cache = njt_auth.TokenCache(
+        clock=MonoClock(), wall_clock=lambda: wall, daily_allowance=0 if hold == "allowance" else 4
+    )
+
+    async def mint():
+        if hold == "allowance":
+            raise AssertionError("no getToken POST once the allowance is spent")
+        raise njt_auth.NjtMintQuotaError("NJ Transit refused the mint: daily quota")
+
+    with pytest.raises(njt_auth.NjtAuthError):
+        await cache.get(mint)
+    end = datetime(2026, 12, 10, 0, 1, tzinfo=NYC_TZ).timestamp()
+    assert cache.mint_hold_spans() == ((wall, end),)
+    assert end - wall == 3660
+    record = after_a_timer_check(ended_at=wall - 3600)
+    now = wall - 3600 + 64800 + 3660
+    assert arms(record, live, now, cache.mint_hold_spans()) == ()
+    assert arms(record, live, now + 1, cache.mint_hold_spans()) == ("age",)
+
+
+async def test_a_getgtfs_refusing_every_new_token_raises_age_at_three_periods_outside_a_hold(live):
+    """Q18's backstop: each token getGTFS refuses is posted once and the check deferred for
+    a token of another mint; deferred time outside a hold counts, so the age arm is raised
+    one second past three periods from the last good check. Inside an allowance hold the
+    deferral raises nothing, and time after the hold counts again."""
+    clock = Clock(TU_NOW + 60)
+    start = clock.now
+    posts: list = []
+    tokens = {"value": TOKEN}
+    refused = njt_auth.NjtTokenRefused("NJ Transit refused the borrowed token (HTTP 500)")
+    app, held, worker = held_world(live, clock, body=refused, posts=posts)
+    worker.io.borrow = lambda: tokens["value"]
+    clock.now = worker.njt.next_check_at
+    assert await look(worker, clock) == ("timer", "deferred")
+    for mint in (2, 3):
+        clock.advance(3 * 3600)
+        assert await look(worker, clock) is None, "the refused token is not posted again"
+        tokens["value"] = njt_auth.BorrowedToken(f"tok-{mint}", mint)
+        assert await look(worker, clock) == ("timer", "deferred")
+    assert [token.token for token in posts] == ["tok-1", "tok-2", "tok-3"]
+    assert (worker.njt.last_check, worker.njt.next_check_at) == ("deferred", None)
+
+    assert arms(worker.njt, held, start + 64800) == ()
+    assert arms(worker.njt, held, start + 64801) == ("age",)
+    allowance = ((start + PERIOD, start + PERIOD + 86400),)
+    assert arms(worker.njt, held, start + 64801, allowance) == ()
+    assert arms(worker.njt, held, start + 64800 + 86400, allowance) == ()
+    assert arms(worker.njt, held, start + 64801 + 86400, allowance) == ("age",)
+
+
+def test_expired_is_raised_from_the_midnight_after_the_last_service_day(live):
+    assert live.identity.service_through == "20270501"
+    past = datetime(2027, 5, 2, tzinfo=NYC_TZ).timestamp()
+    record = after_a_timer_check(ended_at=past - 100)
+    assert arms(record, live, past - 1) == ()
+    assert arms(record, live, past) == ("expired",)
+
+
+def test_no_arm_before_the_archives_first_check(live):
+    """A process that has checked nothing, or holds nothing, has no refresh to fail."""
+    never = static_refresh.ArchiveRefresh(consecutive_failures=99)
+    far = datetime(2028, 1, 1, tzinfo=NYC_TZ).timestamp()
+    assert arms(never, live, far) == ()
+    assert arms(None, live, far) == ()
+    record = after_a_timer_check()
+    record.consecutive_failures = 3
+    assert arms(record, None, far) == ()
+    assert status_routes._static_refresh_failing(types.SimpleNamespace(), far) == ()
+
+
+# ---------------------------------------------------------------------------
+# E. The interlock, judged by Q9's count (Q21, 6.2)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_interlock_holds_back_by_q9s_count_and_publishes_it(live):
+    """The capture's trains join the live generation in step and miss none; a candidate whose
+    trip ids they do not carry misses all 86 that are not ADDED: held back, each decode's
+    entry with its `missed`."""
+    app = world(live)
+    keep_body(app, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(clock, body=archive(renamed_trips()))
+    )
+    assert outcome == "held_back"
+    assert app.state.static["njt"] is live
+    assert record.last_refresh_error == "the trains are not on this publication yet"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {"joined": 86, "checked": 86, "number_mismatches": 0, "missed": 0},
+        "candidate": {"joined": 0, "checked": 0, "number_mismatches": 0, "missed": 86},
+    }
+
+
+def test_holds_candidate_back_reads_q9s_count_on_each_side():
+    holds = njt_feed.holds_candidate_back
+    in_step = report(86, 86)
+    assert holds(in_step, in_step, 0, 3), "the candidate misses 3: Q9's trigger"
+    assert not holds(in_step, in_step, 0, 2), "2 is under it"
+    assert holds(in_step, report(86, 86, 22), 0, 0), "the candidate's decode behind"
+    assert not holds(in_step, report(0, 0), 0, 0), "joining none with no miss holds nothing"
+    assert not holds(in_step, report(0, 0), 3, 86), "the live decode's own misses reach it"
+    assert holds(in_step, report(0, 0), 2, 86)
+    assert not holds(report(86, 86, 22), report(0, 0), 0, 86), "the live decode behind"
+    assert not holds(report(4, 4), report(0, 0), 0, 86), "the live decode cannot judge"
+
+
+# ---------------------------------------------------------------------------
+# F. The clocks the evidence is read on
+# ---------------------------------------------------------------------------
+
+
+async def test_runs_held_under_another_generation_start_no_check(tmp_path, live):
+    """4.3: runs written under generation A, then B assigned before the worker looks: under B
+    they are no evidence, and the worker's next check is its timer."""
+    clock = Clock(TU_NOW + 60)
+    app, held_a, worker = held_world(live, clock, body=archive())
+    clock.advance(1000)
+    decode(app, held_a, clock.now, witnessed(running=50, missed=8), report(42, 42, 42))
+    assert static_refresh.read_evidence(app.state).runs() == (
+        ("behind", clock.now),
+        ("miss", clock.now),
+    )
+    static_refresh.assign_njt(app, build(tmp_path, archive(retitled()), "b.zip"), now=clock.now)
+    assert static_refresh.read_evidence(app.state) == NO_EVIDENCE
+    assert worker.next_action() == (TU_NOW + 60 + 21600, "timer")
+    assert worker.njt.evidence_due is None
+
+
+async def test_a_promotion_s_own_evidence_is_the_new_generation_s(live):
+    """The swap made by the evidence's own check: runs under A start a check that promotes
+    B; at its end the runs are A's, no evidence under B, so the timer follows. B's first
+    decode that contradicts it starts a run, which waits for the first rung after the
+    promotion (3.2)."""
+    clock = Clock(TU_NOW + 60)
+    posts: list = []
+    app, held_a, worker = held_world(
+        live, clock, body=archive(retitled()), posts=posts, during_fetch=30
+    )
+    clock.advance(1000)
+    keep_body(app, TU, clock.now)
+    decode(app, held_a, clock.now, witnessed(running=50, missed=8), report(42, 42, 42))
+    assert await look(worker, clock) == ("behind", "promoted")
+    end = clock.now
+    held_b = app.state.static["njt"]
+    assert held_b is not held_a
+    assert worker.next_action() == (end + 21600, "timer")
+    clock.advance(20)
+    app.state.njt_behind_run = app.state.njt_miss_run = None  # the poller's reset at a swap
+    decode(app, held_b, clock.now, witnessed(), report(86, 86, 30))
+    assert worker.next_action() == (end + 600, "behind")
+    assert posts == [TOKEN]
+
+
+def test_a_process_with_no_evidence_attributes_reads_none_and_the_worker_still_looks(live):
+    """A state from before the first decode, or one no lifespan primed: no run attribute and
+    no rows generation. No evidence, and the worker's timetable reads as ever."""
+    assert static_refresh.read_evidence(types.SimpleNamespace()) == NO_EVIDENCE
+    bare = types.SimpleNamespace(static={"njt": live})
+    assert static_refresh.read_evidence(bare) == NO_EVIDENCE
+    assert (NO_EVIDENCE.runs(), NO_EVIDENCE.raised_by()) == ((), ())
+    clock = Clock(TU_NOW + 60)
+    app, _held, worker = held_world(live, clock, body=archive())
+    for name in ("njt_behind_run", "njt_miss_run", "njt_stop_run", "njt_rows_generation"):
+        assert not hasattr(app.state, name)
+    assert worker.next_action() == (TU_NOW + 60 + 21600, "timer")
+
+
+# ---------------------------------------------------------------------------
+# G. Extreme values stop nothing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("at", [math.nan, math.inf, 1e300, -1e300])
+async def test_runs_at_extreme_instants_stop_no_look_and_no_check(live, at):
+    """Runs whose instants no clock reads (a bug upstream of the worker): the worker still
+    looks, starts its one check, and looks again; the pure functions answer."""
+    clock = Clock(TU_NOW + 60)
+    forever = replace(live, identity=replace(live.identity, service_through="99991231"))
+    app, held, worker = held_world(forever, clock, body=archive(), during_fetch=30)
+    app.state.njt_rows_generation = held
+    app.state.njt_behind_run = njt_feed.BehindRun(at, at)
+    app.state.njt_miss_run = njt_feed.MissRun(at, at, at, at)
+    app.state.njt_stop_run = njt_feed.StopRun(at, at)
+    clock.advance(1000)
+    assert worker.next_action() == (clock.now, "behind")
+    assert await look(worker, clock) == ("behind", "unchanged")
+    assert worker.next_action() == (clock.now + 600, "behind")
+    evidence = static_refresh.read_evidence(app.state)
+    record = static_refresh.ArchiveRefresh(last_checked_at=at, last_check="unchanged")
+    respond(record, evidence, now=clock.now)
+    static_refresh.finish(
+        record, "unchanged", trigger="behind", ended_at=at, rand=mid, evidence=evidence
+    )
+    arms(worker.njt, forever, clock.now)
+
+
+@pytest.mark.parametrize("last_good_at", [math.nan, math.inf, 1e300, -1e300])
+def test_q4s_arms_read_extreme_values_without_raising(live, last_good_at):
+    """A service_through of 99991231 (no midnight after it in Python's calendar), a count of
+    failures no int64 holds, and spans of nan and infinities: the arms are read, failures
+    among them, and no expiry."""
+    forever = replace(live, identity=replace(live.identity, service_through="99991231"))
+    record = static_refresh.ArchiveRefresh(
+        last_checked_at=T, last_check="refused", consecutive_failures=10**100
+    )
+    record.last_good_at = last_good_at
+    holds = ((math.nan, math.nan), (-math.inf, math.inf), (1e300, -1e300))
+    found = arms(record, forever, T, holds)
+    assert found[0] == "failures"
+    assert "expired" not in found

@@ -3283,6 +3283,179 @@ def test_production_behind_a_clean_decode_fails_and_says_redeploy():
     )
 
 
+# What the incident's FAIL sets production beside, the same in every case below.
+_INCIDENT_TAIL = (
+    "(37 of 37 checked trips contradict the schedule's train number (38 joined, 0 with no "
+    "identity, 0 repeated); 0 of 51 against the schedule this run downloaded)"
+)
+
+# 2025-12-10T20:33:19.286 UTC as an epoch float; the line prints whole seconds, truncated.
+_CHECKED_AT = 1765398799.286
+
+
+def _njt_refresh(**fields):
+    """static_archives as a Release 2 production serves it, NJ Transit's entry carrying the
+    three fields the FAIL reads (an unchanged check, no error) and any changed by name."""
+    entry = {
+        "last_check": "unchanged",
+        "last_checked_at": _CHECKED_AT,
+        "last_refresh_error": None,
+        **fields,
+    }
+    return {"njt": entry}
+
+
+def _incident_with(static_archives):
+    return _schedule_line(_fresh(51), njt_feeds=_njt_feeds(37, 37), static_archives=static_archives)
+
+
+def test_production_behind_with_the_refresh_published_says_the_refresh_did_not_take():
+    """THE INCIDENT AGAIN, on a production with Release 2's refresh (the design's 4.6, 4.10):
+    the trains contradict a schedule the process could have refreshed and did not, so the
+    FAIL names what the refresh last did and is what licenses the README's Redeploy. The
+    twin of test_production_behind_a_clean_decode_fails_and_says_redeploy, whose
+    production publishes no refresh fields and keeps "redeploy"."""
+    line = _incident_with(_njt_refresh())
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        "the refresh did not take: production's schedule is behind NJ Transit's publication, "
+        "and static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
+        "error; this FAIL licenses the README's Redeploy (37 of 37 checked trips contradict "
+        "the schedule's train number (38 joined, 0 with no identity, 0 repeated); 0 of 51 "
+        "against the schedule this run downloaded)",
+    )
+    assert "redeploy (" not in line.detail
+
+
+_TOOK = "the refresh did not take: production's schedule is behind NJ Transit's publication, and "
+_LICENSES = "; this FAIL licenses the README's Redeploy " + _INCIDENT_TAIL
+
+
+@pytest.mark.parametrize(
+    "fields,reads",
+    [
+        *[
+            (
+                {"last_check": outcome},
+                f"last_check {outcome} at 2025-12-10T20:33:19+00:00, no error",
+            )
+            for outcome in ("unchanged", "promoted", "refused", "failed", "deferred", "held_back")
+        ],
+        # Production's own error, in words the safe pattern takes: quoted.
+        (
+            {"last_check": "failed", "last_refresh_error": "getGTFS answered HTTP 503 (retry)"},
+            "last_check failed at 2025-12-10T20:33:19+00:00, "
+            "error 'getGTFS answered HTTP 503 (retry)'",
+        ),
+        # The pattern's 200-character bound, from each side.
+        (
+            {"last_refresh_error": "e" * 200},
+            "last_check unchanged at 2025-12-10T20:33:19+00:00, error '" + "e" * 200 + "'",
+        ),
+        (
+            {"last_refresh_error": "e" * 201},
+            "last_check unchanged at 2025-12-10T20:33:19+00:00, "
+            "an error this monitor does not quote",
+        ),
+        # Markdown the job summary would render, or too long: said to be there, never quoted.
+        (
+            {"last_refresh_error": "bad *zip*"},
+            "last_check unchanged at 2025-12-10T20:33:19+00:00, "
+            "an error this monitor does not quote",
+        ),
+        (
+            {"last_refresh_error": "[x](https://evil.example)"},
+            "last_check unchanged at 2025-12-10T20:33:19+00:00, "
+            "an error this monitor does not quote",
+        ),
+        (
+            {"last_refresh_error": "x" * 300},
+            "last_check unchanged at 2025-12-10T20:33:19+00:00, "
+            "an error this monitor does not quote",
+        ),
+        (
+            {"last_refresh_error": 503},
+            "last_check unchanged at 2025-12-10T20:33:19+00:00, "
+            "an error this monitor does not quote",
+        ),
+        # Only the six outcomes are printed.
+        (
+            {"last_check": "exploded"},
+            "last_check unreadable at 2025-12-10T20:33:19+00:00, no error",
+        ),
+        (
+            {"last_check": "<b>promoted</b>"},
+            "last_check unreadable at 2025-12-10T20:33:19+00:00, no error",
+        ),
+        ({"last_check": None}, "last_check unreadable at 2025-12-10T20:33:19+00:00, no error"),
+        # A time that is no finite number, or one no calendar holds.
+        ({"last_checked_at": float("nan")}, "last_check unchanged at unreadable, no error"),
+        ({"last_checked_at": "1765398799.286"}, "last_check unchanged at unreadable, no error"),
+        ({"last_checked_at": 1e300}, "last_check unchanged at unreadable, no error"),
+        ({"last_checked_at": True}, "last_check unchanged at unreadable, no error"),
+        ({"last_checked_at": None}, "last_check unchanged at unreadable, no error"),
+        ({"last_checked_at": 10**400}, "last_check unchanged at unreadable, no error"),
+    ],
+    ids=[
+        "unchanged",
+        "promoted",
+        "refused",
+        "failed",
+        "deferred",
+        "held_back",
+        "error-quoted",
+        "error-200",
+        "error-201",
+        "error-asterisk",
+        "error-bracket",
+        "error-300",
+        "error-not-text",
+        "outcome-unknown",
+        "outcome-markup",
+        "outcome-null",
+        "at-nan",
+        "at-text",
+        "at-1e300",
+        "at-bool",
+        "at-null",
+        "at-too-large-for-a-float",
+    ],
+)
+def test_the_refresh_did_not_take_names_only_what_it_can_read(fields, reads):
+    """Every field comes off the wire and into the job summary, so each is printed only in
+    a form the monitor recognizes: the six outcomes, a finite time as UTC, an error in the
+    safe pattern. Anything else is said to be unreadable, or there, and the FAIL stands."""
+    line = _incident_with(_njt_refresh(**fields))
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        _TOOK + "static_archives.njt reads " + reads + _LICENSES,
+    )
+
+
+@pytest.mark.parametrize(
+    "static_archives",
+    [
+        {},
+        {"njt": None},
+        {"njt": "ready"},
+        {"subway": {"last_check": "unchanged"}},
+        # Release 1's entry: a generation, and no refresh fields at all.
+        {"njt": {"generation": {"content": "0f22be6c"}}},
+        {"njt": {"last_checked_at": _CHECKED_AT, "last_refresh_error": None}},
+        [],
+    ],
+    ids=["empty", "null", "text", "subway-only", "release-1", "no-last_check", "a-list"],
+)
+def test_a_production_without_refresh_fields_keeps_the_old_words(static_archives):
+    """last_check is what says the refresh is there to have taken it. Without it the FAIL
+    says what it said before Release 2, whose only remedy was a redeploy."""
+    line = _incident_with(static_archives)
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        "production's schedule is behind NJ Transit's publication: redeploy " + _INCIDENT_TAIL,
+    )
+
+
 def test_production_and_this_run_both_dirty_is_upstream_disagreeing_with_itself():
     """RUN 445's SHAPE: the schedule this run downloaded is contradicted too, so a redeploy
     would load it, and the line neither fails nor says redeploy as an instruction."""
@@ -3468,12 +3641,28 @@ def test_the_counts_this_reads_are_the_counts_the_app_publishes():
     # `generation` (Release 2, Step 1) names the publication the counts were decoded
     # under and is no count, so it joins the exclusion set rather than the mirror (the
     # design's 4.8).
-    assert mirrored == set(models.NjtFeedHealth.model_fields) - {
-        "total",
-        "ok",
-        "failed",
-        "generation",
+    not_counts = {"total", "ok", "failed", "generation"}
+    # The two witnesses' counts and their fault (Release 2, Step 2; the design's 3.8) are
+    # served beside the identity counts and NOT read here: this line judges the mismatch
+    # rule, and the witnesses reach the monitor only through /healthz's
+    # njt-schedule-behind and njt_evidence.raised_by. Named as a literal, so a field added
+    # to NjtFeedHealth must be put on one side of this split or the other by a person.
+    witness = {
+        "running",
+        "added",
+        "missed",
+        "absent_stop_trips",
+        "absent_stop_calls",
+        "measured_pairs",
+        "fast_pairs",
+        "witness_error",
     }
+    fields = set(models.NjtFeedHealth.model_fields)
+    assert mirrored == fields - not_counts - witness
+    assert fields == mirrored | not_counts | witness
+    assert not (mirrored & witness) and not (not_counts & witness)
+    # The seven counts are the decoder's own names for them, witness_error the poll's.
+    assert witness - {"witness_error"} == set(cm.njt_feed.WITNESS_COUNT_KEYS)
 
 
 def test_production_not_configured_has_no_schedule_to_be_behind():
@@ -3484,30 +3673,142 @@ def test_production_not_configured_has_no_schedule_to_be_behind():
     )
 
 
+# THE NOTE ON njt-schedule-behind, PINNED AS A LITERAL ("Open at the build", item 11: "Pin
+# the text in the test item 11 names"), here so the witness tests below share one copy.
+# Release 2, Step 2 rewrote it (4.6): the code is raised by any of three witnesses, and
+# production:njt-schedule's FAIL, not this note, is what licenses a Redeploy.
+_SCHEDULE_BEHIND_NOTE = (
+    "for ten minutes of the NJ Transit decodes that could say, and through any outage or "
+    "quiet night since, production's trains have disagreed with the schedule it holds, by "
+    "the witness named here; riders are shown the trains' own numbers, and a train the "
+    "schedule cannot speak for its own last stop or, where the stop witness marks it, its "
+    "line and number; production:njt-schedule says whether the refresh has taken the "
+    "publication, and its FAIL is what licenses a Redeploy"
+)
+
+
+def _schedule_health_line(*codes, **status_overrides):
+    results = cm.check_production(
+        _healthy_prod(health=_healthz_json(degraded=list(codes)), **status_overrides),
+        NO_SLEEP,
+        1000.0,
+        _PROD_BASE,
+    )
+    return next(r for r in results if r.name == "production:healthz")
+
+
 def test_the_schedule_code_is_a_warn_on_the_health_line_with_its_note():
     """njt-schedule-behind cannot tell a replaced schedule from run 445's shape, and
     production:njt-schedule can, so the health line says what the code means and the other
-    line is the one that fails the run. Beside any other recognized code it still FAILs."""
+    line is the one that fails the run. Beside any other recognized code it still FAILs.
+    _status_json publishes no njt_evidence, a production before Step 2, so the line says
+    it names no witness rather than naming one."""
     import models
 
     assert "njt-schedule-behind" not in models.HEALTH_GATING_CODES
 
-    def health(*codes):
-        results = cm.check_production(
-            _healthy_prod(health=_healthz_json(degraded=list(codes))), NO_SLEEP, 1000.0, _PROD_BASE
-        )
-        return next(r for r in results if r.name == "production:healthz")
-
-    line = health("njt-schedule-behind")
+    line = _schedule_health_line("njt-schedule-behind")
     assert (line.status, line.detail) == (
         cm.WARN,
         "degraded: njt-schedule-behind; for ten minutes of the NJ Transit decodes that could "
-        "judge, and through any outage or quiet night since, production's trains have "
-        "contradicted the train numbers its schedule gives their trip ids; riders are shown "
-        "the trains' own numbers and last stops; production:njt-schedule says whether a "
-        "redeploy fixes it, when it has a decode of each side",
+        "say, and through any outage or quiet night since, production's trains have "
+        "disagreed with the schedule it holds, by the witness named here; riders are shown "
+        "the trains' own numbers, and a train the schedule cannot speak for its own last "
+        "stop or, where the stop witness marks it, its line and number; "
+        "production:njt-schedule says whether the refresh has taken the publication, and its "
+        "FAIL is what licenses a Redeploy; /api/status names no witness (no "
+        "njt_evidence.raised_by: a release before Step 2)",
     )
-    assert health("njt-schedule-behind", "subway-groups-down").status == cm.FAIL
+    assert line.detail == (
+        "degraded: njt-schedule-behind; "
+        + _SCHEDULE_BEHIND_NOTE
+        + "; /api/status names no witness (no njt_evidence.raised_by: a release before Step 2)"
+    )
+    assert _schedule_health_line("njt-schedule-behind", "subway-groups-down").status == cm.FAIL
+
+
+_BEHIND_WORDS = "the behind run (trains whose numbers contradict their trip ids')"
+_NO_WITNESS_PAST_HOLD = (
+    "/api/status names no witness past its hold (njt_evidence.raised_by is empty)"
+)
+_NO_WITNESS_PUBLISHED = (
+    "/api/status names no witness (no njt_evidence.raised_by: a release before Step 2)"
+)
+_MISS_WORDS = "the MISS run (trip ids the schedule lacks)"
+_STOP_WORDS = "the stop run (stop ids the held table lacks, or speeds no train makes)"
+
+
+@pytest.mark.parametrize(
+    "evidence,clause",
+    [
+        ({"raised_by": ["behind"]}, "raised by " + _BEHIND_WORDS),
+        ({"raised_by": ["miss"]}, "raised by " + _MISS_WORDS),
+        ({"raised_by": ["stop"]}, "raised by " + _STOP_WORDS),
+        ({"raised_by": ["miss", "stop"]}, f"raised by {_MISS_WORDS} and {_STOP_WORDS}"),
+        # In the closed set's order whatever order production serves them in.
+        (
+            {"raised_by": ["stop", "miss", "behind"]},
+            f"raised by {_BEHIND_WORDS} and {_MISS_WORDS} and {_STOP_WORDS}",
+        ),
+        # A name outside the closed set comes off the wire into a markdown summary, so it
+        # is counted and never quoted.
+        ({"raised_by": ["<b>late</b>"]}, "raised by 1 witness this monitor does not know"),
+        # One unknown beside a known name, and two (the review round: they once printed
+        # "witnesss").
+        (
+            {"raised_by": ["behind", "**x**"]},
+            f"raised by {_BEHIND_WORDS}; and 1 witness this monitor does not know",
+        ),
+        (
+            {"raised_by": ["behind", "x", "y"]},
+            f"raised by {_BEHIND_WORDS}; and 2 witnesses this monitor does not know",
+        ),
+        # Not a string at all: a list or an object off the wire is counted, never looked up
+        # (the review round: an unhashable one raised TypeError and stopped the run before
+        # any line was printed or the push file written).
+        ({"raised_by": [["behind"]]}, "raised by 1 witness this monitor does not know"),
+        (
+            {"raised_by": [{"a": 1}, "miss", 7]},
+            f"raised by {_MISS_WORDS}; and 2 witnesses this monitor does not know",
+        ),
+        ({"raised_by": []}, _NO_WITNESS_PAST_HOLD),
+        (None, _NO_WITNESS_PUBLISHED),
+        ({}, _NO_WITNESS_PUBLISHED),
+    ],
+    ids=[
+        "behind",
+        "miss",
+        "stop",
+        "miss-and-stop",
+        "all-three-reordered",
+        "unknown",
+        "behind-and-one-unknown",
+        "behind-and-two-unknown",
+        "a-list",
+        "an-object-a-name-and-a-number",
+        "empty",
+        "no-njt_evidence",
+        "no-raised_by",
+    ],
+)
+def test_the_schedule_code_names_the_witness_that_raised_it(evidence, clause):
+    """Q8, Q9: the note "widened to name which witness raised it", from /api/status's
+    njt_evidence.raised_by, after the note and on the same WARN. Only the three names the
+    app publishes are printed, each in the monitor's own words."""
+    overrides = {} if evidence is None else {"njt_evidence": evidence}
+    line = _schedule_health_line("njt-schedule-behind", **overrides)
+    assert (line.status, line.detail) == (
+        cm.WARN,
+        f"degraded: njt-schedule-behind; {_SCHEDULE_BEHIND_NOTE}; {clause}",
+    )
+    assert "<b>" not in line.detail and "**x**" not in line.detail
+
+
+def test_the_witness_clause_rides_only_with_the_schedule_code():
+    """njt_evidence alone raises nothing on this line: the app's /healthz is what says the
+    code is raised, and the clause explains the code."""
+    line = _schedule_health_line("subway-groups-down", njt_evidence={"raised_by": ["miss"]})
+    assert (line.status, line.detail) == (cm.FAIL, "degraded: subway-groups-down")
 
 
 # _njt_tu's thirty trips, as the archive the run downloads would give them.
@@ -3592,6 +3893,147 @@ def test_run_all_hands_its_own_decode_to_the_schedule_check(case, status, tail):
     spent = 0 if case == "re-run" else 1
     assert calls.count(cm.njt_auth.NJT_TOKEN_URL) == spent
     assert calls.count(cm.njt_feed.NJT_TU_URL) == spent
+
+
+# ---------------------------------------------------------------------------
+# static-refresh-failing (Release 2, Step 2; the design's Q4, 4.6)
+# ---------------------------------------------------------------------------
+
+# The code's note, pinned as a literal for the reason _SCHEDULE_BEHIND_NOTE is.
+_REFRESH_FAILING_NOTE = (
+    "production's NJ Transit refresh cannot complete its checks: three refused or failed in "
+    "a row, or no check completed for three timer periods outside a mint hold, or the "
+    "schedule it holds is past its last service day (read /api/status static_archives.njt: "
+    "last_check, last_refresh_error, consecutive_failures, last_checked_at, "
+    "generation.service_through); a held-back check is a good check and raises nothing "
+    "here; a WARN in a run whose njt-static line refuses the publication, which that line "
+    "FAILs"
+)
+_REFUSED_CLAUSE = (
+    "static-refresh-failing is a WARN in this run, whose njt-static line refused its download"
+)
+
+
+def _run_all_beside_healthz(monkeypatch, case, *codes):
+    """run_all over a production whose /healthz reports `codes`, the archive this run
+    downloads as test_run_all_hands_its_own_decode_to_the_schedule_check builds it for
+    `case`. Returns the lines by name and the HealthReading production:healthz handed the
+    alarm's verdict, caught on its way into upstream_only, the one place run_all passes it."""
+    production = _healthy_prod(health=_healthz_json(degraded=list(codes)))
+    archive = {
+        "refused": _njt_zip(**{"trips.txt": _NJT_THIRTY_TRIPS}, last_service="20260101"),
+        "monitor-only FAIL": _njt_zip(
+            **{
+                "trips.txt": _NJT_THIRTY_TRIPS,
+                "stops.txt": _NJT_STOPS + _NJT_IDENTITY.replace("109,NY,", "109,NYP,"),
+            }
+        ),
+    }.get(case, _njt_zip(**{"trips.txt": _NJT_THIRTY_TRIPS}))
+
+    def fetch(url, headers=None, params=None, files=None):
+        if url == cm.njt_auth.NJT_TOKEN_URL:
+            return cm.FetchResult(200, _njt_token())
+        if url == cm.njt_static.NJT_STATIC_URL:
+            return cm.FetchResult(200, archive)
+        if url == cm.njt_feed.NJT_TU_URL:
+            return cm.FetchResult(200, _njt_tu(header_ts=NJT_RT_NOW))
+        if url == cm.njt_feed.NJT_ALERTS_URL:
+            return cm.FetchResult(200, _rt_feed())
+        if url.startswith(_PROD_BASE):
+            return production(url, headers, params, files)
+        return cm.FetchResult(500, b"")
+
+    readings = []
+    real = cm.upstream_only
+
+    def spy(results, reading, upstream, now):
+        readings.append(reading)
+        return real(results, reading, upstream, now)
+
+    monkeypatch.setattr(cm, "upstream_only", spy)
+    results, _verdict = cm._run_all(
+        fetch,
+        NO_SLEEP,
+        NJT_RT_NOW,
+        env={
+            "NJT_USERNAME": "rider",
+            "NJT_PASSWORD": "secret",
+            "MONITOR_STATUS_URL": _PROD_BASE,
+            "GITHUB_EVENT_NAME": "schedule",
+            "GITHUB_RUN_ATTEMPT": "2" if case == "re-run" else "1",
+        },
+    )
+    (reading,) = readings
+    return {r.name: r for r in results}, reading
+
+
+def test_the_refresh_code_is_watched_last_and_warns_only_beside_a_refused_download():
+    """On the roster (the mirror test holds it to models), last, never gating, and the one
+    code that is a WARN in one case only: the code WARN in every run is _WARN_HEALTH_CODES'
+    pair, pinned by name elsewhere."""
+    import models
+
+    assert cm.PRODUCTION_HEALTH_CODES[-1] == "static-refresh-failing"
+    assert "static-refresh-failing" not in models.HEALTH_GATING_CODES
+    assert "static-refresh-failing" not in cm._WARN_HEALTH_CODES
+    assert cm._WARN_WHEN_NJT_REFUSED == ("static-refresh-failing",)
+    assert cm._HEALTH_CODE_NOTES["static-refresh-failing"] == _REFRESH_FAILING_NOTE
+
+
+@pytest.mark.parametrize(
+    "case,static",
+    [
+        ("clean", "PASS"),
+        # njt-static FAILs on a check of the monitor's own over a publication the app's gate
+        # accepts: nothing refused it, so the refresh failing is production's to answer.
+        ("monitor-only FAIL", "FAIL"),
+        # A re-run mints nothing and so downloads nothing to have refused.
+        ("re-run", "WARN"),
+    ],
+)
+def test_the_refresh_code_fails_the_run_beside_a_download_nothing_refused(
+    monkeypatch, case, static
+):
+    """THE CODE'S USUAL VERDICT (Q4): production's refresh cannot complete its checks, and
+    this run's own NJ Transit line has not seen a publication the app would refuse, so the
+    line FAILs, says what the code means, and hands the verdict the code as failing."""
+    lines, reading = _run_all_beside_healthz(monkeypatch, case, "static-refresh-failing")
+    assert lines["njt-static"].status == static
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        "degraded: static-refresh-failing; " + _REFRESH_FAILING_NOTE,
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+def test_the_refresh_code_warns_in_a_run_whose_njt_static_line_refused_its_download(monkeypatch):
+    """MUTATION 10's CASE (the design's 6.2): the refresh's checks refuse what the app's gate
+    refuses, this run has seen why, and njt-static is the line that FAILs it. So
+    production:healthz WARNs, says why with its clause, and the code is not among the
+    failing ones the alarm's verdict reads."""
+    lines, reading = _run_all_beside_healthz(monkeypatch, "refused", "static-refresh-failing")
+    assert lines["njt-static"].status == cm.FAIL
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.WARN,
+        "degraded: static-refresh-failing; " + _REFRESH_FAILING_NOTE + "; " + _REFUSED_CLAUSE,
+    )
+    assert reading.failing == ()
+
+
+def test_the_refused_arm_excuses_the_refresh_code_and_nothing_beside_it(monkeypatch):
+    """Beside a code that fails on its own, a refused download changes only the one: the
+    line FAILs on the other, and the verdict reads the other alone."""
+    lines, reading = _run_all_beside_healthz(
+        monkeypatch, "refused", "static-refresh-failing", "subway-groups-down"
+    )
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        "degraded: subway-groups-down, static-refresh-failing; "
+        + _REFRESH_FAILING_NOTE
+        + "; "
+        + _REFUSED_CLAUSE,
+    )
+    assert reading.failing == ("subway-groups-down",)
 
 
 def test_production_reports_a_dark_njt_layer():
@@ -4754,11 +5196,12 @@ _ONE_FAIL = [
 ]
 
 
-def _drive_main(monkeypatch, results, env):
+def _drive_main(monkeypatch, results, env, verdict=None):
     """main() over a stubbed _run_all, with the push variables exactly as given. No verdict
-    rides with these results (None), which main() hands the push file as a loud run."""
+    rides with these results unless one is given (None), which main() hands the push file
+    as a loud run."""
     monkeypatch.setattr(cm, "make_httpx_fetcher", lambda: None)
-    monkeypatch.setattr(cm, "_run_all", lambda *a, **k: (list(results), None))
+    monkeypatch.setattr(cm, "_run_all", lambda *a, **k: (list(results), verdict))
     for name in ("GITHUB_STEP_SUMMARY", cm.PUSH_FILE_VAR):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
@@ -4809,7 +5252,9 @@ def test_a_push_file_write_error_changes_nothing_but_one_line(
 ):
     """A file for a notification is not one of the run's checks. Failing to write it
     prints one line and leaves the exit code, the lines, the job summary and the counts
-    line exactly as they were."""
+    line exactly as they were. The summary ends, as every summary does since Release 2's
+    Step 2 (ruling 5), with a blank line and the alarm line: loud here, since no verdict
+    rides with these results."""
     path = tmp_path if where == "a-directory" else tmp_path / "gone" / "monitor-push.json"
     summary = tmp_path / "summary.md"
     env = {cm.PUSH_FILE_VAR: str(path), "GITHUB_STEP_SUMMARY": str(summary)}
@@ -4828,7 +5273,172 @@ def test_a_push_file_write_error_changes_nothing_but_one_line(
         "| a | PASS | p |\n"
         "| b | WARN | w |\n"
         "| c | FAIL | f |\n"
+        "\n"
+        "Alarm: loud, a high-priority push: 1 FAIL\n"
     )
+
+
+# ---------------------------------------------------------------------------
+# The alarm line under the job summary's table (Release 2, Step 2's ruling 5; PR #162's F7)
+# ---------------------------------------------------------------------------
+
+
+def _stale_feed(name, label):
+    """A feed production serves past the cutoff, as the quiet verdict names it; only the
+    label is printed, so the numbers are any production could serve."""
+    return cm.StaleFeed(name, label, 11.1, 171.9, "", (), 0, 817.0)
+
+
+def _healthz_only():
+    """A run whose one FAIL is production:healthz, beside a PASS and a WARN."""
+    return [
+        cm.Result("subway-static", cm.PASS, "p"),
+        cm.Result("bus-realtime", cm.WARN, "w"),
+        cm.Result("production:healthz", cm.FAIL, "degraded: feed-content-stale"),
+    ]
+
+
+def _loud(*reasons):
+    return cm.UpstreamVerdict(quiet=False, reasons=reasons, feeds=())
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [],
+        [cm.Result("a", cm.PASS, "p")],
+        [cm.Result("a", cm.PASS, "p"), cm.Result("b", cm.WARN, "w")],
+    ],
+    ids=["no-lines", "pass", "pass-and-warn"],
+)
+def test_the_alarm_line_is_none_without_a_fail(results):
+    """Nothing is pushed without a FAIL, whatever a verdict would say."""
+    for verdict in (None, _loud("production:healthz is not a FAIL")):
+        assert cm.alarm_line(results, verdict) == "Alarm: none, no FAIL, so nothing is pushed\n"
+
+
+def test_the_alarm_line_names_the_feeds_a_quiet_verdict_names():
+    """RUN 496's SHAPE, the push PR #162 made quiet: the feeds in the verdict's order."""
+    one = cm.UpstreamVerdict(True, ("why",), (_stale_feed("railroads", "railroads (LIRR)"),))
+    assert cm.alarm_line(_healthz_only(), one) == (
+        "Alarm: quiet, a low-priority push and no issue: upstream only (railroads (LIRR))\n"
+    )
+    two = cm.UpstreamVerdict(
+        True,
+        ("why", "why"),
+        (_stale_feed("railroads", "railroads (LIRR)"), _stale_feed("subways", "subways")),
+    )
+    assert cm.alarm_line(_healthz_only(), two) == (
+        "Alarm: quiet, a low-priority push and no issue: upstream only "
+        "(railroads (LIRR), subways)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "fails,count",
+    [(["njt-static"], "1 FAIL"), (["a", "b", "c", "production:healthz"], "4 FAILs")],
+)
+def test_the_alarm_line_counts_the_fails_of_a_loud_run(fails, count):
+    """Loud, with the FAILs counted; with no verdict (main() before _run_all gave one) or a
+    loud one whose run has a FAIL beside production:healthz, no reasons follow."""
+    results = [cm.Result("p", cm.PASS, "")] + [cm.Result(name, cm.FAIL, "f") for name in fails]
+    verdict = _loud("a FAIL besides production:healthz: " + ", ".join(fails))
+    for given in (None, verdict):
+        assert cm.alarm_line(results, given) == f"Alarm: loud, a high-priority push: {count}\n"
+
+
+def test_the_alarm_line_says_why_a_lone_stale_feed_is_loud():
+    """THE CASE THE LINE WAS OWED FOR (PR #162's F7, option (b)): production:healthz is the
+    only FAIL, on feed-content-stale, and the verdict is loud for a reason of a feed's,
+    which until this line was shown nowhere. Every reason, in the verdict's order."""
+    verdict = _loud(
+        "railroads (LIRR): production's poll is 120.0s old, past the app's 90s",
+        "subways: this run has no direct read of it",
+    )
+    assert cm.alarm_line(_healthz_only(), verdict) == (
+        "Alarm: loud, a high-priority push: 1 FAIL; production:healthz, the only FAIL, "
+        "reports feed-content-stale, and the run is loud because: railroads (LIRR): "
+        "production's poll is 120.0s old, past the app's 90s; "
+        "subways: this run has no direct read of it\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "reasons",
+    [
+        ("production:healthz also fails on subway-groups-down", cm._NOT_STALE),
+        (cm._NOT_STALE,),
+        (cm._NO_CLASSIFICATION,),
+    ],
+    ids=["other-code", "not-stale", "no-classification"],
+)
+def test_the_alarm_line_gives_no_reasons_when_the_fail_is_not_a_stale_feed(reasons):
+    """production:healthz the only FAIL, but not on feed-content-stale (or with no
+    classification read at all): the line it explains is not this run's, so it counts."""
+    assert cm._NOT_STALE == "production:healthz does not report feed-content-stale"
+    assert cm._NO_CLASSIFICATION == "production:healthz has no classification to read"
+    assert cm.alarm_line(_healthz_only(), _loud(*reasons)) == (
+        "Alarm: loud, a high-priority push: 1 FAIL\n"
+    )
+
+
+def test_the_alarm_line_names_another_code_failing_beside_a_stale_feed():
+    """The review round's wording finding: production:healthz the only FAIL, reporting
+    feed-content-stale and another failing code beside it. The line says what holds, that
+    the one FAIL reports feed-content-stale, and the verdict's reasons name the other code;
+    it does not call the stale feed the FAIL's whole cause."""
+    verdict = _loud("production:healthz also fails on subway-groups-down")
+    assert cm.alarm_line(_healthz_only(), verdict) == (
+        "Alarm: loud, a high-priority push: 1 FAIL; production:healthz, the only FAIL, "
+        "reports feed-content-stale, and the run is loud because: production:healthz also "
+        "fails on subway-groups-down\n"
+    )
+
+
+def test_the_alarm_line_escapes_a_pipe_as_a_table_cell_does():
+    """A reason carries a feed's poll error off the wire, and the line sits under the
+    table, so a pipe in it is escaped as format_summary_table escapes one."""
+    verdict = _loud("buses: production's poll carries an error (HTTP 502 | upstream)")
+    assert cm.alarm_line(_healthz_only(), verdict) == (
+        "Alarm: loud, a high-priority push: 1 FAIL; production:healthz, the only FAIL, "
+        "reports feed-content-stale, and the run is loud because: buses: production's poll "
+        "carries an error (HTTP 502 \\| upstream)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "results,verdict,alarm",
+    [
+        (_ALL_WARN, None, "Alarm: none, no FAIL, so nothing is pushed\n"),
+        (_ONE_FAIL, None, "Alarm: loud, a high-priority push: 1 FAIL\n"),
+        (
+            _healthz_only(),
+            cm.UpstreamVerdict(True, ("why",), (_stale_feed("railroads", "railroads (LIRR)"),)),
+            "Alarm: quiet, a low-priority push and no issue: upstream only (railroads (LIRR))\n",
+        ),
+        (
+            _healthz_only(),
+            _loud("ferry: this run has no direct read of it"),
+            "Alarm: loud, a high-priority push: 1 FAIL; production:healthz, the only FAIL, "
+            "reports feed-content-stale, and the run is loud because: ferry: this run has "
+            "no direct read of it\n",
+        ),
+    ],
+    ids=["none", "loud", "quiet", "loud-with-reasons"],
+)
+def test_main_writes_the_table_a_blank_line_and_the_alarm_line(
+    monkeypatch, tmp_path, capsys, results, verdict, alarm
+):
+    """In the job summary and nowhere else (ruling 5): the table, a blank line so markdown
+    ends the table before it, and the line, over the verdict _run_all handed main(). The
+    run log is the lines and the counts, as before."""
+    summary = tmp_path / "summary.md"
+    exit_code = 1 if any(r.status == cm.FAIL for r in results) else 0
+    assert _drive_main(monkeypatch, results, {"GITHUB_STEP_SUMMARY": str(summary)}, verdict) == (
+        exit_code
+    )
+    assert summary.read_text(encoding="utf-8") == cm.format_summary_table(results) + "\n" + alarm
+    assert "Alarm" not in capsys.readouterr().out
 
 
 def test_a_summary_that_cannot_be_written_still_leaves_the_fails_for_the_push(
@@ -5163,7 +5773,14 @@ def test_the_lines_code_is_watched_and_explained_in_words():
     assert health.status == cm.FAIL
     assert "subway-lines-degraded" in health.detail
     assert "without route lines" in health.detail and "degraded_members" in health.detail
-    assert "never re-fetches" in health.detail and "subway-static check" in health.detail
+    # Release 2's refresh re-fetches NJ Transit's archive in a running process and the
+    # subway's not before its Step 4, so the note says which, where it said "never".
+    assert "never re-fetches" not in health.detail
+    assert (
+        "process does not re-fetch the subway's archive (the static refresh takes only "
+        "NJ Transit's until its Step 4)" in health.detail
+    )
+    assert "subway-static check" in health.detail
 
 
 def test_the_route_table_code_is_a_warn_naming_each_route_and_its_groups():

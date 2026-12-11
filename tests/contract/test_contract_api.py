@@ -211,7 +211,8 @@ def test_a_frozen_upstream_leaves_every_liveness_signal_green(contract_app):
     to reach a human without refusing the deploy. The contract monitor is the
     stricter reader, and the only one that sees a live deployment at all: it fails
     its run on any degraded code but two, subway-route-unmapped and njt-schedule-behind,
-    which it WARNs on.
+    which it WARNs on, and a third in one case: static-refresh-failing, a WARN in a run whose
+    own njt-static line refused its download (Release 2, Step 2).
 
     THIS SCENARIO IS STILL GREEN THROUGHOUT, and that is not an oversight.
     FEED_STALE_AFTER_S is deliberately not overridable (cache.py), so a freeze

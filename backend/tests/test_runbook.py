@@ -1,0 +1,94 @@
+"""The README's runbook for a deploy and a Redeploy (Release 2, docs/design/static-refresh.md
+4.10, with Step 2's rulings of 2026-12-10), pinned where an operator reads it.
+
+THE RUNBOOK IS A PROCEDURE, NOT PROSE. It is what an operator does before a merge Railway
+deploys and before a hand Redeploy, and the rulings that shaped it were each a decision with a
+reason (a cold start loads what the interlock holds back; a publisher refusing at a cold start
+leaves its system dark until the next one; a Redeploy must be licensed by a FAIL that still
+describes production). So the sentences that carry those decisions are pinned here, as literals,
+and a change to one fails a test and has to be made on purpose. Whitespace is folded first,
+because the README wraps its lines where an editor likes."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+README = Path(__file__).resolve().parents[2] / "README.md"
+
+
+def _runbook() -> str:
+    """The runbook's section, from its heading to the next of its level, whitespace folded."""
+    text = README.read_text(encoding="utf-8")
+    start = text.index("### The runbook: the read before a deploy, and the Redeploy")
+    end = text.index("\n### ", start + 1)
+    return re.sub(r"\s+", " ", text[start:end])
+
+
+def test_the_read_before_a_deploy_has_five_conditions():
+    """4.10's four conditions and Step 2's ruling 4's fifth, each as the operator reads it."""
+    runbook = _runbook()
+    assert (
+        "before any merge Railway deploys, and before a hand Redeploy**, read `GET /api/status` "
+        "and `GET /healthz` and go ahead only when all five hold:"
+    ) in runbook
+    for condition in (
+        "1. `static_archives.njt.last_check` is `unchanged` or `promoted`;",
+        "2. `static_archives.njt.held_back_since` is null (no hold in force, whatever the last "
+        "check read: a cold start would load the publication the interlock is holding back);",
+        "3. `static_archives.njt.last_checked_at` is no older than six hours, one of NJ "
+        "Transit's timer periods;",
+        "4. `/healthz`'s `degraded` names neither `njt-mint-quota` nor `njt-mint-allowance` (a "
+        "cold start must mint);",
+        "5. no publisher is refusing: `subway_feeds.failed`, `railroad_feeds.failed`, "
+        "`path_feeds.failed`, `ferry_feeds.failed` and `njt_feeds.failed` are all empty, and the "
+        "newest scheduled monitor run's static lines show no publisher unreachable",
+    ):
+        assert condition in runbook, condition
+    assert "Step 4's per-component retry is where this condition is read again" in runbook
+    assert (
+        "Otherwise wait: for a check that reads so, and under a mint hold for its end, the next "
+        "Eastern midnight plus 60 s."
+    ) in runbook
+
+
+def test_only_a_fail_that_still_describes_production_licenses_the_redeploy():
+    """Ruling 1 ("Open at the build", item 9): the newest scheduled run's FAIL, voided by a
+    later promoted check or by /healthz no longer naming the code, read immediately before,
+    and its run recorded."""
+    runbook = _runbook()
+    assert (
+        "is licensed by one thing: the newest scheduled monitor run's `FAIL` on "
+        "`production:njt-schedule`"
+    ) in runbook
+    assert (
+        "The licence holds only while that `FAIL` still describes production: a check "
+        "production completes after that run's download and that reads `promoted` voids it "
+        "(the refresh took the publication), and so does `/healthz` no longer naming "
+        "`njt-schedule-behind`."
+    ) in runbook
+    assert "Read `static_archives.njt` and `/healthz` immediately before the Redeploy." in runbook
+    assert (
+        "but conditions 4 and 5 still apply: under a mint hold it waits for the hold's end "
+        "unless Ben decides otherwise"
+    ) in runbook
+
+
+def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():
+    """Ruling 2 ("Open at the build", item 10): NJ Transit's Redeploy and another archive's
+    alike go in a day-one record that opens a docs-only close-out branch; "that merge's pull
+    request" is a deploying merge's place only."""
+    runbook = _runbook()
+    assert (
+        "**Record it** in a day-one record in the ledger (`docs/reviews/audit-2026-10-12.md`) "
+        "that opens the deploy's docs-only close-out branch: the licensing run (its number, "
+        "databaseId and `created_at`), the values read, and the choice."
+    ) in runbook
+    assert (
+        "A Redeploy has no pull request; \"that merge's pull request\" is a deploying merge's "
+        "place only."
+    ) in runbook
+    assert (
+        "and it is recorded where NJ Transit's is: a day-one record that opens a docs-only "
+        "close-out branch, with the read's values and the choice."
+    ) in runbook

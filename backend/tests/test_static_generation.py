@@ -257,12 +257,17 @@ def keep_body(app, raw: bytes, decoded_at: float) -> None:
 
 
 def decode_counts(raw: bytes, generation: njt_static.NjtGeneration) -> dict[str, int]:
-    """One decode's interlock entry, by the decoder and IdentityReport.counts() alone."""
+    """One decode's interlock entry, by the decoder, IdentityReport.counts() and, from Step 2,
+    the witness's MISS count (feeds.njt.read_witnesses), by which the interlock judges."""
     *_, report = njt_feed.decode_njt_trip_updates(
         raw, generation.stops, generation.trips, TU_NOW, generation.lines
     )
     counts = report.counts()
-    return {key: counts[key] for key in ("joined", "checked", "number_mismatches")}
+    missed = njt_feed.read_witnesses(raw, generation.stops, generation.trips).missed
+    return {
+        **{key: counts[key] for key in ("joined", "checked", "number_mismatches")},
+        "missed": missed,
+    }
 
 
 @pytest.fixture
@@ -700,11 +705,20 @@ async def test_a_candidate_the_trains_are_not_on_is_held_back(tmp_path, live):
         "live": decode_counts(TU, live),
         "candidate": decode_counts(TU, candidate),
     }
-    assert record.interlock_counts["live"] == {"joined": 86, "checked": 86, "number_mismatches": 0}
+    # From Step 2 each decode's entry carries Q9's count, `missed`, by which the interlock
+    # judges: none under the live generation, and all 86 trains that joined it under the
+    # candidate, whose trip ids they do not carry (the 4 ADDED miss neither).
+    assert record.interlock_counts["live"] == {
+        "joined": 86,
+        "checked": 86,
+        "number_mismatches": 0,
+        "missed": 0,
+    }
     assert record.interlock_counts["candidate"] == {
         "joined": 0,
         "checked": 0,
         "number_mismatches": 0,
+        "missed": 86,
     }
     # A GOOD CHECK (the second ruling): the count resets, and the hold is recorded.
     assert record.consecutive_failures == 0
@@ -1294,6 +1308,7 @@ async def test_the_bodys_age_is_taken_when_the_interlock_takes_it(
             "joined": 86,
             "checked": 86,
             "number_mismatches": 0,
+            "missed": 0,
         }
     else:
         assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
@@ -1934,15 +1949,14 @@ async def test_a_behind_run_held_under_another_generation_ends_at_the_swap(
 
 def test_healthz_names_no_behind_run_held_under_another_generation(live):
     """4.3's live-state rule, /healthz's half: a run whose rows were decoded under another
-    generation names a schedule the process no longer holds, so it is no run."""
-    from routes import status as status_routes
-
+    generation names a schedule the process no longer holds, so it is no run. From Step 2
+    /healthz reads the three runs as the refresh does (static_refresh.read_evidence)."""
     run = njt_feed.BehindRun(since=1.0, latest=2.0)
     b = _renamed_stations(live)
     state = types.SimpleNamespace(static={"njt": b}, njt_behind_run=run, njt_rows_generation=live)
-    assert status_routes._njt_behind_run(state) is None
+    assert static_refresh.read_evidence(state).behind is None
     state.njt_rows_generation = b
-    assert status_routes._njt_behind_run(state) is run
+    assert static_refresh.read_evidence(state).behind is run
 
 
 # ---------------------------------------------------------------------------
@@ -2018,21 +2032,22 @@ def _report(joined: int, checked: int, mismatches: int = 0) -> njt_feed.Identity
 
 
 def test_the_interlocks_margin_and_its_two_other_arms():
-    """Q21's three arms beside "joins none": the margin (fewer by at least 5 AND by at least
-    one in four of the live decode's joined), a candidate whose numbers are behind, and a
-    live decode that is behind itself, which holds nothing back."""
+    """Q21's arms as Step 2 reads them (the design's 3.2: "Step 2 replaces 'joins fewer' with
+    Q9's count of misses that are not ADDED"): the candidate's misses that are not ADDED at
+    Q9's trigger, 3, a candidate whose numbers are behind, and a live decode that is itself
+    behind, cannot judge, or misses 3 itself, which holds nothing back. Joining fewer is no
+    arm by itself any more: a trip neither decode joins is ADDED or a miss."""
     holds = njt_feed.holds_candidate_back
     live = _report(86, 86)
-    assert not holds(live, _report(85, 85)), "one fewer is noise"
-    assert not holds(live, _report(65, 65)), "21 fewer is under a quarter of 86"
-    assert holds(live, _report(64, 64)), "22 fewer is a quarter"
-    small = _report(12, 12)
-    assert not holds(small, _report(8, 8)), "4 fewer, a third, is under the floor of 5"
-    assert holds(small, _report(7, 7))
-    assert holds(live, _report(86, 86, mismatches=22)), "all joined, the numbers behind"
-    assert not holds(live, _report(86, 86, mismatches=4))
-    assert not holds(_report(86, 86, mismatches=22), _report(0, 0)), "live itself behind"
-    assert not holds(_report(4, 4), _report(0, 0)), "live cannot judge"
+    assert not holds(live, _report(86, 86), 0, 2), "two misses are under Q9's trigger"
+    assert holds(live, _report(84, 84), 0, 3), "three misses reach it"
+    assert not holds(live, _report(64, 64), 0, 0), "joining fewer with no miss holds nothing"
+    assert holds(live, _report(86, 86, mismatches=22), 0, 0), "all joined, the numbers behind"
+    assert not holds(live, _report(86, 86, mismatches=4), 0, 0)
+    assert not holds(_report(86, 86, mismatches=22), _report(0, 0), 0, 86), "live itself behind"
+    assert not holds(_report(4, 4), _report(0, 0), 0, 86), "live cannot judge"
+    assert not holds(_report(86, 86), _report(0, 0), 3, 86), "live misses 3 itself: not in step"
+    assert holds(_report(86, 86), _report(0, 0), 2, 86), "live's two misses are under the trigger"
 
 
 def test_q12a_refuses_nothing_while_the_live_generation_runs_no_service_today(tmp_path):

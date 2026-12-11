@@ -722,11 +722,19 @@ def holds_candidate_back(
     """Q21's interlock: keep the live generation, because the trains are in step under it
     and not under the candidate.
 
-    IN STEP, AS Q21 POSED IT (Step 2, the design's 6.2): the live decode can judge (checked
-    at least the floor, can_judge_schedule), is not behind (schedule_behind does not hold
-    for it) and its misses that are not ADDED are under Q9's trigger (MISS_RUN_MIN). NOT IN
-    STEP under the candidate: its decode is behind, or its misses that are not ADDED reach
-    that trigger. `live_missed` and `candidate_missed` are each decode's WitnessCounts.missed.
+    THE LIVE SIDE, AS STEP 1 HAD IT: the live decode can judge (checked at least the floor,
+    can_judge_schedule) and is not behind (schedule_behind does not hold for it). Its own
+    misses do not take it off this side: they are the baseline the candidate is compared
+    against. THE CANDIDATE IS HELD BACK when its decode is behind, or when its misses that are
+    not ADDED exceed the live decode's by at least MISS_RUN_MIN (Q9's trigger, 3), so a
+    candidate no worse than the live generation by that margin passes. `live_missed` and
+    `candidate_missed` are each decode's WitnessCounts.missed.
+
+    WHY A MARGIN AND NOT A LIMIT ON THE LIVE SIDE (Claude's pass on PR #165, item 1). Step 2
+    first read the live side as "and its own misses are under Q9's trigger", so three trip
+    ids the live schedule lacked let through a candidate that lacked every one: live 83
+    joined, 3 missed; candidate 0 joined, 86 missed; promoted, where Step 1 held it. A
+    train that misses both schedules counts on both sides and cancels in the difference.
 
     WHAT THIS REPLACED. Step 1 read the candidate's arm as "joins fewer of the body's trips
     than the live decode by at least the floor and one in four", because Q9's count did not
@@ -736,18 +744,17 @@ def holds_candidate_back(
     miss: so the new arm counts exactly the trains the old one inferred from a difference,
     without the ADDED ones in it. The margin is provisional, as Q9's numbers are.
 
-    WHAT IT DOES NOT HOLD. A live decode that cannot judge, one that is itself behind, or
-    one whose own misses reach the trigger holds nothing back: the trains are not in step
-    with what is serving. Neither decode able to judge is the other hold, bounded by one
-    timer period, which the refresh owns (neither_can_judge)."""
+    WHAT IT DOES NOT HOLD. A live decode that cannot judge (2026-11-03's shape, where the
+    live schedule has none of the trains' trip ids) or one that is itself behind holds
+    nothing back: the trains are not in step with what is serving. Neither decode able to
+    judge is the other hold, bounded by one timer period, which the refresh owns
+    (neither_can_judge)."""
     live_mismatches = len(live.of_kind(NUMBER_MISMATCH))
     if not can_judge_schedule(live.checked) or schedule_behind(live_mismatches, live.checked):
         return False
-    if live_missed >= MISS_RUN_MIN:
-        return False
     if schedule_behind(len(candidate.of_kind(NUMBER_MISMATCH)), candidate.checked):
         return True
-    return candidate_missed >= MISS_RUN_MIN
+    return candidate_missed - live_missed >= MISS_RUN_MIN
 
 
 def neither_can_judge(live: IdentityReport, candidate: IdentityReport) -> bool:
@@ -786,15 +793,22 @@ MISS_CODE_MIN = 5
 MISS_CODE_ONE_IN = 10
 
 # Q8 (provisional, on one snapshot, n = 1): 5 or more trips in one decode calling at a stop
-# id the held table lacks, or 25% or more of its measured pairs above 250 km/h, start a stop
-# run, which triggers a check and, held 600 s, raises njt-schedule-behind. 250 km/h is also
-# the per-trip mark that withholds a refuted or unjoined train's last-stop name. Measured
-# for the design (2.6b) on the committed capture: 8 of 1,130 pairs above 250 km/h under the
-# right table; 556 of 919 under 2026-11-03's renumbered one, with calls at absent ids
-# dropped first, as this decoder drops them.
+# id the held table lacks, or 5 or more measured pairs above 250 km/h making 25% or more of
+# its measured pairs, start a stop run, which triggers a check and, held 600 s, raises
+# njt-schedule-behind. 250 km/h is also the per-trip mark that withholds a refuted or
+# unjoined train's last-stop name. Measured for the design (2.6b) on the committed capture:
+# 8 of 1,130 pairs above 250 km/h under the right table; 556 of 919 under 2026-11-03's
+# renumbered one, with calls at absent ids dropped first, as this decoder drops them.
+#
+# THE FLOOR OF 5 FAST PAIRS (Claude's pass on PR #165, item 3, on the review round's F3).
+# Without it one pair above 250 km/h on a quiet body, one of one or one of four, started a
+# run and a check; the absent-stop arm and Q9's code each ask for 5, and so does this. The
+# floor governs starting a run and meeting the threshold, never ending one: a decode at or
+# past 25% on fewer than 5 fast pairs cannot say, and a run still ends only as Q8 has it.
 STOP_RUN_MIN_TRIPS = 5
 STOP_SPEED_KMH = 250.0
 STOP_FAST_ONE_IN = 4
+STOP_FAST_MIN = 5
 
 # A train the schedule does not have by design: ADDED, which NJ Transit sends, and NEW, the
 # relationship later GTFS-realtime versions give an extra trip in ADDED's place. Neither is a
@@ -869,14 +883,18 @@ WITNESS_COUNT_KEYS = (
 
 def _distance_m(a: dict, b: dict) -> float | None:
     """The great-circle distance between two held stops, or None where their coordinates
-    cannot be read as numbers.
+    cannot be read as a place: the pair is then unmeasured.
 
     A VALUE NO PUBLISHER HAS SENT STOPS NOTHING. The gate accepts any float a stop row
-    parses to, so an infinite coordinate reaches here, and math.sin raises on it; that pair
-    is unmeasured. A NaN carries through to h and is read as no distance (max and min keep
-    their first argument against a NaN), so it never makes a pair fast. h is held to [0, 1]
-    because rounding can carry it a hair past 1 near the antipode and a latitude past 90
-    can carry it below 0, where asin and sqrt raise."""
+    parses to, so a NaN or an infinite coordinate reaches here. An infinite one makes
+    math.sin raise; a NaN carries through to h. EITHER IS UNMEASURED (Claude's pass on PR
+    #165, item 7): a pair with no place is no evidence either way, so it must not count in
+    measured_pairs, where it would thin the share and, as a decode's only pair, end a stop
+    run (the clamp below used to turn a NaN h into 0 m, a slow measured pair). This is the
+    backend's third finite check, pinned by file in audit F09's census, which stays open:
+    it reads a place for the witness, never one the map draws. h is held to [0, 1] because
+    rounding can carry it a hair past 1 near the antipode and a latitude past 90 can carry
+    it below 0, where asin and sqrt raise."""
     try:
         lat1, lon1 = math.radians(a["lat"]), math.radians(a["lon"])
         lat2, lon2 = math.radians(b["lat"]), math.radians(b["lon"])
@@ -884,13 +902,17 @@ def _distance_m(a: dict, b: dict) -> float | None:
             math.sin((lat2 - lat1) / 2) ** 2
             + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
         )
+        if not math.isfinite(h):
+            return None
         return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, max(0.0, h))))
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
 
 def _pair_speeds(calls: list[dict], stops: dict[str, dict]) -> tuple[int, int]:
-    """(measured pairs, pairs above STOP_SPEED_KMH) over one trip's ordered calls."""
+    """(measured pairs, pairs above STOP_SPEED_KMH) over one trip's ordered calls. A pair
+    with no time on a side, no positive interval, or no place (_distance_m's None, a
+    coordinate that is not a finite number among them) is left out of both."""
     measured = fast = 0
     for a, b in zip(calls, calls[1:], strict=False):
         start = a["departure"] if a["departure"] is not None else a["arrival"]
@@ -1052,17 +1074,30 @@ class StopRun(NamedTuple):
 
 
 def stop_share_past(counts: WitnessCounts) -> bool:
-    """25% or more of the decode's measured pairs above STOP_SPEED_KMH. NO SHARE OF NO
-    PAIRS: a decode that measured none (an overnight body, a feed of trains with no times)
-    has no share, so it neither starts a run by this arm nor ends one."""
+    """Q8's share arm, for starting a run and meeting the threshold: STOP_FAST_MIN (5) or
+    more measured pairs above STOP_SPEED_KMH, making 25% or more of the measured pairs. A
+    decode that measured none has no share, and five fast pairs are five measured."""
     return (
-        counts.measured_pairs > 0 and counts.fast_pairs * STOP_FAST_ONE_IN >= counts.measured_pairs
+        counts.fast_pairs >= STOP_FAST_MIN
+        and counts.fast_pairs * STOP_FAST_ONE_IN >= counts.measured_pairs
+    )
+
+
+def stop_share_under(counts: WitnessCounts) -> bool:
+    """Q8's share, for ending a run: under 25% of at least one measured pair above
+    STOP_SPEED_KMH. NO FLOOR HERE: a decode at or past 25% on fewer than five fast pairs is
+    neither past (stop_share_past) nor under, so it cannot say. NO SHARE OF NO PAIRS: a
+    decode that measured none (an overnight body, a feed of trains with no times) is not
+    under either."""
+    return (
+        counts.measured_pairs > 0 and counts.fast_pairs * STOP_FAST_ONE_IN < counts.measured_pairs
     )
 
 
 def stop_past_threshold(counts: WitnessCounts) -> bool:
     """Q8's threshold for the check and the code: 5 or more trips calling at a stop id the
-    held table lacks, or 25% or more of the measured pairs above STOP_SPEED_KMH."""
+    held table lacks, or 5 or more measured pairs above STOP_SPEED_KMH making 25% or more of
+    the measured pairs."""
     return counts.absent_stop_trips >= STOP_RUN_MIN_TRIPS or stop_share_past(counts)
 
 
@@ -1071,16 +1106,14 @@ def stop_run(run: StopRun | None, counts: WitnessCounts, now: float) -> StopRun 
 
     It STARTS at the first decode past Q8's threshold and HOLDS until a decode says
     otherwise. It ENDS only at a decode in which no trip calls at a stop id the held table
-    lacks and under 25% of its measured pairs exceed STOP_SPEED_KMH (Q8), which takes a
-    measured pair: a decode that measured none cannot say, and returns the run as it found
-    it, as behind_run does for a decode that cannot judge. So does a decode with one to four
-    trips at an absent stop id under the share."""
+    lacks and under 25% of its measured pairs exceed STOP_SPEED_KMH (Q8, stop_share_under),
+    which takes a measured pair. Any other decode returns the run as it found it, as
+    behind_run does for a decode that cannot judge: one that measured none, one with one to
+    four trips at an absent stop id, and one at or past 25% on fewer than five fast pairs,
+    which the floor keeps from starting a run and does not let end one (item 3)."""
     if stop_past_threshold(counts):
         return StopRun(run.since if run is not None else now, now)
-    clean = (
-        counts.absent_stop_trips == 0 and counts.measured_pairs > 0 and not stop_share_past(counts)
-    )
-    if clean:
+    if counts.absent_stop_trips == 0 and stop_share_under(counts):
         return None
     return run
 

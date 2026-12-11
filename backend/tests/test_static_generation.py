@@ -2033,10 +2033,11 @@ def _report(joined: int, checked: int, mismatches: int = 0) -> njt_feed.Identity
 
 def test_the_interlocks_margin_and_its_two_other_arms():
     """Q21's arms as Step 2 reads them (the design's 3.2: "Step 2 replaces 'joins fewer' with
-    Q9's count of misses that are not ADDED"): the candidate's misses that are not ADDED at
-    Q9's trigger, 3, a candidate whose numbers are behind, and a live decode that is itself
-    behind, cannot judge, or misses 3 itself, which holds nothing back. Joining fewer is no
-    arm by itself any more: a trip neither decode joins is ADDED or a miss."""
+    Q9's count of misses that are not ADDED"), with Claude's item 1 on PR #165: the candidate
+    held when it misses at least Q9's trigger, 3, more that are not ADDED than the live decode,
+    or when its numbers are behind; a live decode that is itself behind or cannot judge holds
+    nothing back. Joining fewer is no arm by itself any more: a trip neither decode joins is
+    ADDED or a miss."""
     holds = njt_feed.holds_candidate_back
     live = _report(86, 86)
     assert not holds(live, _report(86, 86), 0, 2), "two misses are under Q9's trigger"
@@ -2046,8 +2047,9 @@ def test_the_interlocks_margin_and_its_two_other_arms():
     assert not holds(live, _report(86, 86, mismatches=4), 0, 0)
     assert not holds(_report(86, 86, mismatches=22), _report(0, 0), 0, 86), "live itself behind"
     assert not holds(_report(4, 4), _report(0, 0), 0, 86), "live cannot judge"
-    assert not holds(_report(86, 86), _report(0, 0), 3, 86), "live misses 3 itself: not in step"
-    assert holds(_report(86, 86), _report(0, 0), 2, 86), "live's two misses are under the trigger"
+    assert holds(_report(86, 86), _report(0, 0), 3, 86), "live misses 3, the candidate 83 more"
+    assert not holds(_report(86, 86), _report(86, 86), 3, 5), "two more than live's 3"
+    assert holds(_report(86, 86), _report(86, 86), 3, 6), "three more than live's 3"
 
 
 def test_q12a_refuses_nothing_while_the_live_generation_runs_no_service_today(tmp_path):

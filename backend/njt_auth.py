@@ -383,6 +383,12 @@ if not 1.0 <= MINT_COOLDOWN_BASE_S <= MINT_COOLDOWN_CAP_S:
 MINT_QUOTA_RESET_MARGIN_S = 60.0
 
 # How many quota and allowance holds a TokenCache remembers the span of (mint_hold_spans).
+#
+# THE LIMIT, WRITTEN DOWN (Claude's pass on PR #165, item 6). Past it the oldest hold is
+# forgotten, and its time counts toward static-refresh-failing's age arm again: through a
+# 17th daily hold with no good check since before the first, the arm can be raised although
+# every hour of it was under a hold. Accepted as built: a refresh that has completed no good
+# check through 16 daily holds is worth the code.
 MINT_HOLD_SPANS_KEPT = 16
 
 # The reset's own timezone, named once. zoneinfo rather than a fixed -5/-4 offset
@@ -1065,8 +1071,9 @@ class TokenCache:
         # refusal's span is the refusal to the next Eastern midnight plus the margin, when
         # the next poll's mint clears the flag; an allowance hold's is the refused attempt
         # to the same instant. The ladder's own holds are not here: neither code names
-        # them. Only the newest MINT_HOLD_SPANS_KEPT are kept; at two holds a day at most,
-        # that covers far more than the three timer periods the age arm looks back over.
+        # them. Only the newest MINT_HOLD_SPANS_KEPT are kept, so the age arm leaves out at
+        # most that many: past them the oldest hold's time counts (the constant says why
+        # that is accepted).
         self._mint_hold_spans: list[tuple[float, float]] = []
 
     def _record_mint_hold(self, hold_s: float) -> None:

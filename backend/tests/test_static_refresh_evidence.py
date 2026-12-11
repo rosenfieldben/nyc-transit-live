@@ -44,6 +44,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from google.transit import gtfs_realtime_pb2
 
 import bus_static
 import main as app_module
@@ -632,6 +633,150 @@ def test_a_usage_limit_refusal_and_a_promotion_spend_no_rung():
     assert record.evidence_due == T + 22000 + 600
 
 
+def shortest() -> float:
+    """The jitter's low end: each rung 0.9 of what is written, the most checks it allows."""
+    return 0.0
+
+
+def _ended(record, outcome: str, *, ended_at: float, content=None, evidence=NO_EVIDENCE):
+    """One check of trigger "behind" that ended `outcome`, with `evidence` read at its end."""
+    static_refresh.finish(
+        record,
+        outcome,
+        trigger="behind",
+        ended_at=ended_at,
+        error=None if outcome in ("unchanged", "promoted") else "the reason",
+        content=content,
+        counts={"trip_updates": None, "live": None, "candidate": None},
+        rand=mid,
+        evidence=evidence,
+    )
+
+
+def test_the_holds_rung_returns_to_the_first_only_where_the_hold_is_cleared():
+    """Item 4 on PR #165: `failed`, `deferred`, a refused check of the same content and one
+    that reached no content leave the hold, and so its rung; the next hold of that content
+    waits the rung after the last. Another content's refusal and `unchanged` clear the hold
+    and the rung with it."""
+    run = Evidence(behind=behind(T + 1))
+    record = after_a_timer_check()
+    _ended(record, "held_back", ended_at=T + 10, content="candidate", evidence=run)
+    assert record.held_rung == 1
+    _ended(record, "failed", ended_at=T + 20, evidence=run)
+    _ended(record, "refused", ended_at=T + 30, content="candidate", evidence=run)
+    _ended(record, "refused", ended_at=T + 40, evidence=run)
+    _ended(record, "deferred", ended_at=T + 50, evidence=run)
+    assert (record.held_rung, record.held_back_content) == (1, "candidate")
+    _ended(record, "held_back", ended_at=T + 60, content="candidate", evidence=run)
+    assert record.next_check_at == T + 60 + 1200, "the second rung, not the first again"
+    assert (record.held_rung, record.held_back_since) == (2, T + 10)
+    _ended(record, "refused", ended_at=T + 70, content="another", evidence=run)
+    assert (record.held_rung, record.held_back_content) == (0, None)
+    _ended(record, "held_back", ended_at=T + 80, content="candidate", evidence=run)
+    assert record.next_check_at == T + 80 + 600
+    _ended(record, "unchanged", ended_at=T + 90, evidence=run)
+    assert (record.held_rung, record.held_back_content) == (0, None)
+
+
+def _checks_under_an_open_run(outcomes: list[str], *, cycle: bool, horizon: float) -> list[float]:
+    """The instants of every check from a timer check at 0 that ended with none, under a
+    behind run that starts at 1 and holds throughout, at the shortest jitter, each check
+    ending at its own start: the outcomes in turn, cycled or the last repeated. A hold is
+    always of one candidate. Pure: finish and respond_to_evidence alone, as the worker
+    drives them."""
+    record = static_refresh.ArchiveRefresh()
+    static_refresh.finish(record, "unchanged", trigger="timer", ended_at=0.0, rand=shortest)
+    run = Evidence(behind=behind(1.0))
+    times, now = [0.0], 0.0
+    for n in range(10_000):
+        static_refresh.respond_to_evidence(record, run, now=now + 1, rand=shortest)
+        due = min(at for at in (record.evidence_due, record.next_check_at) if at is not None)
+        now = max(now + 1, due)
+        if now >= horizon:
+            return times
+        times.append(now)
+        outcome = outcomes[n % len(outcomes)] if cycle else outcomes[min(n, len(outcomes) - 1)]
+        static_refresh.finish(
+            record,
+            outcome,
+            trigger="behind",
+            ended_at=now,
+            error=None if outcome == "held_back" else "the reason",
+            content="candidate" if outcome == "held_back" else None,
+            counts={"trip_updates": None, "live": None, "candidate": None},
+            rand=shortest,
+            evidence=run,
+        )
+    raise AssertionError("the horizon was not reached")
+
+
+def test_held_back_and_failed_checks_of_one_candidate_alternating_against_the_bound():
+    """The outside review's P2 (item 4): held_back and failed checks of one candidate
+    alternating under an open run. Its rung returned to the first at every failure, which
+    made 15 checks in the first 6 h here and 49 in 24 h (the review measured 14 and 48 on its
+    own shape). Kept, the rung climbs: 11 and 31, one above Q3's 10 and 30, because the hold's
+    ladder climbs at every other check while the evidence's climbs at each (the PR body's
+    bound table)."""
+    six_h = _checks_under_an_open_run(["held_back", "failed"], cycle=True, horizon=21600.0)
+    assert six_h == [0, 1, 541, 1621, 2701, 5941, 8101, 11341, 14581, 17821, 21061]
+    day = _checks_under_an_open_run(["held_back", "failed"], cycle=True, horizon=86400.0)
+    assert len(day) == 31
+
+
+def test_three_failed_checks_then_holds_of_one_candidate_are_the_bounds_worst_case():
+    """The worst any sequence of held_back, failed and same-content refused checks of one
+    candidate reaches under an open run (searched over every sequence of the first nine,
+    held or flapping evidence): the evidence's ladder climbs through three failures, then
+    the first hold starts the hold's own ladder at its first rung (Step 1's rule, which
+    item 4 keeps). 12 in the first 6 h and 32 in 24 h, against Q3's 10 and 30: left for a
+    ruling, since holding it to Q3's would take the hold's rung from the evidence's."""
+    six_h = _checks_under_an_open_run(
+        ["failed", "failed", "failed", "held_back"], cycle=False, horizon=21600.0
+    )
+    assert six_h == [0, 1, 541, 1621, 3781, 4321, 5401, 7561, 10801, 14041, 17281, 20521]
+    day = _checks_under_an_open_run(
+        ["failed", "failed", "failed", "held_back"], cycle=False, horizon=86400.0
+    )
+    assert len(day) == 32
+
+
+def test_a_run_that_starts_on_the_rungs_or_with_an_ask_pending_asks_nothing_more():
+    """One check answers them all (respond_to_evidence; Claude's mutation (a) on PR #165,
+    item 9): a run that starts while the archive is on the evidence's rungs leaves the rung
+    as the next check and asks for none at once; one that starts while an ask is pending
+    leaves that ask, its instant and its trigger as they were."""
+    record = after_a_timer_check()
+    answer(record, Evidence(behind=behind(T + 100)), trigger="behind", ended_at=T + 130)
+    assert (record.on_evidence, record.next_check_at) == (True, T + 130 + 600)
+    respond(record, Evidence(behind=behind(T + 100), miss=miss(T + 200)), now=T + 200)
+    assert record.evidence_due is None
+    assert (record.next_check_at, record.next_trigger) == (T + 130 + 600, "behind")
+
+    record = after_a_timer_check()
+    respond(record, Evidence(behind=behind(T + 100)), now=T + 100)
+    assert (record.evidence_due, record.evidence_trigger) == (T + 100, "behind")
+    respond(record, Evidence(behind=behind(T + 100), stop=stop_run(T + 110)), now=T + 110)
+    assert (record.evidence_due, record.evidence_trigger) == (T + 100, "behind")
+
+
+def test_an_evidence_check_that_promotes_at_a_climbed_rung_leaves_the_ladder_there():
+    """A promotion is no timer check (finish; Claude's mutation (b) on PR #165, item 9): an
+    evidence check at the third rung that promotes, its own evidence none under the new
+    generation, leaves the index where it is, so a run under the new generation waits that
+    rung from the promotion's end, 2400 s, not the first's 600."""
+    record = after_a_timer_check()
+    run = Evidence(behind=behind(T + 100))
+    answer(record, run, trigger="behind", ended_at=T + 130)
+    answer(record, run, trigger="behind", ended_at=T + 730)
+    assert record.evidence_rung == 2
+    static_refresh.finish(
+        record, "promoted", trigger="behind", ended_at=T + 1930, rand=mid, evidence=NO_EVIDENCE
+    )
+    assert record.evidence_rung == 2
+    respond(record, Evidence(behind=behind(T + 1950)), now=T + 1950)
+    assert record.evidence_due == T + 1930 + 2400
+
+
 async def test_the_rungs_retry_while_the_trains_contradict_and_stop_when_they_agree(live):
     """Run 445's shape, through the worker: the publication unchanged while the trains
     contradict it. A check at the run's start, then 10, 20, 40 and 60 minutes, each from its
@@ -1056,6 +1201,36 @@ def test_the_time_under_a_mint_hold_is_left_out_of_the_age_arm_once(live):
         assert arms(record, live, T + 64801 + left_out, holds) == ("age",), holds
 
 
+def test_a_span_nested_inside_a_longer_one_is_counted_once_with_the_longer():
+    """Claude's mutation (c) on PR #165, item 9: an allowance hold inside a quota hold's
+    span leaves the longer span's end where it was; the nested one adds nothing."""
+    spans = [(T, T + 3600), (T + 600, T + 1200)]
+    assert static_refresh.time_under_mint_holds(spans, T - 100, T + 7200) == 3600
+    assert static_refresh.time_under_mint_holds(spans, T + 900, T + 7200) == 2700
+
+
+def test_the_seventeenth_daily_hold_forgets_the_first_and_its_time_counts_again(live):
+    """Item 6 on PR #165, accepted as built: a TokenCache keeps the newest
+    MINT_HOLD_SPANS_KEPT, 16, holds. Sixteen whole days under a hold each, from the last good
+    check, raise no age arm; at the seventeenth the first day is forgotten, so its 86,400 s
+    count, past the arm's 64,800, and the arm is raised. The day's spans are recorded through
+    the cache's own bookkeeping, as its quota and allowance branches record them."""
+    assert njt_auth.MINT_HOLD_SPANS_KEPT == 16
+    wall = [T]
+    cache = njt_auth.TokenCache(clock=MonoClock(), wall_clock=lambda: wall[0])
+    record = after_a_timer_check(ended_at=T)
+    for day in range(16):
+        wall[0] = T + day * 86400
+        cache._record_mint_hold(86400.0)
+    assert cache.mint_hold_spans()[0] == (T, T + 86400)
+    assert arms(record, live, T + 16 * 86400, cache.mint_hold_spans()) == ()
+    wall[0] = T + 16 * 86400
+    cache._record_mint_hold(86400.0)
+    assert len(cache.mint_hold_spans()) == 16
+    assert cache.mint_hold_spans()[0] == (T + 86400, T + 2 * 86400)
+    assert arms(record, live, T + 17 * 86400, cache.mint_hold_spans()) == ("age",)
+
+
 @pytest.mark.parametrize("hold", ["allowance", "quota"])
 async def test_a_hold_begun_at_23_00_eastern_is_left_out_to_the_next_midnight_and_a_minute(
     live, hold
@@ -1160,17 +1335,111 @@ async def test_the_interlock_holds_back_by_q9s_count_and_publishes_it(live):
     }
 
 
-def test_holds_candidate_back_reads_q9s_count_on_each_side():
+def three_trip_ids_changed() -> tuple[bytes, dict[str, str]]:
+    """The committed capture with three of its joined trains carrying trip ids the fixture
+    publication lacks, each its own with "X" appended (Claude's reproduction on PR #165, item
+    1): under the live generation they are three misses that are not ADDED. The body, and the
+    ids changed, old to new."""
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.ParseFromString(TU)
+    trips = {line.split(",")[0] for line in (GTFS / "trips.txt").read_text().splitlines()[1:]}
+    changed: dict[str, str] = {}
+    for entity in feed.entity:
+        trip = entity.trip_update.trip
+        if len(changed) < 3 and trip.schedule_relationship == 0 and trip.trip_id in trips:
+            changed[trip.trip_id] = trip.trip_id + "X"
+            trip.trip_id = changed[trip.trip_id]
+    return feed.SerializeToString(), changed
+
+
+def with_trip_ids(renamed: dict[str, str]) -> dict[str, bytes]:
+    """The fixture publication with the trip ids in `renamed` replaced, in trips.txt and
+    stop_times.txt alike: one that carries the ids the trains now do."""
+    parts = members()
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = parts[name].decode("utf-8").split("\r\n")
+        out = [lines[0]]
+        for line in lines[1:]:
+            cells = line.split(",")
+            if line and cells[0] in renamed:
+                cells[0] = renamed[cells[0]]
+            out.append(",".join(cells))
+        parts[name] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+async def test_a_candidate_far_worse_than_a_live_generation_that_misses_three_is_held(live):
+    """Claude's reproduction (item 1): the live generation misses 3 of the trains, a
+    candidate misses all 86 that are not ADDED. Held back: the live decode's own misses are
+    the baseline, not a reason to stop judging (df2ec8b promoted it; Step 1 held it)."""
+    body, _ = three_trip_ids_changed()
+    app = world(live)
+    keep_body(app, body, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(Clock(TU_NOW + 60), body=archive(renamed_trips()))
+    )
+    assert outcome == "held_back"
+    assert app.state.static["njt"] is live
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {"joined": 83, "checked": 83, "number_mismatches": 0, "missed": 3},
+        "candidate": {"joined": 0, "checked": 0, "number_mismatches": 0, "missed": 86},
+    }
+
+
+async def test_a_candidate_that_carries_the_three_ids_the_live_one_misses_is_promoted(live):
+    """The same trains, and a candidate that carries the three ids the live generation lacks:
+    it misses none, fewer than the live decode's 3. Promoted."""
+    body, changed = three_trip_ids_changed()
+    app = world(live)
+    keep_body(app, body, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    outcome = await static_refresh.check_njt(
+        app, record, "timer", io_for(Clock(TU_NOW + 60), body=archive(with_trip_ids(changed)))
+    )
+    assert outcome == "promoted"
+    assert app.state.static["njt"] is not live
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {"joined": 83, "checked": 83, "number_mismatches": 0, "missed": 3},
+        "candidate": {"joined": 86, "checked": 86, "number_mismatches": 0, "missed": 0},
+    }
+
+
+def test_holds_candidate_back_compares_the_two_decodes_misses():
+    """Item 1's rule: the live side is Step 1's (can judge, not behind); the candidate is held
+    when it is behind or misses at least MISS_RUN_MIN more that are not ADDED."""
     holds = njt_feed.holds_candidate_back
     in_step = report(86, 86)
-    assert holds(in_step, in_step, 0, 3), "the candidate misses 3: Q9's trigger"
-    assert not holds(in_step, in_step, 0, 2), "2 is under it"
+    assert holds(in_step, report(0, 0), 3, 86), "the reproduction: 83 more misses"
+    assert not holds(in_step, in_step, 3, 0), "live 3, candidate 0: promoted"
+    assert not holds(in_step, in_step, 5, 7), "live 5, candidate 7: 2 more, under the margin"
+    assert holds(in_step, in_step, 5, 8), "live 5, candidate 8: 3 more, the margin"
+    assert holds(in_step, in_step, 0, 3), "live 0, candidate 3"
+    assert not holds(in_step, in_step, 0, 2)
     assert holds(in_step, report(86, 86, 22), 0, 0), "the candidate's decode behind"
+    assert holds(in_step, report(86, 86, 22), 5, 0), "behind holds whatever the misses"
     assert not holds(in_step, report(0, 0), 0, 0), "joining none with no miss holds nothing"
-    assert not holds(in_step, report(0, 0), 3, 86), "the live decode's own misses reach it"
-    assert holds(in_step, report(0, 0), 2, 86)
     assert not holds(report(86, 86, 22), report(0, 0), 0, 86), "the live decode behind"
+    assert not holds(report(0, 0), report(86, 86), 86, 0), "2026-11-03: live cannot judge"
+    assert not holds(report(0, 0), report(0, 0), 86, 90), "nor a worse candidate under it"
     assert not holds(report(4, 4), report(0, 0), 0, 86), "the live decode cannot judge"
+
+
+def test_interlock_counts_carries_missed_for_each_decode():
+    assert njt_feed.interlock_counts(report(83, 83), 3) == {
+        "joined": 83,
+        "checked": 83,
+        "number_mismatches": 0,
+        "missed": 3,
+    }
+    assert njt_feed.interlock_counts(report(0, 0), 86) == {
+        "joined": 0,
+        "checked": 0,
+        "number_mismatches": 0,
+        "missed": 86,
+    }
 
 
 # ---------------------------------------------------------------------------

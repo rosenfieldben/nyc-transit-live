@@ -529,8 +529,8 @@ def test_extreme_values_stop_no_witness(held):
 
     The overnight body (a valid header and no entity, 13 bytes as the probe recorded it)
     counts nothing. A call in year 9999 is a time like any other. A stop whose coordinates
-    parse to infinity leaves its pairs unmeasured; one that parses to NaN is measured at no
-    distance and so is never fast (_distance_m). An empty stop table makes every call absent
+    parse to infinity or to NaN leaves its pairs unmeasured (_distance_m; item 7 on PR #165:
+    a NaN used to be measured at no distance). An empty stop table makes every call absent
     and measures nothing; an empty trip table makes every trip id a miss."""
     overnight = _calls_feed([])
     assert len(overnight) == 13
@@ -555,7 +555,7 @@ def test_extreme_values_stop_no_witness(held):
         ]
     )
     counts = njt.read_witnesses(raw, stops, {})
-    assert counts.counts() == {**QUIET, "running": 5, "measured_pairs": 2}
+    assert counts.counts() == {**QUIET, "running": 5, "measured_pairs": 1}
     assert counts.marked == frozenset()
 
     capture = CAPTURE.read_bytes()
@@ -582,6 +582,22 @@ def test_extreme_values_stop_no_witness(held):
         "absent_stop_trips": 90,
         "absent_stop_calls": 1231,
     }
+
+
+def test_a_decode_whose_only_pair_has_a_nan_place_leaves_an_open_stop_run_standing():
+    """Item 7 on PR #165: a pair with a NaN place is unmeasured, so a decode whose only pair
+    has one measured nothing and cannot say. Measured at no distance, it was one slow pair of
+    one, a share under 25% with no absent stop, and it ended the run."""
+    stops = {
+        "A": {"id": "A", "name": "Alpha", "lat": 40.750048, "lon": -73.992358},
+        "NAN": {"id": "NAN", "name": "NaN", "lat": float("nan"), "lon": -74.164557},
+    }
+    raw = _calls_feed([("1", [("A", None, NOW), ("NAN", NOW + 60, None)])])
+    counts = njt.read_witnesses(raw, stops, {})
+    assert counts.counts() == {**QUIET, "running": 1}
+    open_stop = njt.StopRun(1.0, 2.0)
+    assert njt.stop_run(open_stop, counts, NOW) == open_stop
+    assert njt._distance_m(stops["A"], stops["NAN"]) is None
 
 
 def test_a_count_of_zero_moves_the_runs_as_specified():
@@ -682,6 +698,31 @@ def test_a_few_trips_at_an_absent_stop_keep_an_open_stop_run_open():
     for absent in (1, 4):
         assert njt.stop_run(run, _w(90, 0, absent=absent, measured=1130, fast=8), 20.0) is run
     assert njt.stop_run(run, _w(90, 0, absent=0, measured=1130, fast=8), 40.0) is None
+
+
+def test_the_share_arm_starts_a_run_only_at_five_fast_pairs():
+    """Item 3 on PR #165 (the review round's F3): Q8's share arm is past only at 5 or more
+    fast pairs making 25% or more of the measured pairs. One fast pair of one, and four of
+    four, start no run; five of twenty (25%) do; five of twenty-one (23.8%) do not."""
+    for measured, fast in ((1, 1), (4, 4), (16, 4), (21, 5)):
+        counts = _w(90, 0, measured=measured, fast=fast)
+        assert njt.stop_past_threshold(counts) is False, (measured, fast)
+        assert njt.stop_run(None, counts, 0.0) is None, (measured, fast)
+    counts = _w(90, 0, measured=20, fast=5)
+    assert njt.stop_past_threshold(counts) is True
+    assert njt.stop_run(None, counts, 0.0) == njt.StopRun(0.0, 0.0)
+
+
+def test_the_floor_does_not_let_a_few_fast_pairs_end_a_run():
+    """The floor governs starting a run, never ending one: a decode at or past 25% on fewer
+    than five fast pairs cannot say, and an open run stands, neither ended nor lengthened.
+    It ends at a decode under 25% with no trip at an absent stop id, as Q8 has it."""
+    run = njt.stop_run(None, _w(90, 0, measured=919, fast=556), 0.0)
+    assert run == njt.StopRun(0.0, 0.0)
+    for measured, fast in ((1, 1), (4, 4), (16, 4), (8, 2)):
+        assert njt.stop_run(run, _w(90, 0, measured=measured, fast=fast), 20.0) is run
+    assert njt.stop_run(run, _w(90, 0, measured=17, fast=4), 40.0) is None, "4 of 17, 23.5%"
+    assert njt.stop_run(run, _w(90, 0, measured=1130, fast=8), 40.0) is None
 
 
 def test_a_call_that_names_no_stop_is_not_counted_absent():

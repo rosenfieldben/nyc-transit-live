@@ -408,7 +408,9 @@ def finish(
         and `promoted` clear both, and so does a `refused` check whose candidate's content
         is known and differs from held_back_content (the fourth ruling); `failed`,
         `deferred`, a refused check that reached no content and a refused check of the same
-        content leave both.
+        content leave both. The hold's rung index goes with them: it climbs at each hold of
+        the same content, starts again at another content's, and returns to the first rung
+        only where the hold is cleared (item 4 on PR #165).
       - interlock_counts is the check's own when it judged (`held_back`, a refresh's
         `promoted`, and a `refused` check the assignment's second look refused after the
         interlock judged it), and null otherwise (the third ruling: "at every check in which
@@ -460,9 +462,14 @@ def finish(
             outcome == REFUSED and content is not None and content != record.held_back_content
         )
         if clears_hold:
+            # THE HOLD'S RUNG GOES WITH THE HOLD, and only with it (Claude's pass on PR #165,
+            # item 4). `failed`, `deferred` and a refused check of the same content leave the
+            # hold, so they leave its rung: returned to 0 on them, held_back and failed checks
+            # of one candidate alternating under an open run took the first rung at every
+            # hold, 14 requests in 6 h and 48 in 24 h against the 10 and 30 of condition 7.
             record.held_back_since = None
             record.held_back_content = None
-        record.held_rung = 0
+            record.held_rung = 0
         if outcome == DEFERRED:
             record.next_check_at = None
             record.next_trigger = trigger

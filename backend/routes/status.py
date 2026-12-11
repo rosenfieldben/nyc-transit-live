@@ -224,7 +224,7 @@ async def get_status(request: Request, response: Response) -> dict:
         # archive keeps serving past MAX_AGE_DAYS. The contract monitor needs none
         # of this: it watches the same publications from the upstream side, so the
         # two vantage points stay independent on purpose.
-        "static_archives": _static_archives(app.state),
+        "static_archives": _static_archives(app.state, now),
         # THE INTERPRETER'S VERSION (the design's "Open at the build", item 12): zipfile's
         # search for an archive's end record reaches a different distance on different patch
         # releases of one minor version, so whether a body followed by 65,536 bytes opens,
@@ -272,14 +272,21 @@ def _railroad_positions(app) -> dict[str, dict]:
     }
 
 
-def _static_archives(state: object) -> dict[str, dict]:
+def _static_archives(state: object, now: float) -> dict[str, dict]:
     """static_archives: each archive's download record (static_shared.archive_status), and
     NJ Transit's as Step 1 publishes it, with its generation and its refresh's fields
     (static_refresh.njt_archive_entry, the design's 3.5). The other archives gain theirs
-    in Step 4; their entries carry the new fields as null."""
+    in Step 4; their entries carry the new fields as null.
+
+    And, from Step 2, NJ Transit's `refresh_failing`: which of static-refresh-failing's arms
+    hold at this read, by the rule and the clock /healthz uses (the review round's F5: the
+    code named nothing that said which arm, and the age arm's start, last_good_at, was on no
+    surface). Null with no refresh to judge, as before the cold start's first check."""
     archives = static_shared.archive_status()
     njt = static_refresh.njt_archive_entry(state, archives.get(static_refresh.NJT))
     if njt is not None:
+        checked = njt.get("last_check") is not None
+        njt["refresh_failing"] = list(_static_refresh_failing(state, now)) if checked else None
         archives[static_refresh.NJT] = njt
     return archives
 

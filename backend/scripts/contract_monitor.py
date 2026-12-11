@@ -450,8 +450,9 @@ _HEALTH_CODE_NOTES = {
         "production's NJ Transit refresh cannot complete its checks: three refused or failed "
         "in a row, or no check completed for three timer periods outside a mint hold, or "
         "the schedule it holds is past its last service day (read /api/status "
-        "static_archives.njt: last_check, last_refresh_error, consecutive_failures, "
-        "last_checked_at, generation.service_through); a held-back check is a good check "
+        "static_archives.njt: refresh_failing names which, beside last_check, "
+        "last_refresh_error, consecutive_failures, last_good_at and "
+        "generation.service_through); a held-back check is a good check "
         "and raises nothing here; a WARN in a run whose njt-static line refuses the "
         "publication, which that line FAILs"
     ),
@@ -4149,6 +4150,36 @@ def _is_count(value: object) -> bool:
 
 
 def _check_production_njt_schedule(
+    data: dict, fresh: njt_feed.IdentityReport | None, refused: bool = False
+) -> Result:
+    """production:njt-schedule: _judge_production_njt_schedule's verdict, and where
+    production's witnesses read nothing on its last decode, a WARN that says so.
+
+    A WITNESS FAULT ALARMS NOWHERE ELSE (Release 2, Step 2; the review round's F7). The app
+    keeps it from costing a rider anything (njt_feeds.witness_error, condition 6), and so it
+    raises no code: while it lasts the MISS and stop runs neither start nor end, so the
+    refresh's evidence for 2026-11-03's shape is off and only njt_feeds says so. This line
+    reads njt_feeds already, so it carries it: a PASS becomes a WARN, and any verdict says
+    why, the app's own words only where they render as themselves."""
+    result = _judge_production_njt_schedule(data, fresh, refused)
+    health = data.get("njt_feeds")
+    error = health.get("witness_error") if isinstance(health, dict) else None
+    if error is None:
+        return result
+    said = (
+        f"'{error}'"
+        if isinstance(error, str) and _SAFE_REFRESH_ERROR_RE.match(error)
+        else "an error this monitor does not quote"
+    )
+    clause = (
+        f"production's witnesses read nothing on its last decode (njt_feeds.witness_error: "
+        f"{said}), so its MISS and stop runs are not moving"
+    )
+    status = WARN if result.status == PASS else result.status
+    return Result(result.name, status, f"{result.detail}; {clause}")
+
+
+def _judge_production_njt_schedule(
     data: dict, fresh: njt_feed.IdentityReport | None, refused: bool = False
 ) -> Result:
     """Is the NJ Transit schedule the deployment holds the one its trains are running?

@@ -1005,8 +1005,15 @@ def miss_run(
     starts one run, not one per crossing. It ENDS only at a decode that can judge (`checked`,
     the decode's IdentityReport's, at least SCHEDULE_BEHIND_MIN_MISMATCHES) and counts no miss
     that is not ADDED. Any other decode returns the run as it found it, as behind_run does
-    for a decode that cannot say. The code's own run, inside it, is measured the way the
-    behind run's hold is: between two decodes that both met the code's threshold."""
+    for a decode that cannot say.
+
+    THE CODE'S OWN RUN, inside it, is held the way the behind run is (Q9: "held 600 s"): it
+    starts at a decode that meets the code's threshold, lengthens at each that does, and
+    ENDS at a decode that can judge and does not, as a decode that can judge and is under
+    the behind rule's share ends a behind run; a decode that cannot judge leaves it. So the
+    code needs 600 s of decodes that all met it or could not say (the review round's F2: it
+    used to end only with the whole MISS run, so two decodes that met it three hours apart,
+    with judged decodes under it between, raised it)."""
     if counts.missed >= MISS_RUN_MIN:
         meets = miss_meets_code(counts)
         code_since = run.code_since if run is not None else None
@@ -1014,9 +1021,15 @@ def miss_run(
         if meets:
             code_since = code_since if code_since is not None else now
             code_latest = now
+        elif can_judge_schedule(checked):
+            code_since = code_latest = None
         return MissRun(run.since if run is not None else now, now, code_since, code_latest)
     if can_judge_schedule(checked) and counts.missed == 0:
         return None
+    if run is not None and can_judge_schedule(checked):
+        # One or two misses at a decode that can judge: under the trigger and the code, so
+        # the code's run ends here while the MISS run holds (it ends only at none).
+        return run._replace(code_since=None, code_latest=None)
     return run
 
 

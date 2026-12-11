@@ -1153,6 +1153,12 @@ class StaticArchiveStatus(BaseModel):
     # The process's resident memory around the last check that built (Q6): VmRSS and VmHWM
     # before and after, in kB, each null where /proc/self/status is absent.
     last_build_memory: BuildMemory | None = None
+    # When the last good check (unchanged, promoted, held_back) ended: where
+    # static-refresh-failing's age arm runs from (Release 2, Step 2; Q4).
+    last_good_at: float | None = None
+    # Which of static-refresh-failing's arms hold at this read ("failures", "age",
+    # "expired"), [] when none; null where the archive has no refresh to judge (Step 2).
+    refresh_failing: list[str] | None = None
 
 
 class SubwayFeedHealth(BaseModel):

@@ -1277,3 +1277,80 @@ def test_q4s_arms_read_extreme_values_without_raising(live, last_good_at):
     found = arms(record, forever, T, holds)
     assert found[0] == "failures"
     assert "expired" not in found
+
+
+# ---------------------------------------------------------------------------
+# The review round's findings on the operator's surfaces (F5, F6, F10)
+# ---------------------------------------------------------------------------
+
+
+async def test_healthz_leaves_out_the_mint_holds_the_process_token_cache_recorded(
+    live, monkeypatch
+):
+    """/healthz hands the process's own token cache's hold spans to the age arm (the review
+    round's F10: every hold test handed the spans to refresh_failing_arms itself, so /healthz
+    reading none went unseen). An allowance hold from 01:00 to the next Eastern midnight and a
+    minute, recorded in njt_auth.TOKEN_CACHE, keeps the code down one second past three
+    periods from the last good check, and the age arm comes back once the hold's time is
+    spent."""
+    clock = Clock(TU_NOW + 60)
+    app, held, worker = held_world(live, clock, body=archive())
+    serve_healthz(monkeypatch, held, worker, clock)
+    start = worker.njt.last_good_at
+    wall = {"now": start + 3600}
+    cache = njt_auth.TokenCache(
+        clock=MonoClock(), wall_clock=lambda: wall["now"], daily_allowance=0
+    )
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", cache)
+
+    async def mint():
+        raise AssertionError("no getToken POST once the allowance is spent")
+
+    with pytest.raises(njt_auth.NjtAuthError):
+        await cache.get(mint)
+    ((hold_start, hold_end),) = cache.mint_hold_spans()
+    assert hold_start == start + 3600
+    # The hold itself is named, njt-mint-allowance, on the token cache's own clock, which
+    # this test does not move; static-refresh-failing is the code under test.
+    clock.now = start + 3 * 21600 + 1
+    assert (await healthz(clock))[1]["degraded"] == ["njt-mint-allowance"]
+    clock.now = start + 3 * 21600 + (hold_end - hold_start) + 1
+    assert (await healthz(clock))[1]["degraded"] == [
+        "njt-mint-allowance",
+        "static-refresh-failing",
+    ]
+
+
+async def test_api_status_names_the_arm_and_the_last_good_check(live, monkeypatch):
+    """static_archives.njt says which of static-refresh-failing's arms hold and when the last
+    good check ended (F5: the code named nothing that said why, and the age arm's start was on
+    no surface): [] and the cold start's end before, ["age"] one second past three periods."""
+    clock = Clock(TU_NOW + 60)
+    app, held, worker = held_world(live, clock, body=archive())
+    serve_healthz(monkeypatch, held, worker, clock)
+    start = worker.njt.last_good_at
+    monkeypatch.setattr(status_routes, "time", types.SimpleNamespace(time=clock))
+
+    async def njt_entry() -> dict:
+        transport = httpx.ASGITransport(app=app_module.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://status") as client:
+            return (await client.get("/api/status")).json()["static_archives"]["njt"]
+
+    entry = await njt_entry()
+    assert (entry["refresh_failing"], entry["last_good_at"]) == ([], start)
+    clock.now = start + 3 * 21600 + 1
+    entry = await njt_entry()
+    assert (entry["refresh_failing"], entry["last_good_at"]) == (["age"], start)
+
+
+def test_next_check_at_is_the_evidences_rung_when_that_comes_first():
+    """F07's "next refresh" on /api/status includes a check the evidence asked for at a rung
+    (F6: it stood at the timer while a check was due in minutes): a run that starts after a
+    promotion waits for the first rung from its end, and next_check_at says so."""
+    record = static_refresh.ArchiveRefresh()
+    static_refresh.finish(record, "promoted", trigger="cold-start", ended_at=T, rand=mid)
+    assert record.published()["next_check_at"] == T + 21600
+    respond(record, Evidence(behind=behind(T + 60)), now=T + 60)
+    assert record.evidence_due == T + 600
+    assert record.published()["next_check_at"] == T + 600
+    assert record.next_check_at == T + 21600, "the record's own timer is kept"

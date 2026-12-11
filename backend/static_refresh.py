@@ -339,14 +339,22 @@ class ArchiveRefresh:
     last_good_at: float | None = None
 
     def published(self) -> dict:
-        """The fields /api/status serves for this archive (models.StaticArchiveStatus)."""
+        """The fields /api/status serves for this archive (models.StaticArchiveStatus).
+
+        `next_check_at` is F07's "next refresh": the timer or the rung, and, from Step 2,
+        a check the evidence has asked for at a rung (respond_to_evidence's evidence_due)
+        when that comes first (the review round's F6: it stood at the timer while a check
+        was due in minutes). `last_good_at` is where static-refresh-failing's age arm runs
+        from (F5)."""
+        due = [at for at in (self.next_check_at, self.evidence_due) if at is not None]
         return {
             "last_checked_at": self.last_checked_at,
             "last_check": self.last_check,
             "last_check_trigger": self.last_check_trigger,
             "last_refresh_error": self.last_refresh_error,
             "consecutive_failures": self.consecutive_failures,
-            "next_check_at": self.next_check_at,
+            "next_check_at": min(due) if due else None,
+            "last_good_at": self.last_good_at,
             "held_back_since": self.held_back_since,
             "held_back_content": self.held_back_content,
             "interlock_counts": _copy_counts(self.interlock_counts),

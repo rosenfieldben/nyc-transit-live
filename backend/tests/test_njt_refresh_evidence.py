@@ -609,3 +609,95 @@ def test_a_count_of_zero_moves_the_runs_as_specified():
     assert njt.stop_run(open_stop, zero, NOW) == open_stop
     assert njt.stop_run(open_stop, one_slow_pair, NOW) is None
     assert njt.stop_past_hold(None) is False
+
+
+# ---------------------------------------------------------------------------
+# The review round's findings on the runs and the counts (F2, F8, F9, F12)
+# ---------------------------------------------------------------------------
+
+
+def _w(running: int, missed: int, *, absent: int = 0, measured: int = 0, fast: int = 0):
+    """WitnessCounts with only the counts a run reads."""
+    return njt.WitnessCounts(running, 0, missed, absent, absent, measured, fast)
+
+
+def test_the_miss_codes_share_arm_is_ten_percent_of_the_running_trains():
+    """Q9's code: 5 or more misses that are not ADDED AND 10% or more of those running. 5 of
+    90 (5.6%) is under the share; 9 of 90 (10.0%) meets it; 5 of 50 meets it too (the review
+    round's F9: no test reached the share arm, so dropping it went unseen)."""
+    assert not njt.miss_meets_code(_w(90, 5))
+    assert njt.miss_meets_code(_w(90, 9))
+    assert njt.miss_meets_code(_w(50, 5))
+    assert not njt.miss_meets_code(_w(40, 4))
+
+
+def test_the_miss_codes_hold_is_its_own_inside_the_miss_run():
+    """The code's run starts at the first decode that meets the code, not the MISS run's,
+    and its 600 s are measured from there (F9: every fixture met the code from the run's
+    first decode, so a hold read off the run's own fields passed too)."""
+    run = njt.miss_run(None, _w(90, 3), 40, 0.0)
+    assert run == njt.MissRun(0.0, 0.0, None, None)
+    run = njt.miss_run(run, _w(90, 9), 40, 500.0)
+    assert run == njt.MissRun(0.0, 500.0, 500.0, 500.0)
+    run = njt.miss_run(run, _w(90, 9), 40, 1000.0)
+    assert not njt.miss_past_hold(run), "600 s of the run, 500 of the code"
+    run = njt.miss_run(run, _w(90, 9), 40, 1100.0)
+    assert njt.miss_past_hold(run)
+
+
+def test_a_judged_decode_under_the_code_ends_the_codes_hold():
+    """THE REVIEW ROUND'S F2. The code's hold used to end only with the whole MISS run, which
+    ends only at no miss, so a decode that met the code, three hours of judged decodes with
+    two misses, and one more that met it raised njt-schedule-behind on that one decode. Now
+    a decode that can judge and does not meet the code ends the code's hold (as a judged
+    decode under the share ends a behind run), while the MISS run holds; and a decode that
+    cannot judge leaves it, as it leaves a behind run."""
+    run = njt.miss_run(None, _w(40, 5), 40, 0.0)
+    assert run == njt.MissRun(0.0, 0.0, 0.0, 0.0)
+    for k in range(1, 541):
+        run = njt.miss_run(run, _w(40, 2), 40, 20.0 * k)
+    assert run == njt.MissRun(0.0, 0.0, None, None), "the MISS run holds, its code's hold ends"
+    run = njt.miss_run(run, _w(40, 5), 40, 10800.0)
+    assert run == njt.MissRun(0.0, 10800.0, 10800.0, 10800.0)
+    assert not njt.miss_past_hold(run)
+    # Three misses, under the code, at a decode that can judge: the code's hold ends too.
+    run = njt.miss_run(run, _w(40, 3), 40, 10820.0)
+    assert run == njt.MissRun(0.0, 10820.0, None, None)
+    # A decode that cannot judge (4 checked) leaves the code's hold as it found it.
+    run = njt.miss_run(run, _w(40, 5), 40, 10840.0)
+    run = njt.miss_run(run, _w(40, 3), 4, 10860.0)
+    assert run == njt.MissRun(0.0, 10860.0, 10840.0, 10840.0)
+    run = njt.miss_run(run, _w(40, 2), 4, 10880.0)
+    assert run == njt.MissRun(0.0, 10860.0, 10840.0, 10840.0)
+    run = njt.miss_run(run, _w(40, 5), 40, 11440.0)
+    assert njt.miss_past_hold(run)
+
+
+def test_a_few_trips_at_an_absent_stop_keep_an_open_stop_run_open():
+    """Q8's end of a stop run needs NO trip at an absent stop id and a measured share under
+    25%: one to four trips at an absent id under the share neither end it nor lengthen it
+    (the review round's F8: no test held the absent arm of the end)."""
+    run = njt.stop_run(None, _w(90, 0, absent=5, measured=1130, fast=8), 0.0)
+    assert run == njt.StopRun(0.0, 0.0)
+    for absent in (1, 4):
+        assert njt.stop_run(run, _w(90, 0, absent=absent, measured=1130, fast=8), 20.0) is run
+    assert njt.stop_run(run, _w(90, 0, absent=0, measured=1130, fast=8), 40.0) is None
+
+
+def test_a_call_that_names_no_stop_is_not_counted_absent():
+    """A stop_time_update with no stop_id names no stop for the table to lack: GTFS-realtime
+    allows one with a stop_sequence alone, and counting it absent would make five such trips
+    a stop run (the review round's F12: no fixture call had an empty id)."""
+    feed = pb.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    feed.header.timestamp = int(NOW)
+    for k in range(6):
+        entity = feed.entity.add()
+        entity.id = f"90{k}"
+        entity.trip_update.trip.trip_id = ""
+        call = entity.trip_update.stop_time_update.add()
+        call.stop_sequence = 1
+        call.arrival.time = int(NOW) + 60
+    counts = njt.read_witnesses(feed.SerializeToString(), {}, {})
+    assert counts.counts() == {**QUIET, "running": 6}
+    assert counts.marked == frozenset()

@@ -517,6 +517,26 @@ async def test_a_swap_ends_the_miss_and_stop_runs(world, monkeypatch):
     assert state.njt_stop_run == (TU_NOW + 20, TU_NOW + 20)
 
 
+@pytest.mark.parametrize("broken", ["read_witnesses", "miss_run", "stop_run"])
+async def test_a_witness_fault_after_a_swap_still_ends_the_old_generations_runs(
+    world, monkeypatch, broken
+):
+    """Condition 6 across a swap (the review round's F11): a fault leaves the runs as they
+    were only under the SAME generation. Runs held under A must not survive a decode under B
+    whose witness faulted: read under B's rows, they would be B's evidence and start a
+    check, a trigger from a count that was never made. The swap's reset comes before the
+    witness is read, so it holds through the fault."""
+    state = world.state
+    held_runs(world)
+    faulty(monkeypatch, broken)
+    b = static_refresh.assign_njt(world.app, _generation_b(), now=TU_NOW + 10)
+    await poll(world, monkeypatch, REPLACED, at=TU_NOW + 20)
+    assert state.njt_rows_generation is b
+    assert state.njt_feed_health["witness_error"] == "the witness could not count: RuntimeError"
+    assert (state.njt_miss_run, state.njt_stop_run) == (None, None)
+    assert static_refresh.read_evidence(state) == static_refresh.NO_EVIDENCE
+
+
 async def test_a_decode_that_cannot_say_keeps_the_runs_and_a_swap_ends_them(world, monkeypatch):
     """A valid feed of no trains measures no pair and checks no trip, so under the same
     generation it leaves both runs as they were, the very objects; after a swap the same

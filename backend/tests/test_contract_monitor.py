@@ -3270,6 +3270,43 @@ def _schedule_line(fresh, **status_overrides):
     return line
 
 
+_WITNESS_FAULT_CLAUSE = (
+    "production's witnesses read nothing on its last decode (njt_feeds.witness_error: "
+    "'the witness could not count: ZeroDivisionError'), so its MISS and stop runs are not "
+    "moving"
+)
+
+
+def test_a_witness_fault_turns_an_in_step_pass_into_a_warn_that_says_so():
+    """The review round's F7: a fault in the app's witnesses costs no poll and raises no
+    code, so while it lasts the MISS and stop triggers are off and only njt_feeds says so.
+    This line reads njt_feeds, so it carries it: an in-step PASS becomes a WARN."""
+    error = "the witness could not count: ZeroDivisionError"
+    line = _schedule_line(_fresh(51), njt_feeds=_njt_feeds(40, 0, witness_error=error))
+    assert (line.status, line.detail) == (
+        cm.WARN,
+        "0 of 40 checked trips contradict the schedule's train number (41 joined, 0 with no "
+        "identity, 0 repeated); " + _WITNESS_FAULT_CLAUSE,
+    )
+
+
+def test_a_witness_fault_beside_a_fail_keeps_the_fail_and_says_so():
+    """A FAIL stays a FAIL, and says the witnesses read nothing too; a fault text the safe
+    pattern refuses is said to be there and not quoted; a null witness_error says nothing."""
+    error = "the witness could not count: ZeroDivisionError"
+    line = _schedule_line(_fresh(51), njt_feeds=_njt_feeds(37, 37, witness_error=error))
+    assert line.status == cm.FAIL
+    assert line.detail.endswith("; " + _WITNESS_FAULT_CLAUSE)
+    line = _schedule_line(_fresh(51), njt_feeds=_njt_feeds(40, 0, witness_error="[x](y)"))
+    assert (line.status, line.detail.split("; ", 1)[1]) == (
+        cm.WARN,
+        "production's witnesses read nothing on its last decode (njt_feeds.witness_error: an "
+        "error this monitor does not quote), so its MISS and stop runs are not moving",
+    )
+    line = _schedule_line(_fresh(51), njt_feeds=_njt_feeds(40, 0, witness_error=None))
+    assert line.status == cm.PASS
+
+
 def test_production_behind_a_clean_decode_fails_and_says_redeploy():
     """THE INCIDENT, as this check would have read it on 2026-11-22: production's 37 checked
     trains all contradicting its schedule, and run 470's own decode, 51 trips against the
@@ -3904,8 +3941,9 @@ _REFRESH_FAILING_NOTE = (
     "production's NJ Transit refresh cannot complete its checks: three refused or failed in "
     "a row, or no check completed for three timer periods outside a mint hold, or the "
     "schedule it holds is past its last service day (read /api/status static_archives.njt: "
-    "last_check, last_refresh_error, consecutive_failures, last_checked_at, "
-    "generation.service_through); a held-back check is a good check and raises nothing "
+    "refresh_failing names which, beside last_check, last_refresh_error, "
+    "consecutive_failures, last_good_at and generation.service_through); a held-back check "
+    "is a good check and raises nothing "
     "here; a WARN in a run whose njt-static line refuses the publication, which that line "
     "FAILs"
 )

@@ -279,6 +279,15 @@ async def lifespan(app: FastAPI):
     # /healthz raises njt-schedule-behind from; a failed poll, and a decode with too few
     # trains to say, leave it alone.
     app.state.njt_behind_run = None
+    # THE TWO WITNESSES' RUNS (Release 2, Step 2; feeds.njt.MissRun and StopRun), None from
+    # the start, moved only by a decode the witnesses read (pollers._read_witnesses): the
+    # MISS run of trip ids the schedule lacks and the stop run of stop ids it lacks or
+    # impossible speeds. With the behind run, the evidence the refresh triggers on, and
+    # what /healthz widens njt-schedule-behind from. And the last witness fault, so it is
+    # logged once per change rather than every poll.
+    app.state.njt_miss_run = None
+    app.state.njt_stop_run = None
+    app.state.njt_witness_fault = None
     # WHICH GENERATION THE LIVE NJ TRANSIT ROWS WERE DECODED UNDER (3.1's live-state rule):
     # the trains in feed_cache["njt"], njt_arrivals, njt_feed_health and njt_behind_run,
     # all written with it in one block of the trains poll. A board names its rows from

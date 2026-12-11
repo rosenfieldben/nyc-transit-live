@@ -56,7 +56,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
 from types import MappingProxyType
@@ -337,9 +337,11 @@ PRODUCTION_HEALTH_CODES = (
     "subway-lines-degraded",
     "subway-route-unmapped",
     "njt-schedule-behind",
+    "static-refresh-failing",
 )
 
-# THE TWO RECOGNIZED CODES THAT ARE A WARN, NOT A FAIL. Every other code names a state
+# THE TWO RECOGNIZED CODES THAT ARE ALWAYS A WARN, NOT A FAIL, AND A THIRD THAT IS ONE IN ONE
+# CASE (static-refresh-failing, below). Every other code names a state
 # riders are paying for now; subway-route-unmapped (Amendment 1, Q1) names a route that a
 # live subway group served, or the static routes index lists, and the app's route-to-group
 # table has no row for. Nothing is
@@ -350,11 +352,20 @@ PRODUCTION_HEALTH_CODES = (
 #
 # njt-schedule-behind is a WARN HERE AND A FAIL ELSEWHERE, because this line cannot tell
 # its two causes apart and production:njt-schedule can: the same trains contradict
-# production's schedule whether NJ Transit has published a newer one (a redeploy fixes
-# it) or its realtime feed has moved ahead of its own schedule endpoint (run 445's shape,
-# which a redeploy would only load again). Failing on the code would page for the second.
+# production's schedule whether NJ Transit has published a newer one the refresh has not
+# taken, or its realtime feed has moved ahead of its own schedule endpoint (run 445's
+# shape, which neither the refresh nor a Redeploy can take while the endpoint lags).
+# Failing on the code would page for the second.
 # MIRRORED as literals for the reason PRODUCTION_HEALTH_CODES is.
 _WARN_HEALTH_CODES = ("subway-route-unmapped", "njt-schedule-behind")
+
+# static-refresh-failing is a FAIL, and a WARN IN A RUN WHOSE OWN njt-static LINE REFUSED
+# ITS DOWNLOAD (the design's Q4): the refresh's checks then refuse what the app's gate
+# refuses, and this run has seen why; njt-static is the line that FAILs that run, as
+# production:njt-schedule's refused arm WARNs and leaves the FAIL to njt-static. NJ
+# Transit is the one archive the process refreshes before Step 4, so the code is NJ
+# Transit's and the run's NJ Transit line is the one read.
+_WARN_WHEN_NJT_REFUSED = ("static-refresh-failing",)
 
 # Prose for the codes whose NAME does not say what the operator should do. Six need
 # it. "njt-mint-quota" reports a budget that is spent, which is a different
@@ -382,7 +393,8 @@ _HEALTH_CODE_NOTES = {
         "production's subway serves every station without route lines; when /api/status "
         "static_archives.subway.degraded_members names shapes.txt, the archive promoted at "
         "its last start draws nothing, the fault is upstream's publication, a running "
-        "process never re-fetches it, and a redeploy restores the lines only once "
+        "process does not re-fetch the subway's archive (the static refresh takes only "
+        "NJ Transit's until its Step 4), and a redeploy restores the lines only once "
         "upstream's shapes.txt draws again, which this run's subway-static check reports; "
         "when it names nothing, the lines failed to load from an archive that draws, and "
         "a redeploy restores them"
@@ -427,12 +439,31 @@ _HEALTH_CODE_NOTES = {
         "holds it for its life"
     ),
     "njt-schedule-behind": (
-        "for ten minutes of the NJ Transit decodes that could judge, and through any outage "
-        "or quiet night since, production's trains have contradicted the train numbers its "
-        "schedule gives their trip ids; riders are shown the trains' own numbers and last "
-        "stops; production:njt-schedule says whether a redeploy fixes it, when it has a "
-        "decode of each side"
+        "for ten minutes of the NJ Transit decodes that could say, and through any outage or "
+        "quiet night since, production's trains have disagreed with the schedule it holds, "
+        "by the witness named here; riders are shown the trains' own numbers, and a train "
+        "the schedule cannot speak for its own last stop or, where the stop witness marks "
+        "it, its line and number; production:njt-schedule says whether the refresh has "
+        "taken the publication, and its FAIL is what licenses a Redeploy"
     ),
+    "static-refresh-failing": (
+        "production's NJ Transit refresh cannot complete its checks: three refused or failed "
+        "in a row, or no check completed for three timer periods outside a mint hold, or "
+        "the schedule it holds is past its last service day (read /api/status "
+        "static_archives.njt: last_check, last_refresh_error, consecutive_failures, "
+        "last_checked_at, generation.service_through); a held-back check is a good check "
+        "and raises nothing here; a WARN in a run whose njt-static line refuses the "
+        "publication, which that line FAILs"
+    ),
+}
+
+# The witnesses that raise njt-schedule-behind, as /api/status njt_evidence.raised_by names
+# them (Release 2, Step 2; Q8, Q9), each with the words this line prints for it. A CLOSED
+# SET, for the rule only recognized codes are printed by: a name outside it is counted.
+_SCHEDULE_WITNESSES = {
+    "behind": "the behind run (trains whose numbers contradict their trip ids')",
+    "miss": "the MISS run (trip ids the schedule lacks)",
+    "stop": "the stop run (stop ids the held table lacks, or speeds no train makes)",
 }
 
 # THE ONE RIDER-FACING BOARD THE PRODUCTION SECTION READS (contract 6.2): the subway
@@ -3285,6 +3316,7 @@ def _production_health(
     *,
     status: object = None,
     railroads_url: str | None = None,
+    upstream_njt_refused: bool = False,
 ) -> tuple[Result, HealthReading | None]:
     """The /healthz classification, surfaced rather than re-derived.
 
@@ -3302,11 +3334,15 @@ def _production_health(
     still says "this deployment knows something I do not" without quoting it.
 
     EVERY RECOGNIZED CODE FAILS THE RUN BUT TWO, subway-route-unmapped and
-    njt-schedule-behind (_WARN_HEALTH_CODES says why each). The first names the routes and
+    njt-schedule-behind (_WARN_HEALTH_CODES says why each), AND A THIRD IN ONE CASE:
+    static-refresh-failing WARNs in a run whose own njt-static line refused its download
+    (`upstream_njt_refused`; _WARN_WHEN_NJT_REFUSED says why). The first names the routes and
     the groups that served
     them, read from /api/status's subway_unmapped_routes, which run_all hands over as
     `unmapped_routes`; the names are printed only when they look like a route id and a
-    group key, under the rule above, and counted otherwise.
+    group key, under the rule above, and counted otherwise. njt-schedule-behind names the
+    witness that raised it, read from /api/status's njt_evidence.raised_by in `status`
+    (_schedule_witness_clause), by the same rule.
 
     THE LINE NAMES THE FEED when it reports feed-content-stale (claude/monitor-upstream-
     quiet). The code says only that some feed's content is old, and run 496's line said
@@ -3354,8 +3390,9 @@ def _production_health(
     unnamed = 0
     if "feed-content-stale" in known:
         stale, unnamed = _read_stale(fetch, sleep, status, railroads_url)
+    warn_codes = _WARN_HEALTH_CODES + (_WARN_WHEN_NJT_REFUSED if upstream_njt_refused else ())
     reading = HealthReading(
-        failing=tuple(code for code in known if code not in _WARN_HEALTH_CODES),
+        failing=tuple(code for code in known if code not in warn_codes),
         unknown=unknown,
         stale=stale,
         unnamed=unnamed,
@@ -3373,12 +3410,42 @@ def _production_health(
             parts += [_HEALTH_CODE_NOTES[code] for code in known if code in _HEALTH_CODE_NOTES]
             if "subway-route-unmapped" in known:
                 parts.append(_unmapped_route_names(unmapped_routes))
+            if "njt-schedule-behind" in known:
+                parts.append(_schedule_witness_clause(status))
+            if upstream_njt_refused and "static-refresh-failing" in known:
+                parts.append(
+                    "static-refresh-failing is a WARN in this run, whose njt-static line "
+                    "refused its download"
+                )
         if unknown:
             # Counted, never quoted. See the docstring.
             parts.append(f"{unknown} unrecognized code(s), newer than this monitor")
-        failing = bool(unknown) or any(code not in _WARN_HEALTH_CODES for code in known)
+        failing = bool(unknown) or any(code not in warn_codes for code in known)
         return Result("production:healthz", FAIL if failing else WARN, "; ".join(parts)), reading
     return Result("production:healthz", PASS, "no degraded states reported"), reading
+
+
+def _schedule_witness_clause(status: object) -> str:
+    """Which witness raised njt-schedule-behind, from /api/status's njt_evidence.raised_by
+    (Release 2, Step 2; Q8, Q9: the code's "note widened to name which witness raised
+    it"). Only names in _SCHEDULE_WITNESSES are printed; any other is counted, and a
+    production that publishes no njt_evidence (a revision before Step 2) is said to."""
+    evidence = status.get("njt_evidence") if isinstance(status, dict) else None
+    raised = evidence.get("raised_by") if isinstance(evidence, dict) else None
+    if not isinstance(raised, list):
+        return "/api/status names no witness (no njt_evidence.raised_by: a release before Step 2)"
+    # A name is read only as a string: a list or an object there (anything a URL can answer)
+    # is counted with the unknown names, never looked up, since it cannot be a key.
+    names = [name for name in raised if isinstance(name, str)]
+    named = [_SCHEDULE_WITNESSES[name] for name in _SCHEDULE_WITNESSES if name in names]
+    others = len(raised) - sum(1 for name in names if name in _SCHEDULE_WITNESSES)
+    words = [" and ".join(named)] if named else []
+    if others:
+        noun = "witness" if others == 1 else "witnesses"
+        words.append(f"{others} {noun} this monitor does not know")
+    if not words:
+        return "/api/status names no witness past its hold (njt_evidence.raised_by is empty)"
+    return "raised by " + "; and ".join(words)
 
 
 # A subway route id as the feeds and routes.txt spell them ("1", "6X", "GS", "SI"). The
@@ -3761,6 +3828,7 @@ def _production(
         data.get("subway_unmapped_routes"),
         status=data,
         railroads_url=_resolve_railroads_url(status_url),
+        upstream_njt_refused=upstream_njt_refused,
     )
     results.append(health)
     # 15c, and LAST for the same reason the F1 pair comes after the payload lines:
@@ -4085,9 +4153,10 @@ def _check_production_njt_schedule(
 ) -> Result:
     """Is the NJ Transit schedule the deployment holds the one its trains are running?
 
-    THE BLIND SPOT THIS CLOSES. A process loads NJ Transit's schedule once, and NJ Transit
-    renumbers its trips in each publication. From 2026-11-12 to 2026-11-22 production held
-    one that had been replaced at least three times, and on 11-22 it served every joined
+    THE BLIND SPOT THIS CLOSED. A process loaded NJ Transit's schedule once until Release 2's
+    static refresh (Steps 1 and 2), and NJ Transit renumbers its trips in each publication.
+    From 2026-11-12 to 2026-11-22 production held one that had been replaced at least three
+    times, and on 11-22 it served every joined
     train under another train's destination and number, while all 23 of this monitor's
     scheduled runs between (448 to 470) ended with 0 FAIL: njt-static and njt-realtime
     read the schedule the run downloads, which is always new, and production's own count
@@ -4099,7 +4168,11 @@ def _check_production_njt_schedule(
     alone:
 
       * production over it, this run's decode clean: production's schedule is behind NJ
-        Transit's publication, and a redeploy loads the current one. FAIL.
+        Transit's publication, and the refresh did not take it. FAIL, naming what the
+        refresh last did (static_archives.njt's last_check, last_checked_at and
+        last_refresh_error, _refresh_did_not_take), and that FAIL is what licenses the
+        README's Redeploy (the design's 4.10). Against a production that publishes no
+        refresh fields, a release before Release 2, it keeps the words it had: redeploy.
       * production over it, this run's decode not clean: NJ Transit's realtime feed and its
         own schedule endpoint disagree (run 445's shape). Riders are read the trains' own
         words meanwhile, and a redeploy would load a schedule that disagrees too. WARN. The
@@ -4208,11 +4281,61 @@ def _check_production_njt_schedule(
             "refuses that publication (njt-static), so a redeploy would serve no NJ Transit: "
             f"wait for one it accepts ({summary}; {beside})",
         )
+    took = _refresh_did_not_take(data)
+    if took is None:
+        return Result(
+            name,
+            FAIL,
+            "production's schedule is behind NJ Transit's publication: redeploy "
+            f"({summary}; {beside})",
+        )
     return Result(
         name,
         FAIL,
-        f"production's schedule is behind NJ Transit's publication: redeploy ({summary}; {beside})",
+        f"the refresh did not take: production's schedule is behind NJ Transit's publication, "
+        f"and {took}; this FAIL licenses the README's Redeploy ({summary}; {beside})",
     )
+
+
+# The outcomes a check can record (static_refresh's six), the only last_check this line
+# prints, under the rule that only recognized words are printed.
+_REFRESH_OUTCOMES = ("unchanged", "promoted", "refused", "failed", "deferred", "held_back")
+
+# What of production's last_refresh_error is printed: words, digits, spaces and the
+# punctuation the app's own reasons use that renders as itself in the job summary, which
+# renders markdown. Anything else, or anything longer, is said to be there and not quoted.
+_SAFE_REFRESH_ERROR_RE = re.compile(r"^[A-Za-z0-9 .,:;()'/=+-]{1,200}\Z")
+
+
+def _refresh_did_not_take(data: dict) -> str | None:
+    """What production's NJ Transit refresh last did, for production:njt-schedule's FAIL:
+    static_archives.njt's last_check, last_checked_at (UTC) and last_refresh_error, or
+    None when production publishes no refresh fields (a release before Release 2), whose
+    FAIL keeps its old words. A value it cannot read is said to be unreadable; an error it
+    will not quote is said to be there."""
+    archives = data.get("static_archives")
+    entry = archives.get("njt") if isinstance(archives, dict) else None
+    if not isinstance(entry, dict) or "last_check" not in entry:
+        return None
+    check = entry.get("last_check")
+    outcome = check if check in _REFRESH_OUTCOMES else "unreadable"
+    at = _finite(entry.get("last_checked_at"))
+    try:
+        when = (
+            datetime.fromtimestamp(at, tz=UTC).isoformat(timespec="seconds")
+            if at is not None
+            else "unreadable"
+        )
+    except (OverflowError, OSError, ValueError):
+        when = "unreadable"
+    error = entry.get("last_refresh_error")
+    if error is None:
+        said = "no error"
+    elif isinstance(error, str) and _SAFE_REFRESH_ERROR_RE.match(error):
+        said = f"error '{error}'"
+    else:
+        said = "an error this monitor does not quote"
+    return f"static_archives.njt reads last_check {outcome} at {when}, {said}"
 
 
 # Route ids safe to print. The detail string below is written to the run log AND to
@@ -4915,6 +5038,12 @@ def format_summary_table(results: list[Result]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Two of upstream_only's loud reasons, named so alarm_line can tell the run it explains (one
+# FAIL, production:healthz, on feed-content-stale) from the others by the verdict alone.
+_NO_CLASSIFICATION = "production:healthz has no classification to read"
+_NOT_STALE = "production:healthz does not report feed-content-stale"
+
+
 class UpstreamVerdict(NamedTuple):
     """The alarm's verdict on a run (upstream_only): whether it is upstream-only, its
     reasons (feed by feed why it is, or each reason it is not), and, when it is, the feeds
@@ -5026,13 +5155,13 @@ def upstream_only(
     if "production:healthz" not in fails:
         loud.append("production:healthz is not a FAIL")
     if reading is None:
-        loud.append("production:healthz has no classification to read")
+        loud.append(_NO_CLASSIFICATION)
         return UpstreamVerdict(False, tuple(loud), ())
     besides = [code for code in reading.failing if code != "feed-content-stale"]
     if besides:
         loud.append("production:healthz also fails on " + ", ".join(besides))
     if "feed-content-stale" not in reading.failing:
-        loud.append("production:healthz does not report feed-content-stale")
+        loud.append(_NOT_STALE)
     if reading.unknown:
         loud.append(f"production:healthz reports {_plural(reading.unknown, 'unrecognized code')}")
     if reading.unnamed:
@@ -5068,6 +5197,43 @@ def upstream_only(
     if loud:
         return UpstreamVerdict(False, tuple(loud), ())
     return UpstreamVerdict(True, tuple(quiet), reading.stale)
+
+
+def alarm_line(results: list[Result], verdict: UpstreamVerdict | None) -> str:
+    """ONE LINE UNDER THE JOB SUMMARY'S TABLE: which alarm the run sends, and why (Release 2,
+    Step 2's ruling 5, owed since PR #162's F7). Pure over the run's results and the
+    alarm's verdict (upstream_only); it decides nothing, it reads what monitor_push and
+    monitor_issue will do with them:
+      - no FAIL: none, since nothing is pushed;
+      - the verdict quiet: a quiet push at low priority and no issue, naming the feeds the
+        verdict names;
+      - otherwise loud: a push at high priority, with the count of FAILs. And where the
+        run's only FAIL is production:healthz and it reports feed-content-stale, yet the run
+        is loud, the verdict's reasons, which until this line were shown nowhere: the case
+        PR #162's quiet push was built for, made loud by something the operator should see
+        (another failing code beside it among them, which the reasons then name).
+    Escaped as format_summary_table escapes a cell, its pipes, so no reason can split a
+    row of the table above it."""
+    fails = [r.name for r in results if r.status == FAIL]
+    if not fails:
+        line = "Alarm: none, no FAIL, so nothing is pushed"
+    elif verdict is not None and verdict.quiet:
+        named = ", ".join(feed.label for feed in verdict.feeds)
+        line = f"Alarm: quiet, a low-priority push and no issue: upstream only ({named})"
+    else:
+        line = f"Alarm: loud, a high-priority push: {_plural(len(fails), 'FAIL')}"
+        explains = (
+            fails == ["production:healthz"]
+            and verdict is not None
+            and _NO_CLASSIFICATION not in verdict.reasons
+            and _NOT_STALE not in verdict.reasons
+        )
+        if explains and verdict is not None:
+            line += (
+                "; production:healthz, the only FAIL, reports feed-content-stale, and the run is "
+                "loud because: " + "; ".join(verdict.reasons)
+            )
+    return line.replace("|", "\\|") + "\n"
 
 
 # THE PUSH'S HAND-OFF (backend/scripts/monitor_push.py, the design's Q5 (a)). The workflow
@@ -5152,6 +5318,9 @@ def main() -> int:
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(format_summary_table(results))
+            # Where the table is, and nowhere else: the run log's lines and the push are
+            # unchanged (ruling 5).
+            fh.write("\n" + alarm_line(results, verdict))
 
     fails = [r for r in results if r.status == FAIL]
     warns = [r for r in results if r.status == WARN]

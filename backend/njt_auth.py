@@ -382,6 +382,9 @@ if not 1.0 <= MINT_COOLDOWN_BASE_S <= MINT_COOLDOWN_CAP_S:
 # costs a minute.
 MINT_QUOTA_RESET_MARGIN_S = 60.0
 
+# How many quota and allowance holds a TokenCache remembers the span of (mint_hold_spans).
+MINT_HOLD_SPANS_KEPT = 16
+
 # The reset's own timezone, named once. zoneinfo rather than a fixed -5/-4 offset
 # because the boundary is a LOCAL midnight and the offset changes twice a year;
 # a hardcoded one would be an hour wrong for a third of the year and would move the
@@ -1054,6 +1057,27 @@ class TokenCache:
         # mint is out, and that mint returning must not erase the hold the refusal
         # has just started: the next consumer would buy a re-mint the hold refuses.
         self._holds_started = 0
+        # WHEN EACH MINT HOLD /healthz NAMES BEGAN AND IS DUE TO END, on the wall clock
+        # (Release 2, Step 2; the design's Q4 and Q18). static-refresh-failing's age arm
+        # leaves out "only time under a hold that njt-mint-allowance or njt-mint-quota
+        # already names", and nothing else here records WHEN a hold was: _cooldown_until
+        # is its end on the monotonic timeline and is overwritten by the next. A quota
+        # refusal's span is the refusal to the next Eastern midnight plus the margin, when
+        # the next poll's mint clears the flag; an allowance hold's is the refused attempt
+        # to the same instant. The ladder's own holds are not here: neither code names
+        # them. Only the newest MINT_HOLD_SPANS_KEPT are kept; at two holds a day at most,
+        # that covers far more than the three timer periods the age arm looks back over.
+        self._mint_hold_spans: list[tuple[float, float]] = []
+
+    def _record_mint_hold(self, hold_s: float) -> None:
+        start = self._wall_clock()
+        self._mint_hold_spans.append((start, start + hold_s))
+        del self._mint_hold_spans[:-MINT_HOLD_SPANS_KEPT]
+
+    def mint_hold_spans(self) -> tuple[tuple[float, float], ...]:
+        """(start, end) on the wall clock of each recent quota or allowance hold, oldest
+        first: what static_refresh.refresh_failing leaves out of its age arm (Q4, Q18)."""
+        return tuple(self._mint_hold_spans)
 
     def _get_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -1176,6 +1200,7 @@ class TokenCache:
             # than to a guess, and the ladder is left untouched (see __init__).
             self.mint_quota_refused = True
             hold_s = seconds_to_next_eastern_midnight(self._wall_clock())
+            self._record_mint_hold(hold_s)
         else:
             # EVERYTHING ELSE, INCLUDING WHATEVER BAD CREDENTIALS LOOK LIKE. Nobody
             # has ever probed that answer, so it is not special-cased on a guess:
@@ -1235,6 +1260,7 @@ class TokenCache:
         )
         self._hold_kind = "allowance"
         self._holds_started += 1
+        self._record_mint_hold(hold_s)
         return hold_s
 
     @property

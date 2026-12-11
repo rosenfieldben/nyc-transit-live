@@ -1225,10 +1225,17 @@ values read and the choice are recorded in that merge's pull request.
 the data directory is not measured) is licensed by one thing: the newest scheduled monitor
 run's `FAIL` on `production:njt-schedule`, which shows that the run's own download succeeded,
 that the app's gate accepted it, and that the trains decode clean against it while
-production's do not. Not by `last_check`, and not by judgment alone. The licence holds only
+production's do not: their train numbers in step where production's contradict its schedule,
+or, by the line's second arm, a MISS or stop witness under its trigger where production's is
+past its threshold. Not by `last_check`, and not by judgment alone. The licence holds only
 while that `FAIL` still describes production: a check production completes after that run's
 download and that reads `promoted` voids it (the refresh took the publication), and so does
-`/healthz` no longer naming `njt-schedule-behind`. Read `static_archives.njt` and `/healthz`
+`/healthz` no longer naming `njt-schedule-behind`. The `FAIL` prints the two values the first
+of these is read from: when that run's NJ Transit download completed (UTC, to the second) and,
+beside it, production's `static_archives.njt.generation.promoted_at`. Production promoting
+after that run's download completed (a `generation.promoted_at` later than the download time
+the `FAIL` prints) voids the licence, whether the `FAIL` printed it or the read before the
+Redeploy finds it. Read `static_archives.njt` and `/healthz`
 immediately before the Redeploy. On the licence the Redeploy goes ahead whatever `last_check`
 reads and whether or not a hold is in force, but conditions 4 and 5 still apply: under a mint
 hold it waits for the hold's end unless Ben decides otherwise. A held-back check alone
@@ -1598,6 +1605,29 @@ judge is a `PASS` that says so, and a `WARN` beside twenty or more trips this ru
 which is a schedule without them; one that joined twenty or more and could check less than
 half of them is a `WARN`. Counts the verdict needs and cannot read are a `WARN`, and an
 unreadable other count turns a `PASS` into one. Every arm that has counts prints them.
+
+A second arm reads production's two witnesses as the first reads its mismatch count, row for
+row (Claude's pass on PR #165, item 2): the MISS witness past the app's threshold (five or
+more trip updates not marked ADDED whose trip id the schedule lacks, a tenth or more of those
+running), or the stop witness past it (five or more trips calling at a stop id the held table
+lacks, or five or more measured pairs faster than 250 km/h making a quarter or more), each set
+beside this run's own read of the same feed against the schedule it downloaded. This run under
+the trigger (fewer than three such misses; for the stop witness the threshold again) is a
+`FAIL`, "the refresh did not take", naming the witness, both sides' counts and what the
+refresh last did, and it licenses the Redeploy as the first arm's `FAIL` does. Both sides past
+is a `WARN` (NJ Transit at odds with itself), and so are a download the app's gate refuses and
+a run with nothing to set beside it. It is what sees 2026-11-03's shapes, trip ids or stop ids
+the held schedule lacks, which the mismatch count alone passes or warns on and never fails.
+Witness counts that are absent, null or unreadable (a release before Step 2, a failed poll, a
+witness fault) change nothing, and the arm holds no reading of its own: the runbook's void
+clause covers a `FAIL` read in the minute before production's own check promotes. The line's
+verdict is the worse of the two arms'. Every `FAIL` that licenses the Redeploy ends with when
+this run's NJ Transit download completed and production's `generation.promoted_at`, the two
+values that clause is read from. A fault in production's witnesses (`njt_feeds.witness_error`)
+turns a `PASS` into a `WARN` and says what it cost: "could not count" means no count was made
+and the MISS and stop runs are not moving; "could not withhold" means the counts were made and
+the runs moved, and the last-stop names the stop witness marks were not withheld, so a refuted
+or unjoined train may still carry the held table's name.
 
 A degraded alert system stays a `WARN` while the backend is still carrying its
 alerts forward, and becomes a `FAIL` once that retention horizon has passed and

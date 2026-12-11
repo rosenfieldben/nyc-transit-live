@@ -60,7 +60,7 @@ from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Mapping, NamedTuple
+from typing import Callable, Mapping, NamedTuple, TypeGuard
 
 import httpx
 from google.protobuf.message import DecodeError
@@ -1514,23 +1514,29 @@ def _njt_realtime(
     tu_url: str | None = None,
     alerts_url: str | None = None,
     tz=None,
-) -> tuple[Result, njt_feed.IdentityReport | None]:
+) -> tuple[Result, njt_feed.IdentityReport | None, njt_feed.WitnessCounts | None]:
     """check_njt_realtime's Result, plus what the decode found about its trains'
-    identities, or None when this run decoded no feed against a schedule.
+    identities, or None when this run decoded no feed against a schedule, and what the two
+    witnesses (feeds.njt.read_witnesses) read off the same body, None wherever the first is
+    and wherever the witnesses could not read it.
 
-    THE SECOND HALF IS FOR production:njt-schedule, whose question ("is production's
+    THE SECOND AND THIRD ARE FOR production:njt-schedule, whose question ("is production's
     schedule behind, or is NJ Transit disagreeing with itself?") only a decode against a
-    schedule downloaded this minute can answer. ONE READ SERVES BOTH, as the subway
+    schedule downloaded this minute can answer. ONE READ SERVES ALL THREE, as the subway
     headers do (_subway_realtime), so production's check costs no request and no mint;
     run_all carries it across, which is the only place that hand-off is expressed.
     """
     creds = _njt_credentials(username, password)
     if creds is None:
-        return Result(
-            "njt-realtime",
-            WARN,
-            f"skipped ({njt_auth.USERNAME_VAR}/{njt_auth.PASSWORD_VAR} not set)",
-        ), None
+        return (
+            Result(
+                "njt-realtime",
+                WARN,
+                f"skipped ({njt_auth.USERNAME_VAR}/{njt_auth.PASSWORD_VAR} not set)",
+            ),
+            None,
+            None,
+        )
     username, password = creds
     tz = tz if tz is not None else feeds.NYC_TZ
     mint_url = token_url if token_url is not None else njt_auth.NJT_TOKEN_URL
@@ -1540,7 +1546,7 @@ def _njt_realtime(
     minter = token if token is not None else _NjtToken(fetch, mint_url, username, password)
     minted_token, mint_detail = minter.get()
     if minted_token is None:
-        return Result("njt-realtime", FAIL, mint_detail), None
+        return Result("njt-realtime", FAIL, mint_detail), None, None
     form = {"token": minted_token}
 
     statuses: list[str] = []
@@ -1576,13 +1582,13 @@ def _njt_realtime(
     if tu_res is None:
         statuses.append(FAIL)
         details.append(f"trip updates down ({tu_detail})")
-        return Result("njt-realtime", _worst(statuses), "; ".join(details)), None
+        return Result("njt-realtime", _worst(statuses), "; ".join(details)), None, None
     try:
         feed = feeds.parse_feed(tu_res.content)
     except Exception as exc:  # noqa: BLE001 - a strict-parse failure is the break
         statuses.append(FAIL)
         details.append(f"trip updates undecodable ({_sanitize(exc)})")
-        return Result("njt-realtime", _worst(statuses), "; ".join(details)), None
+        return Result("njt-realtime", _worst(statuses), "; ".join(details)), None, None
 
     header_ts = feeds._header_timestamp(feed)
     if header_ts is None:
@@ -1607,18 +1613,29 @@ def _njt_realtime(
         # Outside service hours an empty feed is the normal closed state and the
         # probe recorded exactly that as a 13-byte valid body. The "(closed)"
         # summary already conveys it, so no note is added.
-        return _njt_rt_result(statuses, details, in_service, entities), None
+        return _njt_rt_result(statuses, details, in_service, entities), None, None
 
     if not stops_table or not trips_table:
         # The static check failed and its own result says why. The placement claim
         # cannot be assessed without those tables, and emitting a 0%-placed WARN
         # here would misattribute a monitor-side archive blip to the realtime feed.
         details.append("placement not checked (static NJ Transit tables unavailable)")
-        return _njt_rt_result(statuses, details, in_service, entities), None
+        return _njt_rt_result(statuses, details, in_service, entities), None, None
 
     trains, _arrivals, _ts, identity = njt_feed.decode_njt_trip_updates(
         tu_res.content, stops_table, trips_table, now
     )
+    # THE TWO WITNESSES OVER THE SAME BODY AND THE SAME SCHEDULE, for production:njt-schedule
+    # to set beside production's (Claude's pass on PR #165, item 2). They read nothing this
+    # line judges, so whatever they raise is caught and kept off it: a fault in the run's own
+    # read is nothing to set beside production's counts, which that line says, and never a
+    # crash that would cost the run its other lines, as the app keeps a witness fault off a
+    # rider (pollers._read_witnesses).
+    witness: njt_feed.WitnessCounts | None
+    try:
+        witness = njt_feed.read_witnesses(tu_res.content, stops_table, trips_table)
+    except Exception:  # noqa: BLE001 - see above: the run's own witness read never stops a run
+        witness = None
     # WARN rather than FAIL, and the reason is which schedule this decode read. It is the
     # one this run just downloaded, so a number mismatch here is NJ Transit's realtime feed
     # disagreeing with its own schedule endpoint (run 445, 2026-11-10: 41, and the next
@@ -1656,7 +1673,7 @@ def _njt_realtime(
                     f"only {len(placed)}/{len(straddling)} running trips placed "
                     f"({rate:.0%} < {NJT_PLACEMENT_FLOOR:.0%})"
                 )
-    return _njt_rt_result(statuses, details, in_service, entities), identity
+    return _njt_rt_result(statuses, details, in_service, entities), identity, witness
 
 
 def _njt_rt_result(
@@ -2574,12 +2591,20 @@ def _njt_static(
     token_url: str | None = None,
     url: str | None = None,
     tz=None,
-) -> tuple[Result, dict | None, bool]:
-    """check_njt_static's two, plus whether the APP'S GATE refused the publication.
+    clock: Callable[[], float] | None = None,
+) -> tuple[Result, dict | None, bool, float | None]:
+    """check_njt_static's two, plus whether the APP'S GATE refused the publication, and when
+    this run's download of it completed, or None when no archive was downloaded.
 
     THE THIRD IS FOR production:njt-schedule, which must not ask for a redeploy onto an
     archive the app would not load. It is not "did this check FAIL": the identity check and
     the count floors are the monitor's own and fail on publications the app serves.
+
+    THE FOURTH IS FOR production:njt-schedule's FAIL too (Claude's pass on PR #165, item 5).
+    Ruling 1 voids the Redeploy's licence where production promotes after the run's download,
+    and the run printed no time for it, so the FAIL prints this beside production's
+    generation.promoted_at. `clock` is read once, as soon as the archive's response is in
+    hand; main() hands it the wall clock.
     """
     creds = _njt_credentials(username, password)
     if creds is None:
@@ -2591,6 +2616,7 @@ def _njt_static(
             ),
             None,
             False,
+            None,
         )
     username, password = creds
     tz = tz if tz is not None else feeds.NYC_TZ
@@ -2600,11 +2626,17 @@ def _njt_static(
     minter = token if token is not None else _NjtToken(fetch, mint_url, username, password)
     minted_token, mint_detail = minter.get()
     if minted_token is None:
-        return Result("njt-static", FAIL, mint_detail), None, False
+        return Result("njt-static", FAIL, mint_detail), None, False, None
 
     res, detail = _fetch_retrying(fetch, data_url, sleep, files={"token": minted_token})
     if res is None:
-        return Result("njt-static", FAIL, f"unreachable ({detail})"), None, False
+        return Result("njt-static", FAIL, f"unreachable ({detail})"), None, False, None
+    # WHEN THE DOWNLOAD COMPLETED, read before anything else is done with the bytes, so the
+    # time is the response's and not the gate's or the parser's. WITHOUT A CLOCK IT IS `now`,
+    # the run's own instant: a caller that injects none (every test that predates item 5)
+    # stays deterministic, and an instant at or before the real one can only make a promotion
+    # read as after the download, which voids the licence rather than grants it.
+    downloaded_at = clock() if clock is not None else now
     # WHAT THIS RUN DOWNLOADED ON ITS ONE TOKEN (_njt_downloaded), read from the bytes and
     # headers already in hand: no second token, no second download, no mint.
     downloaded = _njt_downloaded(res.content, res.headers)
@@ -2633,7 +2665,7 @@ def _njt_static(
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "NJ Transit")
         result = Result("njt-static", FAIL, unparseable, _identity_of(downloaded))
-        return result, None, refusal is not None
+        return result, None, refusal is not None, downloaded_at
 
     statuses: list[str] = []
     details: list[str] = []
@@ -2756,9 +2788,10 @@ def _njt_static(
             ),
             parsed,
             False,
+            downloaded_at,
         )
     result = Result("njt-static", _worst(statuses), "; ".join(details), _identity_of(downloaded))
-    return result, parsed, refusal is not None
+    return result, parsed, refusal is not None, downloaded_at
 
 
 def _njt_stops_shape(body: bytes) -> tuple[list[str], list[str]]:
@@ -3573,6 +3606,8 @@ def check_production(
     upstream_subway_headers: dict[str, float | None] | None = None,
     upstream_njt_identity: njt_feed.IdentityReport | None = None,
     upstream_njt_refused: bool = False,
+    upstream_njt_witness: njt_feed.WitnessCounts | None = None,
+    upstream_njt_downloaded_at: float | None = None,
 ) -> list[Result]:
     """The production section's lines, _production's Result list: what each line is, and
     why, is said there."""
@@ -3587,6 +3622,8 @@ def check_production(
         upstream_subway_headers=upstream_subway_headers,
         upstream_njt_identity=upstream_njt_identity,
         upstream_njt_refused=upstream_njt_refused,
+        upstream_njt_witness=upstream_njt_witness,
+        upstream_njt_downloaded_at=upstream_njt_downloaded_at,
     )[0]
 
 
@@ -3602,6 +3639,8 @@ def _production(
     upstream_subway_headers: dict[str, float | None] | None = None,
     upstream_njt_identity: njt_feed.IdentityReport | None = None,
     upstream_njt_refused: bool = False,
+    upstream_njt_witness: njt_feed.WitnessCounts | None = None,
+    upstream_njt_downloaded_at: float | None = None,
 ) -> tuple[list[Result], HealthReading | None]:
     """The live deployment via MONITOR_STATUS_URL (either form, see
     _resolve_status_url). Returns a line each for: reachability (FAIL on
@@ -3622,7 +3661,9 @@ def _production(
     `upstream_subway_headers`. Without them that line cannot judge and says so. The NJ
     Transit schedule line is handed this run's own decode the same way, as
     `upstream_njt_identity`, and for the same reason, with whether the app's gate refused
-    the archive it was decoded against.
+    the archive it was decoded against, the two witnesses' counts over the same body
+    (`upstream_njt_witness`) and when that archive's download completed
+    (`upstream_njt_downloaded_at`).
 
     THE /healthz AND served_at LINES ARE F1. Before them this section read one
     endpoint once, which let it tell that production was DEAD but never that it was
@@ -3813,7 +3854,13 @@ def _production(
     # Another field of that payload, judged beside this run's own decode, so it costs no
     # fetch either.
     results.append(
-        _check_production_njt_schedule(data, upstream_njt_identity, upstream_njt_refused)
+        _check_production_njt_schedule(
+            data,
+            upstream_njt_identity,
+            upstream_njt_refused,
+            own=upstream_njt_witness,
+            downloaded_at=upstream_njt_downloaded_at,
+        )
     )
     # F1. Both of these probe the deployment AGAIN, after every judgement above has
     # been made from the first payload, so a slow or flapping second probe can only
@@ -4145,23 +4192,63 @@ _NJT_VERDICT_COUNTS = ("checked", "number_mismatches")
 _NJT_OTHER_COUNTS = ("joined", "no_identity", "repeated_identity")
 
 
-def _is_count(value: object) -> bool:
+def _is_count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+# How pollers._witness_fault opens the fault of the step that withholds names, the second of
+# its two (the first is "the witness could not count"). The app's own words, so a change to
+# them is a change this line must be told about; tests pin both.
+_WITHHOLD_FAULT = "the witness could not withhold"
+
+
 def _check_production_njt_schedule(
-    data: dict, fresh: njt_feed.IdentityReport | None, refused: bool = False
+    data: dict,
+    fresh: njt_feed.IdentityReport | None,
+    refused: bool = False,
+    *,
+    own: njt_feed.WitnessCounts | None = None,
+    downloaded_at: float | None = None,
 ) -> Result:
-    """production:njt-schedule: _judge_production_njt_schedule's verdict, and where
-    production's witnesses read nothing on its last decode, a WARN that says so.
+    """production:njt-schedule: the worse of its two arms' verdicts, the mismatch count's
+    (_judge_production_njt_schedule) and the two witnesses' (_judge_production_witnesses),
+    with the second's clauses after the first's detail; and where production's witnesses
+    faulted on its last decode, a WARN that says what the fault cost.
+
+    THE WITNESS ARM (Claude's pass on PR #165, item 2, on the review round's F1). In
+    2026-11-03's shapes, trip ids or stop ids the held schedule lacks, nothing production
+    can check contradicts it: a trip id it lacks joins nothing, and a trip whose stop ids
+    moved still carries its number. So the mismatch arm alone PASSes on such a production
+    (the stop ids moved, the trip ids kept) or WARNs (the trip ids replaced too), and never
+    FAILs, and ruling 1's licence for the Redeploy could not be issued for the shape the
+    witnesses were built to see. The witness arm reads production's MISS and stop counts as
+    the mismatch arm reads its mismatch count, row for row, and its FAIL licenses the
+    Redeploy as the mismatch arm's does.
+
+    NO HOLD OF ITS OWN, as the mismatch arm has none: it sets one reading beside another
+    made in the same minutes. A FAIL read in the minute before production's own check
+    promotes the publication is covered by ruling 1's void clause, which every licensing
+    FAIL prints the two instants for (_licence_times).
 
     A WITNESS FAULT ALARMS NOWHERE ELSE (Release 2, Step 2; the review round's F7). The app
     keeps it from costing a rider anything (njt_feeds.witness_error, condition 6), and so it
-    raises no code: while it lasts the MISS and stop runs neither start nor end, so the
-    refresh's evidence for 2026-11-03's shape is off and only njt_feeds says so. This line
-    reads njt_feeds already, so it carries it: a PASS becomes a WARN, and any verdict says
-    why, the app's own words only where they render as themselves."""
-    result = _judge_production_njt_schedule(data, fresh, refused)
+    raises no code; this line reads njt_feeds already, so it carries it: a PASS becomes a
+    WARN, and any verdict says why, the app's own words only where they render as
+    themselves. THE TWO FAULTS READ DIFFERENTLY (item 8). "could not count" means no count
+    was made and the MISS and stop runs did not move, so the refresh's evidence for
+    2026-11-03's shape is off; "could not withhold" means the counts were made and the runs
+    moved, and what failed is the rider's side: the last-stop names the stop witness marks
+    were not withheld. Production's counts are published for the second, so the witness arm
+    reads them."""
+    result = _judge_production_njt_schedule(data, fresh, refused, downloaded_at)
+    witnesses = _judge_production_witnesses(data, fresh, own, refused, downloaded_at)
+    if witnesses is not None:
+        status, said_by_witnesses = witnesses
+        result = Result(
+            result.name,
+            _worst([result.status, status]),
+            f"{result.detail}; {said_by_witnesses}",
+        )
     health = data.get("njt_feeds")
     error = health.get("witness_error") if isinstance(health, dict) else None
     if error is None:
@@ -4171,16 +4258,193 @@ def _check_production_njt_schedule(
         if isinstance(error, str) and _SAFE_REFRESH_ERROR_RE.match(error)
         else "an error this monitor does not quote"
     )
-    clause = (
-        f"production's witnesses read nothing on its last decode (njt_feeds.witness_error: "
-        f"{said}), so its MISS and stop runs are not moving"
-    )
+    # Told apart by the app's own opening words, read whether or not the rest is quotable;
+    # anything else, a fault this monitor does not know included, keeps the counting clause.
+    if isinstance(error, str) and error.startswith(_WITHHOLD_FAULT):
+        clause = (
+            "production's witnesses counted its last decode and moved its MISS and stop runs, "
+            f"but could not withhold (njt_feeds.witness_error: {said}), so the last-stop names "
+            "the stop witness marks were not withheld and a refuted or unjoined train may "
+            "still carry the held table's name"
+        )
+    else:
+        clause = (
+            f"production's witnesses read nothing on its last decode (njt_feeds.witness_error: "
+            f"{said}), so its MISS and stop runs are not moving"
+        )
     status = WARN if result.status == PASS else result.status
     return Result(result.name, status, f"{result.detail}; {clause}")
 
 
+def _production_witness_counts(health: object) -> njt_feed.WitnessCounts | None:
+    """Production's two witnesses' counts off njt_feeds, or None where they say nothing: any
+    of the seven absent (a release before Step 2), null (a failed poll, a witness that could
+    not count, a report with no body) or not a count, or counts no decode could make, a part
+    larger than its whole (the mismatch arm refuses more mismatches than trips checked for
+    the same reason). None leaves the line exactly as the mismatch arm has it."""
+    if not isinstance(health, dict):
+        return None
+    counts: dict[str, int] = {}
+    for key in njt_feed.WITNESS_COUNT_KEYS:
+        value = health.get(key)
+        if not _is_count(value):
+            return None
+        counts[key] = value
+    read = njt_feed.WitnessCounts(
+        running=counts["running"],
+        added=counts["added"],
+        missed=counts["missed"],
+        absent_stop_trips=counts["absent_stop_trips"],
+        absent_stop_calls=counts["absent_stop_calls"],
+        measured_pairs=counts["measured_pairs"],
+        fast_pairs=counts["fast_pairs"],
+    )
+    if (
+        read.added + read.missed > read.running
+        or read.absent_stop_trips > read.running
+        or read.absent_stop_trips > read.absent_stop_calls
+        or read.fast_pairs > read.measured_pairs
+    ):
+        return None
+    return read
+
+
+def _miss_named(prod: njt_feed.WitnessCounts, own: njt_feed.WitnessCounts | None) -> str:
+    """The MISS witness by production's counts, and this run's beside them where it has any.
+    Every value printed is a count read through _is_count or one of this run's own."""
+    beside = (
+        f"; {own.missed} of {own.running} against the schedule this run downloaded"
+        if own is not None
+        else ""
+    )
+    return (
+        f"the MISS witness ({prod.missed} of {prod.running} running trains carry a trip id "
+        f"production's schedule lacks and are not marked ADDED{beside})"
+    )
+
+
+def _stop_named(prod: njt_feed.WitnessCounts, own: njt_feed.WitnessCounts | None) -> str:
+    """The stop witness by production's counts, and this run's beside them where it has
+    any. The speed is the decoder's own mark, a number of this code's, not the wire's."""
+    beside = (
+        f"; {own.absent_stop_trips} trips and {own.fast_pairs} of {own.measured_pairs} pairs "
+        "against the schedule this run downloaded"
+        if own is not None
+        else ""
+    )
+    return (
+        f"the stop witness ({prod.absent_stop_trips} trips call at a stop id production's "
+        f"schedule lacks, {prod.fast_pairs} of {prod.measured_pairs} measured pairs above "
+        f"{njt_feed.STOP_SPEED_KMH:.0f} km/h{beside})"
+    )
+
+
+def _judge_production_witnesses(
+    data: dict,
+    fresh: njt_feed.IdentityReport | None,
+    own: njt_feed.WitnessCounts | None,
+    refused: bool,
+    downloaded_at: float | None,
+) -> tuple[str, str] | None:
+    """production:njt-schedule's witness arm (Claude's pass on PR #165, item 2): its verdict
+    and its clauses, or None when it says nothing, which leaves the line as the mismatch arm
+    has it.
+
+    PRODUCTION PAST THE CODE'S THRESHOLD, each witness on its own: the MISS witness where
+    njt_feed.miss_meets_code holds of production's counts, the stop witness where
+    njt_feed.stop_past_threshold does (its share arm with item 3's floor of five fast
+    pairs). THIS RUN'S OWN READ, over its own decode of the same feed against the schedule
+    it downloaded: past where it meets the trigger, njt_feed.MISS_RUN_MIN misses that are
+    not ADDED for the MISS witness, and stop_past_threshold again for the stop witness,
+    whose trigger and threshold are one. A witness production is not past says nothing.
+    For each one it is past, in the mismatch arm's order:
+
+      * nothing to set beside it (no decode, a decode that cannot judge, or the run's own
+        witnesses read nothing): WARN, saying why, since it cannot say which side moved;
+      * this run's own read past too: WARN, NJ Transit at odds with itself, and a redeploy
+        would load a schedule the trains are not on either;
+      * this run under, and the app's gate refuses the download: WARN, in the mismatch
+        arm's words, since a redeploy would serve no NJ Transit;
+      * this run under: FAIL, "the refresh did not take", naming the witness, both sides'
+        counts and what the refresh last did (_refresh_did_not_take, or the old words
+        against a production publishing none), licensing the README's Redeploy, with
+        _licence_times' two instants.
+
+    Each row is one clause naming every witness that reads so; the arm's verdict is the
+    worst of them. A fault in this run's own witness read arrives as `own` None, nothing to
+    set beside it, never a crash (_njt_realtime catches it)."""
+    if data.get("njt_static") == "not-configured":
+        return None
+    prod = _production_witness_counts(data.get("njt_feeds"))
+    if prod is None:
+        return None
+    past: list[tuple[str, Callable[[njt_feed.WitnessCounts, njt_feed.WitnessCounts | None], str]]]
+    past = []
+    if njt_feed.miss_meets_code(prod):
+        past.append(("miss", _miss_named))
+    if njt_feed.stop_past_threshold(prod):
+        past.append(("stop", _stop_named))
+    if not past:
+        return None
+    if fresh is None:
+        why = "it made no decode against a schedule"
+    elif not njt_feed.can_judge_schedule(fresh.checked):
+        why = f"its own decode checked {fresh.checked} of {fresh.joined} joined"
+    elif own is None:
+        why = "its own witnesses read nothing"
+    else:
+        why = None
+    if own is None or why is not None:
+        named = " and ".join(name(prod, None) for _, name in past)
+        return WARN, (
+            f"production past the code's threshold by {named}; this run has nothing to set "
+            f"beside it ({why}), so it cannot say whether the refresh did not take or NJ "
+            "Transit is at odds with itself"
+        )
+    own_past = {
+        "miss": own.missed >= njt_feed.MISS_RUN_MIN,
+        "stop": njt_feed.stop_past_threshold(own),
+    }
+    at_odds = " and ".join(name(prod, own) for key, name in past if own_past[key])
+    under = " and ".join(name(prod, own) for key, name in past if not own_past[key])
+    verdicts: list[str] = []
+    clauses: list[str] = []
+    if at_odds:
+        verdicts.append(WARN)
+        clauses.append(
+            "NJ Transit's realtime feed is at odds with its own schedule, so a redeploy would "
+            f"load a schedule the trains are not on either: {at_odds}"
+        )
+    if under and refused:
+        verdicts.append(WARN)
+        clauses.append(
+            f"production's schedule is not the one NJ Transit's trains run to, by {under}, and "
+            "the app's gate refuses that publication (njt-static), so a redeploy would serve "
+            "no NJ Transit: wait for one it accepts"
+        )
+    elif under:
+        verdicts.append(FAIL)
+        took = _refresh_did_not_take(data)
+        times = _licence_times(data, downloaded_at)
+        if took is None:
+            clauses.append(
+                f"production's schedule is not the one NJ Transit's trains run to, by {under}: "
+                f"redeploy; {times}"
+            )
+        else:
+            clauses.append(
+                "the refresh did not take: production's schedule is not the one NJ Transit's "
+                f"trains run to, by {under}, and {took}; this FAIL licenses the README's "
+                f"Redeploy; {times}"
+            )
+    return _worst(verdicts), "; ".join(clauses)
+
+
 def _judge_production_njt_schedule(
-    data: dict, fresh: njt_feed.IdentityReport | None, refused: bool = False
+    data: dict,
+    fresh: njt_feed.IdentityReport | None,
+    refused: bool = False,
+    downloaded_at: float | None = None,
 ) -> Result:
     """Is the NJ Transit schedule the deployment holds the one its trains are running?
 
@@ -4204,6 +4468,8 @@ def _judge_production_njt_schedule(
         last_refresh_error, _refresh_did_not_take), and that FAIL is what licenses the
         README's Redeploy (the design's 4.10). Against a production that publishes no
         refresh fields, a release before Release 2, it keeps the words it had: redeploy.
+        Either FAIL ends with the two instants ruling 1's void clause is read from
+        (_licence_times; Claude's pass on PR #165, item 5).
       * production over it, this run's decode not clean: NJ Transit's realtime feed and its
         own schedule endpoint disagree (run 445's shape). Riders are read the trains' own
         words meanwhile, and a redeploy would load a schedule that disagrees too. WARN. The
@@ -4225,7 +4491,8 @@ def _judge_production_njt_schedule(
 
     NO HOLD OF ITS OWN. The app waits ten minutes before its /healthz code, because it has
     nothing to compare against and upstream's two surfaces do not move at one instant; this
-    line has the comparison, so one reading is enough.
+    line has the comparison, so one reading is enough. THE WITNESS ARM
+    (_judge_production_witnesses) holds none either, for the same reason.
 
     NEVER A FAIL FOR A PAYLOAD IT CANNOT READ. A release older than the split, a failed
     poll's nulls and counts that cannot be counts are each a WARN that says so:
@@ -4313,18 +4580,19 @@ def _judge_production_njt_schedule(
             f"wait for one it accepts ({summary}; {beside})",
         )
     took = _refresh_did_not_take(data)
+    times = _licence_times(data, downloaded_at)
     if took is None:
         return Result(
             name,
             FAIL,
             "production's schedule is behind NJ Transit's publication: redeploy "
-            f"({summary}; {beside})",
+            f"({summary}; {beside}); {times}",
         )
     return Result(
         name,
         FAIL,
         f"the refresh did not take: production's schedule is behind NJ Transit's publication, "
-        f"and {took}; this FAIL licenses the README's Redeploy ({summary}; {beside})",
+        f"and {took}; this FAIL licenses the README's Redeploy ({summary}; {beside}); {times}",
     )
 
 
@@ -4350,15 +4618,7 @@ def _refresh_did_not_take(data: dict) -> str | None:
         return None
     check = entry.get("last_check")
     outcome = check if check in _REFRESH_OUTCOMES else "unreadable"
-    at = _finite(entry.get("last_checked_at"))
-    try:
-        when = (
-            datetime.fromtimestamp(at, tz=UTC).isoformat(timespec="seconds")
-            if at is not None
-            else "unreadable"
-        )
-    except (OverflowError, OSError, ValueError):
-        when = "unreadable"
+    when = _utc_second(entry.get("last_checked_at")) or "unreadable"
     error = entry.get("last_refresh_error")
     if error is None:
         said = "no error"
@@ -4367,6 +4627,39 @@ def _refresh_did_not_take(data: dict) -> str | None:
     else:
         said = "an error this monitor does not quote"
     return f"static_archives.njt reads last_check {outcome} at {when}, {said}"
+
+
+def _utc_second(value: object) -> str | None:
+    """An instant as UTC to the second, as this line prints every time, or None where it is
+    no finite number (_finite) or one no calendar holds (fromtimestamp's three refusals)."""
+    at = _finite(value)
+    if at is None:
+        return None
+    try:
+        return datetime.fromtimestamp(at, tz=UTC).isoformat(timespec="seconds")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _licence_times(data: dict, downloaded_at: float | None) -> str:
+    """The two instants ruling 1's void clause is read from, for every FAIL on
+    production:njt-schedule that licenses the Redeploy (Claude's pass on PR #165, item 5):
+    when this run's NJ Transit download completed, and production's
+    static_archives.njt.generation.promoted_at, each UTC to the second. A promotion later
+    than the download is one the run did not see, and voids the licence (the README's
+    runbook). Production's is "not published" where the payload carries none (no entry, no
+    generation, or a null) and "unreadable" where it carries something that is no instant;
+    this run's is "not recorded" where its caller handed none."""
+    downloaded = _utc_second(downloaded_at) or "not recorded"
+    archives = data.get("static_archives")
+    entry = archives.get("njt") if isinstance(archives, dict) else None
+    generation = entry.get("generation") if isinstance(entry, dict) else None
+    value = generation.get("promoted_at") if isinstance(generation, dict) else None
+    promoted = "not published" if value is None else (_utc_second(value) or "unreadable")
+    return (
+        f"this run's NJ Transit download completed at {downloaded} and production's "
+        f"generation was promoted at {promoted}"
+    )
 
 
 # Route ids safe to print. The detail string below is written to the run log AND to
@@ -4938,14 +5231,24 @@ def _check_production_board_contributors(
 
 
 def run_all(
-    fetch: Fetcher, sleep: Callable[[float], None], now: float, env: dict[str, str]
+    fetch: Fetcher,
+    sleep: Callable[[float], None],
+    now: float,
+    env: dict[str, str],
+    *,
+    clock: Callable[[], float] | None = None,
 ) -> list[Result]:
     """Every check's Result, _run_all's first half: how the run is ordered is said there."""
-    return _run_all(fetch, sleep, now, env)[0]
+    return _run_all(fetch, sleep, now, env, clock=clock)[0]
 
 
 def _run_all(
-    fetch: Fetcher, sleep: Callable[[float], None], now: float, env: dict[str, str]
+    fetch: Fetcher,
+    sleep: Callable[[float], None],
+    now: float,
+    env: dict[str, str],
+    *,
+    clock: Callable[[], float] | None = None,
 ) -> tuple[list[Result], UpstreamVerdict]:
     """Run every check and return the full result list. Statics run first because
     each yields the parsed tables the matching realtime decoder needs; a failed
@@ -4954,7 +5257,10 @@ def _run_all(
 
     And the alarm's verdict on the run (upstream_only), which main() hands the push file.
     This is the one place its inputs meet: production:healthz's reading, this run's own
-    reads of the subway's and the LIRR's headers, and the run's clock."""
+    reads of the subway's and the LIRR's headers, and the run's clock.
+
+    `clock` is read when NJ Transit's archive download completes (_njt_static), the one
+    instant the run prints that `now` cannot stand for; main() hands it the wall clock."""
     results: list[Result] = []
 
     subway_res, subway = check_subway_static(fetch, sleep, now)
@@ -4983,16 +5289,18 @@ def _run_all(
         else None
     )
     njt_archive_refused = False
+    njt_downloaded_at: float | None = None
     if mint_refused:
         njt_res, njt = _njt_mint_refused("njt-static", mint_reason), None
     else:
-        njt_res, njt, njt_archive_refused = _njt_static(
+        njt_res, njt, njt_archive_refused, njt_downloaded_at = _njt_static(
             fetch,
             sleep,
             now,
             env.get(njt_auth.USERNAME_VAR),
             env.get(njt_auth.PASSWORD_VAR),
             token=njt_token,
+            clock=clock,
         )
     results += [subway_res, railroad_res, path_res, ferry_res, njt_res]
 
@@ -5016,12 +5324,15 @@ def _run_all(
     # are: production:njt-schedule sets production's counts beside it. A refused run has
     # none, and that check says it has nothing to compare. Whether the app's gate refused
     # the archive it was decoded against goes with it, because a redeploy onto one the app
-    # refuses would serve no NJ Transit at all.
+    # refuses would serve no NJ Transit at all. So do the two witnesses' counts over the
+    # same body, which that line sets beside production's, and when the archive's download
+    # completed, which its FAIL prints for ruling 1's void clause.
     njt_identity: njt_feed.IdentityReport | None = None
+    njt_witness: njt_feed.WitnessCounts | None = None
     if mint_refused:
         njt_realtime = _njt_mint_refused("njt-realtime", mint_reason)
     else:
-        njt_realtime, njt_identity = _njt_realtime(
+        njt_realtime, njt_identity, njt_witness = _njt_realtime(
             fetch,
             sleep,
             now,
@@ -5045,6 +5356,8 @@ def _run_all(
         upstream_subway_headers=subway_headers,
         upstream_njt_identity=njt_identity,
         upstream_njt_refused=njt_archive_refused,
+        upstream_njt_witness=njt_witness,
+        upstream_njt_downloaded_at=njt_downloaded_at,
     )
     results += production
     # Keyed by production's feed names, and only the two this run reads a content clock
@@ -5334,7 +5647,7 @@ def main() -> int:
     env = dict(os.environ)
     now = time.time()
     fetch = make_httpx_fetcher()
-    results, verdict = _run_all(fetch, time.sleep, now, env)
+    results, verdict = _run_all(fetch, time.sleep, now, env, clock=time.time)
 
     sys.stdout.write(format_lines(results))
 

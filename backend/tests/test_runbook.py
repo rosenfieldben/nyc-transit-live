@@ -74,6 +74,25 @@ def test_only_a_fail_that_still_describes_production_licenses_the_redeploy():
     ) in runbook
 
 
+def test_the_void_clause_is_read_from_the_two_instants_the_fail_prints():
+    """Claude's pass on PR #165, item 5: ruling 1 voids the licence where production promotes
+    after the run's download, and the run printed no time for it. The FAIL now prints when
+    the run's NJ Transit download completed and production's generation.promoted_at beside
+    it (test_contract_monitor pins both), and the runbook names those two values as what the
+    void clause is read from."""
+    runbook = _runbook()
+    assert (
+        "The `FAIL` prints the two values the first of these is read from: when that run's NJ "
+        "Transit download completed (UTC, to the second) and, beside it, production's "
+        "`static_archives.njt.generation.promoted_at`."
+    ) in runbook
+    assert (
+        "Production promoting after that run's download completed (a "
+        "`generation.promoted_at` later than the download time the `FAIL` prints) voids the "
+        "licence, whether the `FAIL` printed it or the read before the Redeploy finds it."
+    ) in runbook
+
+
 def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():
     """Ruling 2 ("Open at the build", item 10): NJ Transit's Redeploy and another archive's
     alike go in a day-one record that opens a docs-only close-out branch; "that merge's pull

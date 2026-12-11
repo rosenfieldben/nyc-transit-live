@@ -7,7 +7,12 @@ reason (a cold start loads what the interlock holds back; a publisher refusing a
 leaves its system dark until the next one; a Redeploy must be licensed by a FAIL that still
 describes production). So the sentences that carry those decisions are pinned here, as literals,
 and a change to one fails a test and has to be made on purpose. Whitespace is folded first,
-because the README wraps its lines where an editor likes."""
+because the README wraps its lines where an editor likes.
+
+THE THRESHOLDS THE CODE IS RAISED ON are pinned the same way where the README's Monitoring
+section states them, since the runbook's licence is a FAIL read against them and an operator
+reads them there: the stop run's floor of five fast pairs (Claude's pass on PR #165, item 3),
+which that section once stated without (the second review round's F13)."""
 
 from __future__ import annotations
 
@@ -22,6 +27,15 @@ def _runbook() -> str:
     text = README.read_text(encoding="utf-8")
     start = text.index("### The runbook: the read before a deploy, and the Redeploy")
     end = text.index("\n### ", start + 1)
+    return re.sub(r"\s+", " ", text[start:end])
+
+
+def _monitoring() -> str:
+    """The Monitoring section, from its heading to the next heading of any level, whitespace
+    folded: where the README says what raises njt-schedule-behind and what ends each run."""
+    text = README.read_text(encoding="utf-8")
+    start = text.index("\n## Monitoring\n")
+    end = text.index("\n#", start + 1)
     return re.sub(r"\s+", " ", text[start:end])
 
 
@@ -111,3 +125,19 @@ def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():
         "and it is recorded where NJ Transit's is: a day-one record that opens a docs-only "
         "close-out branch, with the read's values and the choice."
     ) in runbook
+
+
+def test_the_stop_runs_share_arm_takes_five_fast_pairs():
+    """Item 3's floor as the README states it: the stop run's share arm starts a run only at
+    five or more measured pairs above 250 km/h making a quarter or more, and a decode at or
+    past a quarter on fewer cannot say, so it ends no run either (njt_feed.stop_run)."""
+    monitoring = _monitoring()
+    assert (
+        "and the stop run, five or more trips calling at a stop id the held table lacks, or five "
+        "or more measured pairs of calls faster than 250 km/h under its places making a quarter "
+        "or more of the measured pairs."
+    ) in monitoring
+    assert (
+        "for the stop run any decode that measures no pair, calls at an absent stop, or is at or "
+        "past a quarter on fewer than five fast pairs)"
+    ) in monitoring

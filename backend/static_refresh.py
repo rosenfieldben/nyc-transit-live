@@ -317,6 +317,10 @@ class ArchiveRefresh:
     # The worker's bookkeeping, not published.
     next_trigger: str = TIMER
     held_rung: int = 0
+    # Whether the current hold is the interlock's bounded one, neither decode able to judge,
+    # which promotes one timer period from the hold's start (Q21): a check that ends without
+    # clearing it must not wait past that (_held_bound).
+    held_neither: bool = False
     waiting: str | None = None  # "decode" or "mint" while deferred
     refused_token: BorrowedToken | None = None
     validity_fired: set[tuple[str | None, str]] = field(default_factory=set)
@@ -454,6 +458,7 @@ def finish(
         delay = _rung_delay(record.held_rung, rand)
         record.held_rung += 1
         record.next_check_at = ended_at + delay
+        record.held_neither = neither_could_judge
         if neither_could_judge:
             record.next_check_at = min(record.next_check_at, record.held_back_since + NJT_PERIOD_S)
         record.next_trigger = trigger
@@ -470,15 +475,18 @@ def finish(
             record.held_back_since = None
             record.held_back_content = None
             record.held_rung = 0
+            record.held_neither = False
         if outcome == DEFERRED:
             record.next_check_at = None
             record.next_trigger = trigger
         elif runs and not usage_limited:
-            record.next_check_at = ended_at + _rung_delay(record.evidence_rung, rand)
+            record.next_check_at = _held_bound(
+                record, ended_at, ended_at + _rung_delay(record.evidence_rung, rand)
+            )
             record.on_evidence = True
             record.next_trigger = runs[0][0]
         else:
-            record.next_check_at = ended_at + NJT_PERIOD_S
+            record.next_check_at = _held_bound(record, ended_at, ended_at + NJT_PERIOD_S)
             record.next_trigger = TIMER
     if outcome != DEFERRED:
         record.waiting = None
@@ -497,6 +505,24 @@ def finish(
             record.evidence_rung += 1
         elif not runs and trigger in (TIMER, VALIDITY, COLD_START):
             record.evidence_rung = 0
+
+
+def _held_bound(record: ArchiveRefresh, ended_at: float, at: float) -> float:
+    """`at`, or the end of the interlock's bounded hold if that comes first.
+
+    WHY (the second adversarial round on PR #165, F7). While neither decode can judge, the
+    hold promotes one timer period from its start (Q21), and the held_back branch of finish
+    schedules no later than that. A check that ends without clearing the hold, `failed` or a
+    refusal of the same content, used to wait its full period or rung from its own end, so
+    one late failed transfer pushed the bounded promotion up to a period past Q21's bound.
+    Only a check that ends BEFORE the bound is pulled back to it: one that ends at or after
+    it keeps its own wait, so a transfer failing at the bound is not retried at once in a
+    loop."""
+    if record.held_neither and record.held_back_since is not None:
+        bound = record.held_back_since + NJT_PERIOD_S
+        if ended_at < bound:
+            return min(at, bound)
+    return at
 
 
 def respond_to_evidence(
@@ -532,7 +558,9 @@ def respond_to_evidence(
         record.evidence_trigger = None
         if record.on_evidence:
             record.on_evidence = False
-            record.next_check_at = record.last_checked_at + NJT_PERIOD_S
+            record.next_check_at = _held_bound(
+                record, record.last_checked_at, record.last_checked_at + NJT_PERIOD_S
+            )
             record.next_trigger = TIMER
         return
     new = [run for run in runs if run not in record.evidence_seen]

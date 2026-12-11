@@ -701,8 +701,8 @@ def _checks_under_an_open_run(outcomes: list[str], *, cycle: bool, horizon: floa
             outcome,
             trigger="behind",
             ended_at=now,
-            error=None if outcome == "held_back" else "the reason",
-            content="candidate" if outcome == "held_back" else None,
+            error=None if outcome in ("held_back", "unchanged") else "the reason",
+            content={"held_back": "candidate", "refused": "another"}.get(outcome),
             counts={"trip_updates": None, "live": None, "candidate": None},
             rand=shortest,
             evidence=run,
@@ -738,6 +738,71 @@ def test_three_failed_checks_then_holds_of_one_candidate_are_the_bounds_worst_ca
         ["failed", "failed", "failed", "held_back"], cycle=False, horizon=86400.0
     )
     assert len(day) == 32
+
+
+@pytest.mark.parametrize("between", ["unchanged", "refused"])
+def test_a_hold_cleared_between_its_checks_begins_its_rungs_again_as_ruled(between):
+    """The second adversarial round's F6, pinned and left for a ruling: a hold of one
+    candidate cleared between its checks, by `unchanged` (getGTFS serving the live
+    publication in turn) or by a refusal of another content, begins its rungs again at each
+    hold, as Step 1's rule and item 4 have it ("returns to the first only where the hold is
+    cleared"). Under an open run that reads 15 in the first 6 h and 49 in 24 h, the pace of a
+    publisher serving two publications in turn, like the bound's last row."""
+    six_h = _checks_under_an_open_run(["held_back", between], cycle=True, horizon=21600.0)
+    assert len(six_h) == 15
+    day = _checks_under_an_open_run(["held_back", between], cycle=True, horizon=86400.0)
+    assert len(day) == 49
+
+
+def _neither_hold(record, *, ended_at: float) -> None:
+    """A check that ended held back because neither decode could judge (Q21's bounded hold)."""
+    static_refresh.finish(
+        record,
+        "held_back",
+        trigger="timer",
+        ended_at=ended_at,
+        error=static_refresh.TRAINS_NOT_ON_IT,
+        content="candidate",
+        counts={"trip_updates": None, "live": None, "candidate": None},
+        neither_could_judge=True,
+        rand=mid,
+    )
+
+
+def test_a_check_that_keeps_the_bounded_hold_waits_no_later_than_its_bound():
+    """The second adversarial round's F7: while neither decode can judge, the hold promotes
+    one period from its start (Q21). A failed check, or a refusal of the same content, before
+    that bound waits no later than it, with a run open or not, and so does the timer the
+    evidence falls back to; one that ends at or after the bound keeps its own wait, so a
+    transfer failing there is not retried at once. A hold the live decode judged has no such
+    bound, and a cleared hold leaves none behind."""
+    bound = T + 21600
+    record = after_a_timer_check()
+    _neither_hold(record, ended_at=T)
+    assert record.next_check_at == T + 600
+    _ended(record, "failed", ended_at=T + 20460)
+    assert (record.next_check_at, record.next_trigger) == (bound, "timer")
+    _ended(record, "refused", ended_at=T + 20500, content="candidate")
+    assert record.next_check_at == bound
+    run = Evidence(behind=behind(T + 20000))
+    _ended(record, "failed", ended_at=T + 21000, evidence=run)
+    assert (record.next_check_at, record.on_evidence) == (bound, True)
+    respond(record, NO_EVIDENCE, now=T + 21100)
+    assert (record.next_check_at, record.next_trigger) == (bound, "timer")
+    _ended(record, "failed", ended_at=T + 21700)
+    assert record.next_check_at == T + 21700 + 21600, "at the bound: its own wait, no loop"
+
+    record = after_a_timer_check()
+    _ended(record, "held_back", ended_at=T, content="candidate")
+    _ended(record, "failed", ended_at=T + 20460)
+    assert record.next_check_at == T + 20460 + 21600, "a judged hold has no bound"
+
+    record = after_a_timer_check()
+    _neither_hold(record, ended_at=T)
+    _ended(record, "unchanged", ended_at=T + 1000)
+    assert record.held_neither is False
+    _ended(record, "failed", ended_at=T + 20460)
+    assert record.next_check_at == T + 20460 + 21600
 
 
 def test_a_run_that_starts_on_the_rungs_or_with_an_ask_pending_asks_nothing_more():

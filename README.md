@@ -991,19 +991,21 @@ quarter of those that could be checked carrying a number other than the one the 
 gives their trip; the MISS run, five or more trip updates not marked ADDED whose trip id the
 schedule lacks, ten percent or more of those running (2026-11-03's shape, when the ids
 overlapped the held ones nowhere and nothing mismatched); and the stop run, five or more
-trips calling at a stop id the held table lacks, or a quarter or more of the measured pairs
-of calls faster than 250 km/h under its places. `/api/status`'s `njt_evidence` names which
-(`raised_by`) and when each run began. Riders are shown the trains' own words meanwhile,
-and a train the schedule cannot speak for that the stop witness marks reads its line and
-number rather than a station the held table names. The refresh is what loads the current
-schedule: the start of each run triggers a check at once, and the rungs follow while any
-holds. A Redeploy is not the cure; the contract monitor's `production:njt-schedule` `FAIL`
-is what licenses one (the runbook below). It never gates: the probe that could refuse a
+trips calling at a stop id the held table lacks, or five or more measured pairs of calls
+faster than 250 km/h under its places making a quarter or more of the measured pairs.
+`/api/status`'s `njt_evidence` names which (`raised_by`) and when each run began. Riders are
+shown the trains' own words meanwhile, and a train the schedule cannot speak for that the
+stop witness marks reads its line and number rather than a station the held table names.
+The refresh is what loads the current schedule: the start of each run triggers a check at
+once, and the rungs follow while any holds. A Redeploy is not the cure; the contract
+monitor's `production:njt-schedule` `FAIL` is what licenses one (the runbook below). It
+never gates: the probe that could refuse a
 build is answered by the process that has just loaded it. A failed poll neither starts,
 lengthens nor clears a run, and nor does a decode too thin to say (for the behind run fewer
 than five trips to check, or fewer than five contradictions making up a quarter or more;
 for the MISS run any decode that checks fewer than five or counts a miss; for the stop run
-any decode that measures no pair or calls at an absent stop), so the code stands through an
+any decode that measures no pair, calls at an absent stop, or is at or past a quarter on
+fewer than five fast pairs), so the code stands through an
 outage and a quiet night until a decode says otherwise. `/api/status`'s `njt_feeds` carries
 the counts behind it for the last decode, each kind its own: `joined`, `checked` (joined,
 with a train number on both sides to compare), `number_mismatches`, `no_identity` and
@@ -1611,22 +1613,37 @@ row (Claude's pass on PR #165, item 2): the MISS witness past the app's threshol
 more trip updates not marked ADDED whose trip id the schedule lacks, a tenth or more of those
 running), or the stop witness past it (five or more trips calling at a stop id the held table
 lacks, or five or more measured pairs faster than 250 km/h making a quarter or more), each set
-beside this run's own read of the same feed against the schedule it downloaded. This run under
-the trigger (fewer than three such misses; for the stop witness the threshold again) is a
-`FAIL`, "the refresh did not take", naming the witness, both sides' counts and what the
-refresh last did, and it licenses the Redeploy as the first arm's `FAIL` does. Both sides past
-is a `WARN` (NJ Transit at odds with itself), and so are a download the app's gate refuses and
-a run with nothing to set beside it. It is what sees 2026-11-03's shapes, trip ids or stop ids
-the held schedule lacks, which the mismatch count alone passes or warns on and never fails.
-Witness counts that are absent, null or unreadable (a release before Step 2, a failed poll, a
-witness fault) change nothing, and the arm holds no reading of its own: the runbook's void
-clause covers a `FAIL` read in the minute before production's own check promotes. The line's
-verdict is the worse of the two arms'. Every `FAIL` that licenses the Redeploy ends with when
-this run's NJ Transit download completed and production's `generation.promoted_at`, the two
-values that clause is read from. A fault in production's witnesses (`njt_feeds.witness_error`)
-turns a `PASS` into a `WARN` and says what it cost: "could not count" means no count was made
-and the MISS and stop runs are not moving; "could not withhold" means the counts were made and
-the runs moved, and the last-stop names the stop witness marks were not withheld, so a refuted
+beside this run's own read of the same feed against the schedule it downloaded, read against
+the stops a generation of that schedule serves (the ones a scheduled trip calls at), the table
+production's witnesses read. It first asks of this run's decode what the first arm asks: one
+that checked too few trips, or less than half of what it joined, is nothing to set beside
+production, and one that disagrees with its own schedule is NJ Transit at odds with itself,
+each a `WARN` for every witness production is past; only beside a clean decode is a witness
+read. This run under it (fewer than three such misses; for the stop witness, a read that
+would end a stop run in the app: no trip at an absent stop id, and under a quarter of at least
+one measured pair fast) is a `FAIL`, "the refresh did not take", naming the witness, both
+sides' counts and what the refresh last did, and it licenses the Redeploy as the first arm's
+`FAIL` does. Both sides past is a `WARN` (NJ Transit at odds with itself), and so are a
+download the app's gate refuses and a run with nothing to set beside it, which includes a stop
+witness of this run's that cannot say (a trip at an absent stop id, no measured pair, or a
+quarter or more on fewer than five fast pairs) and witnesses of this run's that could not read
+the feed, whose fault's type `njt-realtime` names in a `WARN` too. It is what sees
+2026-11-03's shapes, trip ids or stop ids the held schedule lacks, which the mismatch count
+alone passes or warns on and never fails. Witness counts that are absent, null or unreadable
+(a release before Step 2, a failed poll, a witness fault) change nothing, and the arm holds no
+reading of its own: the runbook's void clause covers a `FAIL` read in the minute before
+production's own check promotes. The line's verdict is the worse of the two arms'. Every
+`FAIL` that licenses the Redeploy ends with when this run's NJ Transit download completed and
+production's `generation.promoted_at`, the two values that clause is read from, the first with
+its fraction dropped and the second rounded up to the next second, so a promotion after the
+download never prints at or before it. Either arm's `FAIL` is instead a `WARN` that licenses
+nothing where production's counts were decoded under another generation than the one it now
+holds (`njt_feeds.generation` beside `static_archives.njt.generation.content`, a swap since
+its last poll): read again after the next poll. A fault in production's witnesses
+(`njt_feeds.witness_error`) turns a `PASS` into a `WARN` and says what it cost: "could not
+count" means no count was made and the MISS and stop runs are not moving; "could not
+withhold" means the counts were made and the runs moved, and the last-stop names the stop
+witness marks were not withheld, so a refuted
 or unjoined train may still carry the held table's name.
 
 A degraded alert system stays a `WARN` while the backend is still carrying its

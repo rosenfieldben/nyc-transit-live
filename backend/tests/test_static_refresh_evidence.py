@@ -587,6 +587,27 @@ def test_a_held_back_timer_check_that_ends_with_none_returns_to_the_first_rung()
     assert record.evidence_due == T + 30050, "a run's start is a check at once again"
 
 
+def test_a_run_that_starts_during_a_held_back_check_is_answered_by_it():
+    """Condition 7 where the ladder does not cover it: a hold whose own rung has climbed to
+    the ceiling, 60 minutes, while the evidence's ladder stands at its first step. A run that
+    starts while that check is in flight is answered by it, read at its end, so the next
+    check is the hold's rung; were it not marked answered, it would buy a check at the
+    evidence's next rung, 20 minutes on, a second check for evidence that arrived during
+    the first (mutation C7)."""
+    record = after_a_timer_check()
+    end = T + 10
+    for _ in range(3):
+        _hold(record, NO_EVIDENCE, trigger="timer", ended_at=end)
+        end = record.next_check_at
+    assert (record.held_rung, record.evidence_rung) == (3, 0)
+    started = Evidence(behind=behind(end - 5))
+    _hold(record, started, trigger="timer", ended_at=end)
+    assert record.next_check_at == end + 3600
+    respond(record, started, now=end + 1)
+    assert (record.evidence_due, record.evidence_trigger) == (None, None)
+    assert record.next_check_at == end + 3600
+
+
 def test_a_usage_limit_refusal_and_a_promotion_spend_no_rung():
     """Q2: a usage-limit refusal climbs no rungs, evidence or not, and a promotion is the end
     a run under the new generation takes its next rung from (3.2): neither moves the index."""

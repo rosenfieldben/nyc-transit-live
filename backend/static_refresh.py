@@ -517,7 +517,15 @@ def _held_bound(record: ArchiveRefresh, ended_at: float, at: float) -> float:
     one late failed transfer pushed the bounded promotion up to a period past Q21's bound.
     Only a check that ends BEFORE the bound is pulled back to it: one that ends at or after
     it keeps its own wait, so a transfer failing at the bound is not retried at once in a
-    loop."""
+    loop.
+
+    NOT A USAGE-LIMIT REFUSAL (Claude's second pass on PR #165, item 3). The bound's
+    promotion needs a download, and getGTFS has just refused one: Q2 has such a check wait a
+    whole period, and the check after that wait is past the bound and promotes, as the
+    worker's own bound has it. `record.usage_limited` is the last check's, which finish
+    writes before it asks here and respond_to_evidence reads after."""
+    if record.usage_limited:
+        return at
     if record.held_neither and record.held_back_since is not None:
         bound = record.held_back_since + NJT_PERIOD_S
         if ended_at < bound:

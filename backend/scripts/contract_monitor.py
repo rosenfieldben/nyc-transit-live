@@ -2617,9 +2617,10 @@ def _njt_static(
     url: str | None = None,
     tz=None,
     clock: Callable[[], float] | None = None,
-) -> tuple[Result, dict | None, bool, float | None]:
-    """check_njt_static's two, plus whether the APP'S GATE refused the publication, and when
-    this run's download of it completed, or None when no archive was downloaded.
+) -> tuple[Result, dict | None, bool, float | None, str | None]:
+    """check_njt_static's two, plus whether the APP'S GATE refused the publication, when
+    this run's download of it completed, or None when no archive was downloaded, and the
+    download's content digest, or None when there was no download or zipfile cannot open it.
 
     THE THIRD IS FOR production:njt-schedule, which must not ask for a redeploy onto an
     archive the app would not load. It is not "did this check FAIL": the identity check and
@@ -2630,6 +2631,11 @@ def _njt_static(
     and the run printed no time for it, so the FAIL prints this beside production's
     generation.promoted_at. `clock` is read once, as soon as the archive's response is in
     hand; main() hands it the wall clock.
+
+    THE FIFTH IS FOR production:njt-schedule too (Claude's second pass on PR #165, item 2):
+    archive_content_digest of the bytes the fetcher returned, the function archive_identity
+    calls for the `content` this line prints and static_shared.archive_identity calls for
+    the generation.content production publishes, so equal digests mean one publication.
     """
     creds = _njt_credentials(username, password)
     if creds is None:
@@ -2642,6 +2648,7 @@ def _njt_static(
             None,
             False,
             None,
+            None,
         )
     username, password = creds
     tz = tz if tz is not None else feeds.NYC_TZ
@@ -2651,11 +2658,11 @@ def _njt_static(
     minter = token if token is not None else _NjtToken(fetch, mint_url, username, password)
     minted_token, mint_detail = minter.get()
     if minted_token is None:
-        return Result("njt-static", FAIL, mint_detail), None, False, None
+        return Result("njt-static", FAIL, mint_detail), None, False, None, None
 
     res, detail = _fetch_retrying(fetch, data_url, sleep, files={"token": minted_token})
     if res is None:
-        return Result("njt-static", FAIL, f"unreachable ({detail})"), None, False, None
+        return Result("njt-static", FAIL, f"unreachable ({detail})"), None, False, None, None
     # WHEN THE DOWNLOAD COMPLETED, read before anything else is done with the bytes, so the
     # time is the response's and not the gate's or the parser's. WITHOUT A CLOCK IT IS `now`,
     # the run's own instant: a caller that injects none (every test that predates item 5)
@@ -2663,8 +2670,11 @@ def _njt_static(
     # read as after the download, which voids the licence rather than grants it.
     downloaded_at = clock() if clock is not None else now
     # WHAT THIS RUN DOWNLOADED ON ITS ONE TOKEN (_njt_downloaded), read from the bytes and
-    # headers already in hand: no second token, no second download, no mint.
+    # headers already in hand: no second token, no second download, no mint. Its content
+    # digest is taken apart for production:njt-schedule, by the same function from the same
+    # bytes, rather than parsed back out of the printed identity.
     downloaded = _njt_downloaded(res.content, res.headers)
+    content = archive_content_digest(res.content)
     # A 200 is not proof of authorization here: the probe's invalid-token response
     # IS an HTTP 500, so _fetch_retrying would have reported it as an ordinary
     # unreachable above. Reaching this line means the token was accepted.
@@ -2690,7 +2700,7 @@ def _njt_static(
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "NJ Transit")
         result = Result("njt-static", FAIL, unparseable, _identity_of(downloaded))
-        return result, None, refusal is not None, downloaded_at
+        return result, None, refusal is not None, downloaded_at, content
 
     statuses: list[str] = []
     details: list[str] = []
@@ -2809,9 +2819,10 @@ def _njt_static(
             parsed,
             False,
             downloaded_at,
+            content,
         )
     result = Result("njt-static", _worst(statuses), "; ".join(details), _identity_of(downloaded))
-    return result, parsed, refusal is not None, downloaded_at
+    return result, parsed, refusal is not None, downloaded_at, content
 
 
 def _njt_served_stops(parsed: dict) -> dict[str, dict]:
@@ -3644,6 +3655,7 @@ def check_production(
     upstream_njt_witness: njt_feed.WitnessCounts | None = None,
     upstream_njt_witness_fault: str | None = None,
     upstream_njt_downloaded_at: float | None = None,
+    upstream_njt_content: str | None = None,
 ) -> list[Result]:
     """The production section's lines, _production's Result list: what each line is, and
     why, is said there."""
@@ -3661,6 +3673,7 @@ def check_production(
         upstream_njt_witness=upstream_njt_witness,
         upstream_njt_witness_fault=upstream_njt_witness_fault,
         upstream_njt_downloaded_at=upstream_njt_downloaded_at,
+        upstream_njt_content=upstream_njt_content,
     )[0]
 
 
@@ -3679,6 +3692,7 @@ def _production(
     upstream_njt_witness: njt_feed.WitnessCounts | None = None,
     upstream_njt_witness_fault: str | None = None,
     upstream_njt_downloaded_at: float | None = None,
+    upstream_njt_content: str | None = None,
 ) -> tuple[list[Result], HealthReading | None]:
     """The live deployment via MONITOR_STATUS_URL (either form, see
     _resolve_status_url). Returns a line each for: reachability (FAIL on
@@ -3701,8 +3715,8 @@ def _production(
     `upstream_njt_identity`, and for the same reason, with whether the app's gate refused
     the archive it was decoded against, the two witnesses' counts over the same body
     (`upstream_njt_witness`), the type of any fault that kept them from reading it
-    (`upstream_njt_witness_fault`) and when that archive's download completed
-    (`upstream_njt_downloaded_at`).
+    (`upstream_njt_witness_fault`), when that archive's download completed
+    (`upstream_njt_downloaded_at`) and its content digest (`upstream_njt_content`).
 
     THE /healthz AND served_at LINES ARE F1. Before them this section read one
     endpoint once, which let it tell that production was DEAD but never that it was
@@ -3900,6 +3914,7 @@ def _production(
             own=upstream_njt_witness,
             own_fault=upstream_njt_witness_fault,
             downloaded_at=upstream_njt_downloaded_at,
+            content=upstream_njt_content,
         )
     )
     # F1. Both of these probe the deployment AGAIN, after every judgement above has
@@ -4250,6 +4265,7 @@ def _check_production_njt_schedule(
     own: njt_feed.WitnessCounts | None = None,
     own_fault: str | None = None,
     downloaded_at: float | None = None,
+    content: str | None = None,
 ) -> Result:
     """production:njt-schedule: the worse of its two arms' verdicts, the mismatch count's
     (_judge_production_njt_schedule) and the two witnesses' (_judge_production_witnesses),
@@ -4271,6 +4287,12 @@ def _check_production_njt_schedule(
     promotes the publication is covered by ruling 1's void clause, which every licensing
     FAIL prints the two instants for (_licence_times).
 
+    `content` IS THIS RUN'S DOWNLOAD'S DIGEST (Claude's second pass on PR #165, item 2), as
+    archive_identity computes the content njt-static prints, or None where there was no
+    download or zipfile could not open it. Equal to the content production holds, either
+    arm's FAIL is a WARN that licenses nothing (_one_publication), and every licensing FAIL
+    prints it beside production's, after the two instants.
+
     A WITNESS FAULT ALARMS NOWHERE ELSE (Release 2, Step 2; the review round's F7). The app
     keeps it from costing a rider anything (njt_feeds.witness_error, condition 6), and so it
     raises no code; this line reads njt_feeds already, so it carries it: a PASS becomes a
@@ -4281,8 +4303,10 @@ def _check_production_njt_schedule(
     moved, and what failed is the rider's side: the last-stop names the stop witness marks
     were not withheld. Production's counts are published for the second, so the witness arm
     reads them."""
-    result = _judge_production_njt_schedule(data, fresh, refused, downloaded_at)
-    witnesses = _judge_production_witnesses(data, fresh, own, refused, downloaded_at, own_fault)
+    result = _judge_production_njt_schedule(data, fresh, refused, downloaded_at, content)
+    witnesses = _judge_production_witnesses(
+        data, fresh, own, refused, downloaded_at, own_fault, content
+    )
     if witnesses is not None:
         status, said_by_witnesses = witnesses
         result = Result(
@@ -4387,6 +4411,7 @@ def _judge_production_witnesses(
     refused: bool,
     downloaded_at: float | None,
     own_fault: str | None = None,
+    content: str | None = None,
 ) -> tuple[str, str] | None:
     """production:njt-schedule's witness arm (Claude's pass on PR #165, item 2): its verdict
     and its clauses, or None when it says nothing, which leaves the line as the mismatch arm
@@ -4425,10 +4450,27 @@ def _judge_production_witnesses(
         arm's words, since a redeploy would serve no NJ Transit;
       * this run under, and production's counts decoded under another generation than the
         one it holds (_counts_of_another_generation, F8): WARN, licensing nothing;
+      * this run under, and production holding the very publication this run downloaded
+        (_one_publication, Claude's second pass on PR #165, item 2): WARN, licensing
+        nothing, since the two reads differ by the feed's own movement between them;
+      * this run under, and the app's interlock holding this run's download back from
+        production (_interlock_would_hold, item 1: njt_feed.interlock_holds_back with
+        production's last decode as the live side and this run's as the candidate): WARN,
+        licensing nothing, saying so with both sides' missed, since a Redeploy would load
+        the publication the worker keeps out. Where production's checked and
+        number_mismatches are not two counts the rule cannot be asked, and that is a WARN
+        too;
       * this run under: FAIL, "the refresh did not take", naming the witness, both sides'
         counts and what the refresh last did (_refresh_did_not_take, or the old words
         against a production publishing none), licensing the README's Redeploy, with
-        _licence_times' two instants.
+        _licence_times' two instants and two contents.
+
+    The four rows before the FAIL are asked in that order, the first that applies naming
+    itself (item 2). THE LICENCE NEVER CONTRADICTS THE INTERLOCK (item 1): reproduced by
+    Claude, production one stop id short of the committed schedule (86 joined, 86 checked, 0
+    mismatches, 0 missed, 42 trips at the absent id) beside downloads restoring the stop and
+    lacking 0, 1, 2, 3 or 81 of the feed's trip ids read FAIL five times, while the worker
+    held the last two back. The MISS witness's own read is ruling B's (item 6, at `reads`).
 
     Each row is one clause naming every witness that reads so; the arm's verdict is the
     worst of them. A fault in this run's own witness read never crashes the run."""
@@ -4469,7 +4511,7 @@ def _judge_production_witnesses(
             if own_fault is not None
             else "its own witnesses read nothing"
         )
-    if own is None or why is not None:
+    if fresh is None or own is None or why is not None:
         named = " and ".join(name(prod, None) for _, name in past)
         return WARN, (
             f"production past the code's threshold by {named}; this run has nothing to set "
@@ -4477,11 +4519,16 @@ def _judge_production_witnesses(
             "Transit is at odds with itself"
         )
     reads = {
-        # THE MISS WITNESS STAYS AS RULED: under its trigger is under (item 2's words, "this
-        # run under the trigger"). The second review round's F3 asks the same of it as of the
-        # stop witness below, a read under the trigger that would not end a MISS run in the
-        # app (miss_run: one or two misses, or a decode that cannot judge); that half is left
-        # for a ruling, since the ruling's words say otherwise.
+        # THE MISS WITNESS AS RULED: under its trigger is under (ruling B on the second review
+        # round's F3, kept; Claude's second pass on PR #165, item 6). One or two misses on a
+        # clean decode is a measurement, where each of the stop witness's cannot-say cases
+        # below is no measurement or a sign against the download itself; a process started on
+        # that download starts no MISS run and cannot meet the code. And production at five or
+        # more against this run's two or fewer is the interlock's own margin of three in the
+        # download's favour, which item 1 asks outright below. So this run at three or more is
+        # NJ Transit at odds with itself (WARN); at two or fewer, with production past the
+        # code, it can license; and the interlock withholds the licence wherever this run
+        # misses three more than production.
         "miss": _OWN_PAST if own.missed >= njt_feed.MISS_RUN_MIN else _OWN_UNDER,
         "stop": _own_stop_read(own),
     }
@@ -4504,6 +4551,11 @@ def _judge_production_witnesses(
             "NJ Transit's realtime feed is at odds with its own schedule, so a redeploy would "
             f"load a schedule the trains are not on either: {at_odds}"
         )
+    # THE ROWS THAT TURN THIS ARM'S FAIL INTO A WARN, in item 2's order (Claude's second pass on
+    # PR #165), the first that applies naming itself; each licenses nothing. The interlock is
+    # asked last, of production's last decode as the live side and this run's as the
+    # candidate, so this arm never licenses a Redeploy onto a download the app would hold back.
+    holds = _interlock_would_hold(data, prod, fresh, own) if under else False
     if under and refused:
         verdicts.append(WARN)
         clauses.append(
@@ -4517,10 +4569,31 @@ def _judge_production_witnesses(
             "production's last poll read its schedule as not the one NJ Transit's trains run "
             f"to, by {under}, but {_ANOTHER_GENERATION}"
         )
+    elif under and content is not None and _one_publication(data, content):
+        verdicts.append(WARN)
+        clauses.append(
+            "production's last poll read its schedule as not the one NJ Transit's trains run "
+            f"to, by {under}, but {_same_publication(content)}"
+        )
+    elif under and holds is None:
+        verdicts.append(WARN)
+        clauses.append(
+            f"production's schedule is not the one NJ Transit's trains run to, by {under}, but "
+            "njt_feeds' checked and number_mismatches are not two counts, so the app's "
+            "interlock cannot be asked of this run's download: licensing nothing"
+        )
+    elif under and holds:
+        verdicts.append(WARN)
+        clauses.append(
+            f"production's schedule is not the one NJ Transit's trains run to, by {under}, but "
+            "the app's interlock would hold this run's download back (missed: "
+            f"{prod.missed} in production's last decode, {own.missed} in this run's), so a "
+            "redeploy would load a publication the app keeps out: licensing nothing"
+        )
     elif under:
         verdicts.append(FAIL)
         took = _refresh_did_not_take(data)
-        times = _licence_times(data, downloaded_at)
+        times = _licence_times(data, downloaded_at, content)
         if took is None:
             clauses.append(
                 f"production's schedule is not the one NJ Transit's trains run to, by {under}: "
@@ -4533,6 +4606,43 @@ def _judge_production_witnesses(
                 f"Redeploy; {times}"
             )
     return _worst(verdicts), "; ".join(clauses)
+
+
+def _interlock_would_hold(
+    data: dict,
+    prod: njt_feed.WitnessCounts,
+    fresh: njt_feed.IdentityReport,
+    own: njt_feed.WitnessCounts,
+) -> bool | None:
+    """Whether the app's interlock would hold this run's download back from production
+    (Claude's second pass on PR #165, item 1): njt_feed.interlock_holds_back ITSELF, never a
+    copy of its rule, asked of production's last decode as the live side (njt_feeds' checked
+    and number_mismatches, and its witnesses' missed) and this run's own decode of its
+    download as the candidate (its checked and mismatches, and its witnesses' missed).
+
+    WHY THE WITNESS ARM ASKS IT. The worker promotes a download only where the rule does not
+    hold it back, and a cold start has no interlock (the README's runbook), so a licence the
+    rule contradicts sends a Redeploy onto the very publication the worker would keep out.
+    Reproduced by Claude: production one stop id short (42 trips at it, 0 missed) beside a
+    download lacking three of the feed's trip ids read FAIL, and the worker held that
+    download back.
+
+    None where production's checked and number_mismatches are not two counts (the mismatch
+    arm's own test of them): the rule cannot be asked, and a licence it might contradict is
+    not issued."""
+    health = data.get("njt_feeds")
+    checked = health.get("checked") if isinstance(health, dict) else None
+    mismatches = health.get("number_mismatches") if isinstance(health, dict) else None
+    if not (_is_count(checked) and _is_count(mismatches) and mismatches <= checked):
+        return None
+    return njt_feed.interlock_holds_back(
+        live_checked=checked,
+        live_mismatches=mismatches,
+        live_missed=prod.missed,
+        candidate_checked=fresh.checked,
+        candidate_mismatches=fresh.counts()["number_mismatches"],
+        candidate_missed=own.missed,
+    )
 
 
 # This run's own read of one witness, set beside production's past it.
@@ -4571,6 +4681,19 @@ _ANOTHER_GENERATION = (
 )
 
 
+def _same_publication(content: str) -> str:
+    """What a licensing FAIL from either arm says instead where production holds the
+    publication this run downloaded (_one_publication), naming it by the first 16 hex digits
+    of this run's own digest, which is equal to production's and computed here, so it is
+    printed as it is."""
+    return (
+        f"production holds the publication this run downloaded (content "
+        f"{content[:_CONTENT_PRINTED]}), so the two reads differ by the feed's own movement "
+        "between them and a redeploy would load the schedule production already holds: "
+        "licensing nothing"
+    )
+
+
 def _counts_of_another_generation(data: dict) -> bool:
     """Whether production's NJ Transit counts were decoded under another generation than the
     one it holds (the second review round's F8): njt_feeds.generation, the content digest the
@@ -4586,10 +4709,8 @@ def _counts_of_another_generation(data: dict) -> bool:
     poll) changes nothing: there is nothing to compare."""
     health = data.get("njt_feeds")
     decoded_under = health.get("generation") if isinstance(health, dict) else None
-    archives = data.get("static_archives")
-    entry = archives.get("njt") if isinstance(archives, dict) else None
-    generation = entry.get("generation") if isinstance(entry, dict) else None
-    holds = generation.get("content") if isinstance(generation, dict) else None
+    generation = _held_generation(data)
+    holds = generation.get("content") if generation is not None else None
     return isinstance(decoded_under, str) and isinstance(holds, str) and decoded_under != holds
 
 
@@ -4598,6 +4719,7 @@ def _judge_production_njt_schedule(
     fresh: njt_feed.IdentityReport | None,
     refused: bool = False,
     downloaded_at: float | None = None,
+    content: str | None = None,
 ) -> Result:
     """Is the NJ Transit schedule the deployment holds the one its trains are running?
 
@@ -4626,6 +4748,11 @@ def _judge_production_njt_schedule(
       * that FAIL's case, with production's counts decoded under another generation than
         the one it now holds (_counts_of_another_generation, the second review round's F8):
         WARN, licensing nothing, since the counts describe a schedule it no longer holds.
+      * that FAIL's case, with production holding the very publication this run downloaded
+        (_one_publication: this run's content digest equal to static_archives.njt.
+        generation.content; Claude's second pass on PR #165, item 2): WARN, licensing
+        nothing, since the two reads differ by the feed's own movement between them and a
+        Redeploy would load the schedule production already holds.
       * production over it, this run's decode not clean: NJ Transit's realtime feed and its
         own schedule endpoint disagree (run 445's shape). Riders are read the trains' own
         words meanwhile, and a redeploy would load a schedule that disagrees too. WARN. The
@@ -4644,6 +4771,14 @@ def _judge_production_njt_schedule(
         minutes, which is a schedule without the trips, the 2026-11-03 shape.
       * production joining a full feed and able to check less than half of it: WARN, since
         a held schedule without its train numbers contradicts nothing whatever it says.
+
+    THE ROWS THAT TURN THE LICENSING FAIL INTO A WARN are asked in one order (Claude's second
+    pass on PR #165, item 2), the first that applies naming itself: the app's gate refuses
+    the download, production's counts are of another generation, one publication on both
+    sides. The witness arm asks a fourth, the app's interlock (item 1); this arm need not,
+    and a test says why: its FAIL needs production behind, and the interlock holds nothing
+    back from a live generation that is behind. Every licensing FAIL ends with the two
+    instants and the two contents (_licence_times).
 
     NO HOLD OF ITS OWN. The app waits ten minutes before its /healthz code, because it has
     nothing to compare against and upstream's two surfaces do not move at one instant; this
@@ -4742,8 +4877,19 @@ def _judge_production_njt_schedule(
             "production's last poll read its schedule as behind NJ Transit's publication "
             f"({summary}; {beside}), but {_ANOTHER_GENERATION}",
         )
+    if content is not None and _one_publication(data, content):
+        return Result(
+            name,
+            WARN,
+            "production's last poll read its schedule as behind NJ Transit's publication "
+            f"({summary}; {beside}), but {_same_publication(content)}",
+        )
+    # NO INTERLOCK ROW HERE (Claude's second pass on PR #165, item 1 (c)): this FAIL needs
+    # production behind (schedule_behind above), and the interlock holds nothing back from a
+    # live generation that is behind (njt_feed.interlock_holds_back, Step 1's rule), so asked
+    # here it would read False whatever either side missed.
     took = _refresh_did_not_take(data)
-    times = _licence_times(data, downloaded_at)
+    times = _licence_times(data, downloaded_at, content)
     if took is None:
         return Result(
             name,
@@ -4794,22 +4940,28 @@ def _refresh_did_not_take(data: dict) -> str | None:
 
 def _utc_second(value: object, *, up: bool = False) -> str | None:
     """An instant as UTC to the second, as this line prints every time, its fraction dropped,
-    or with `up` rounded up to the next whole second where it has one; None where it is no
-    finite number (_finite) or one no calendar holds (fromtimestamp's three refusals)."""
+    or with `up` rounded up to the next whole second where it has one, in each case before it
+    is converted; None where it is no finite number (_finite) or one no calendar holds
+    (fromtimestamp's three refusals)."""
     at = _finite(value)
     if at is None:
         return None
-    if up:
-        # Floor division of the negation, negated: the next whole second, and a whole second
-        # unchanged, with no call into math (audit F09 pins every finite check by file).
-        at = -(-at // 1)
+    # THE WHOLE SECOND FIRST, THEN THE CALENDAR (Claude's second pass on PR #165, item 4).
+    # fromtimestamp rounds a float's fraction to the microsecond, so a fraction within half a
+    # microsecond of the next second carried a floored instant up a whole second:
+    # 1796870310.9999998 printed 02:38:31, the second a promotion at 1796870311.0 prints, and
+    # a promotion after the download read as in the same second. Floor division (of the
+    # negation, negated, for `up`) is exact on a float, and int() of its result is exact, so
+    # fromtimestamp is handed a whole number it has no fraction of to round; and with no call
+    # into math, since audit F09 pins every finite check by file.
+    second = int(-(-at // 1) if up else at // 1)
     try:
-        return datetime.fromtimestamp(at, tz=UTC).isoformat(timespec="seconds")
+        return datetime.fromtimestamp(second, tz=UTC).isoformat(timespec="seconds")
     except (OverflowError, OSError, ValueError):
         return None
 
 
-def _licence_times(data: dict, downloaded_at: float | None) -> str:
+def _licence_times(data: dict, downloaded_at: float | None, content: str | None = None) -> str:
     """The two instants ruling 1's void clause is read from, for every FAIL on
     production:njt-schedule that licenses the Redeploy (Claude's pass on PR #165, item 5):
     when this run's NJ Transit download completed, and production's
@@ -4819,6 +4971,16 @@ def _licence_times(data: dict, downloaded_at: float | None) -> str:
     generation, or a null) and "unreadable" where it carries something that is no instant;
     this run's is "not recorded" where its caller handed none.
 
+    AND THE TWO CONTENTS BESIDE THEM (Claude's second pass on PR #165, item 2): this run's
+    download's content digest (`content`, as archive_identity computes it) and production's
+    static_archives.njt.generation.content, the first 16 hex digits of each. The runbook's
+    third void clause is read from the first (held_back_content equal to it), and the pair
+    says at a glance that the two sides hold different publications, which every licensing
+    FAIL now needs (_one_publication). Production's is "not published" where the payload
+    carries none and "unreadable" where it is not text opening with 16 lowercase hex digits:
+    it is the wire's text, and the job summary renders markdown. This run's is "not
+    recorded" where its caller handed none.
+
     EACH ROUNDS TOWARD VOIDING THE LICENCE (the second review round's F9). The download's
     fraction is dropped, so it can only print earlier than it was, and a promotion with a
     fraction rounds UP to the next second, so it can only print later. Floored too, a
@@ -4827,15 +4989,53 @@ def _licence_times(data: dict, downloaded_at: float | None) -> str:
     it, and one in the same second as the download may print after it too, which voids a
     licence that stood: the side to err on."""
     downloaded = _utc_second(downloaded_at) or "not recorded"
+    generation = _held_generation(data)
+    value = generation.get("promoted_at") if generation is not None else None
+    promoted = "not published" if value is None else (_utc_second(value, up=True) or "unreadable")
+    held = generation.get("content") if generation is not None else None
+    if held is None:
+        holds = "not published"
+    elif isinstance(held, str) and _CONTENT_PREFIX_RE.match(held):
+        holds = held[:_CONTENT_PRINTED]
+    else:
+        holds = "unreadable"
+    own = content[:_CONTENT_PRINTED] if content is not None else "not recorded"
+    return (
+        f"this run's NJ Transit download completed at {downloaded} and production's "
+        f"generation was promoted at {promoted}; the download's content is {own} and the "
+        f"generation's is {holds}"
+    )
+
+
+# How much of a content digest a licensing FAIL prints, and what production's must open with
+# to be printed: 16 lowercase hex digits, 64 bits, ample to tell two publications apart by
+# eye. \A, not ^ with $: only the opening is asked, and \A cannot match after a newline.
+_CONTENT_PRINTED = 16
+_CONTENT_PREFIX_RE = re.compile(r"\A[0-9a-f]{16}")
+
+
+def _held_generation(data: dict) -> dict | None:
+    """static_archives.njt.generation, the generation production holds, or None where the
+    payload carries none as an object (a release before Step 1, a null, anything else)."""
     archives = data.get("static_archives")
     entry = archives.get("njt") if isinstance(archives, dict) else None
     generation = entry.get("generation") if isinstance(entry, dict) else None
-    value = generation.get("promoted_at") if isinstance(generation, dict) else None
-    promoted = "not published" if value is None else (_utc_second(value, up=True) or "unreadable")
-    return (
-        f"this run's NJ Transit download completed at {downloaded} and production's "
-        f"generation was promoted at {promoted}"
-    )
+    return generation if isinstance(generation, dict) else None
+
+
+def _one_publication(data: dict, content: str | None) -> bool:
+    """Whether production holds the publication this run downloaded (Claude's second pass on
+    PR #165, item 2): this run's download's content digest and production's
+    static_archives.njt.generation.content, both text and equal.
+
+    WHY IT LICENSES NOTHING. The two sides then read one schedule, so a FAIL between them is
+    the feed's own movement between production's last poll and this run's read (six event
+    trains in production's sample and gone a moment later), not a schedule the refresh did
+    not take, and a Redeploy would spend a mint to load the schedule production already
+    holds. Either absent, null or not text changes nothing: there is nothing to compare."""
+    generation = _held_generation(data)
+    held = generation.get("content") if generation is not None else None
+    return isinstance(content, str) and isinstance(held, str) and content == held
 
 
 # Route ids safe to print. The detail string below is written to the run log AND to
@@ -5466,10 +5666,11 @@ def _run_all(
     )
     njt_archive_refused = False
     njt_downloaded_at: float | None = None
+    njt_content: str | None = None
     if mint_refused:
         njt_res, njt = _njt_mint_refused("njt-static", mint_reason), None
     else:
-        njt_res, njt, njt_archive_refused, njt_downloaded_at = _njt_static(
+        njt_res, njt, njt_archive_refused, njt_downloaded_at, njt_content = _njt_static(
             fetch,
             sleep,
             now,
@@ -5502,8 +5703,10 @@ def _run_all(
     # the archive it was decoded against goes with it, because a redeploy onto one the app
     # refuses would serve no NJ Transit at all. So do the two witnesses' counts over the
     # same body, which that line sets beside production's, the type of any fault that kept
-    # them from reading it, which that line names, and when the archive's download
-    # completed, which its FAIL prints for ruling 1's void clause.
+    # them from reading it, which that line names, when the archive's download completed,
+    # which its FAIL prints for ruling 1's void clause, and the archive's content digest,
+    # which says whether production holds that same publication (Claude's second pass on PR
+    # #165, item 2) and which its FAIL prints for the runbook's third void clause.
     njt_identity: njt_feed.IdentityReport | None = None
     njt_witness: njt_feed.WitnessCounts | None = None
     njt_witness_fault: str | None = None
@@ -5537,6 +5740,7 @@ def _run_all(
         upstream_njt_witness=njt_witness,
         upstream_njt_witness_fault=njt_witness_fault,
         upstream_njt_downloaded_at=njt_downloaded_at,
+        upstream_njt_content=njt_content,
     )
     results += production
     # Keyed by production's feed names, and only the two this run reads a content clock

@@ -107,6 +107,46 @@ def test_the_void_clause_is_read_from_the_two_instants_the_fail_prints():
     ) in runbook
 
 
+def test_a_hold_of_the_publication_the_fail_names_voids_the_licence():
+    """Claude's second pass on PR #165, item 2 (d): a third void clause, read immediately
+    before the Redeploy. Production's interlock holding back the very publication that run
+    downloaded means a cold start would load what the worker is keeping out, so
+    held_back_content beginning with the 16 hex digits the FAIL names voids the licence
+    (the field is the whole digest, the FAIL its first 16); the FAIL prints
+    that content after the two instants (test_contract_monitor pins it). And the sentence
+    that let the Redeploy go ahead "whether or not a hold is in force" now says only a hold of
+    another publication does not stop it."""
+    runbook = _runbook()
+    assert (
+        "After the two instants the `FAIL` prints two contents: the first 16 hex digits of that "
+        "run's download's content digest and of production's "
+        "`static_archives.njt.generation.content`."
+    ) in runbook
+    assert (
+        "A third clause voids the licence, read immediately before the Redeploy: "
+        "`static_archives.njt.held_back_content` beginning with the 16 hex digits the `FAIL` "
+        "names for that run's download voids it (production's interlock is holding that very "
+        "publication back; wait for the hold's next check)."
+    ) in runbook
+    assert (
+        "On the licence the Redeploy goes ahead whatever `last_check` reads, and a hold of "
+        "another publication does not stop it, but conditions 4 and 5 still apply"
+    ) in runbook
+    assert "whether or not a hold is in force" not in runbook
+
+
+def test_the_licence_says_what_turns_it_into_a_warn():
+    """Items 1 and 2 of Claude's second pass on PR #165, as the runbook's reader meets them:
+    the FAIL is never issued onto a publication production already holds, nor, by the second
+    arm, onto a download the app's interlock would hold back."""
+    runbook = _runbook()
+    assert (
+        "It shows too that production does not hold the publication the run downloaded and, "
+        "by the second arm, that the app's interlock would not hold that download back: either "
+        "is a `WARN` instead."
+    ) in runbook
+
+
 def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():
     """Ruling 2 ("Open at the build", item 10): NJ Transit's Redeploy and another archive's
     alike go in a day-one record that opens a docs-only close-out branch; "that merge's pull

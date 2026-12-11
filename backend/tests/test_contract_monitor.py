@@ -3263,21 +3263,34 @@ def _njt_feeds(checked, mismatches, nameless=0, repeated=0, **overrides):
 # truncated (Claude's pass on PR #165, item 5).
 _DOWNLOADED_AT = 1796870310.75
 
+# What every licensing FAIL ends with since Claude's second pass on PR #165, item 2 (b), where
+# the line is handed no content of this run's download (as _schedule_line hands none unless a
+# test says otherwise) and production publishes no generation.content: the two contents,
+# after the two instants.
+_NO_CONTENTS = "; the download's content is not recorded and the generation's is not published"
+
 # What every licensing FAIL ends with against a production that serves no generation's
 # promoted_at, as _status_json serves none: the two instants ruling 1's void clause is read
-# from (item 5).
+# from (item 5), and the two contents (the second pass's item 2 (b)).
 _TIMES_NOT_PUBLISHED = (
     "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-    "generation was promoted at not published"
+    "generation was promoted at not published" + _NO_CONTENTS
 )
 
 
 def _schedule_line(
-    fresh, *, own=None, refused=False, downloaded_at=_DOWNLOADED_AT, **status_overrides
+    fresh,
+    *,
+    own=None,
+    refused=False,
+    downloaded_at=_DOWNLOADED_AT,
+    content=None,
+    **status_overrides,
 ):
     """production:njt-schedule as check_production reads it, handed this run's own decode
     (`fresh`), its own witnesses' counts (`own`), whether the app's gate refused its
-    download, and when that download completed, as run_all hands them."""
+    download, when that download completed and its content digest (none unless a test says
+    otherwise), as run_all hands them."""
     results = cm.check_production(
         _healthy_prod(**status_overrides),
         NO_SLEEP,
@@ -3287,6 +3300,7 @@ def _schedule_line(
         upstream_njt_refused=refused,
         upstream_njt_witness=own,
         upstream_njt_downloaded_at=downloaded_at,
+        upstream_njt_content=content,
     )
     (line,) = [r for r in results if r.name == "production:njt-schedule"]
     return line
@@ -3340,7 +3354,8 @@ def test_production_behind_a_clean_decode_fails_and_says_redeploy():
         "(37 of 37 checked trips contradict the schedule's train number (38 joined, 0 with no "
         "identity, 0 repeated); 0 of 51 against the schedule this run downloaded); this run's "
         "NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-        "generation was promoted at not published"
+        "generation was promoted at not published; the download's content is not recorded and "
+        "the generation's is not published"
     )
 
 
@@ -3385,6 +3400,7 @@ def test_production_behind_with_the_refresh_published_says_the_refresh_did_not_t
         "the schedule's train number (38 joined, 0 with no identity, 0 repeated); 0 of 51 "
         "against the schedule this run downloaded); this run's NJ Transit download completed "
         "at 2026-12-10T02:38:30+00:00 and production's generation was promoted at not "
+        "published; the download's content is not recorded and the generation's is not "
         "published",
     )
     assert "redeploy (" not in line.detail
@@ -3496,20 +3512,25 @@ def test_the_refresh_did_not_take_names_only_what_it_can_read(fields, reads):
 
 
 @pytest.mark.parametrize(
-    "static_archives",
+    "static_archives,contents",
     [
-        {},
-        {"njt": None},
-        {"njt": "ready"},
-        {"subway": {"last_check": "unchanged"}},
-        # Release 1's entry: a generation, and no refresh fields at all.
-        {"njt": {"generation": {"content": "0f22be6c"}}},
-        {"njt": {"last_checked_at": _CHECKED_AT, "last_refresh_error": None}},
-        [],
+        ({}, _NO_CONTENTS),
+        ({"njt": None}, _NO_CONTENTS),
+        ({"njt": "ready"}, _NO_CONTENTS),
+        ({"subway": {"last_check": "unchanged"}}, _NO_CONTENTS),
+        # Release 1's entry: a generation, and no refresh fields at all. Its content is eight
+        # hex digits, short of the sixteen a FAIL prints, so it is unreadable (Claude's second
+        # pass on PR #165, item 2 (b)).
+        (
+            {"njt": {"generation": {"content": "0f22be6c"}}},
+            "; the download's content is not recorded and the generation's is unreadable",
+        ),
+        ({"njt": {"last_checked_at": _CHECKED_AT, "last_refresh_error": None}}, _NO_CONTENTS),
+        ([], _NO_CONTENTS),
     ],
     ids=["empty", "null", "text", "subway-only", "release-1", "no-last_check", "a-list"],
 )
-def test_a_production_without_refresh_fields_keeps_the_old_words(static_archives):
+def test_a_production_without_refresh_fields_keeps_the_old_words(static_archives, contents):
     """last_check is what says the refresh is there to have taken it. Without it the FAIL
     says what it said before Release 2, whose only remedy was a redeploy."""
     line = _incident_with(static_archives)
@@ -3517,7 +3538,8 @@ def test_a_production_without_refresh_fields_keeps_the_old_words(static_archives
         cm.FAIL,
         "production's schedule is behind NJ Transit's publication: redeploy "
         + _INCIDENT_TAIL
-        + _TIMES_NOT_PUBLISHED,
+        + "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
+        "production's generation was promoted at not published" + contents,
     )
 
 
@@ -4146,7 +4168,7 @@ def test_the_stop_stand_in_with_trip_ids_kept_fails_by_the_stop_witness(njt_held
         "reads last_check unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL "
         "licenses the README's Redeploy; this run's NJ Transit download completed at "
         "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
-        "2026-12-09T20:33:20+00:00",
+        "2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4198,7 +4220,7 @@ def test_the_stop_stand_in_with_trip_ids_replaced_fails_by_both_witnesses(njt_he
         "the schedule this run downloaded), and static_archives.njt reads last_check "
         "unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's "
         "Redeploy; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
-        "production's generation was promoted at 2026-12-09T20:33:20+00:00",
+        "production's generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4247,7 +4269,7 @@ _IN_STEP = (
             "schedule this run downloaded), and static_archives.njt reads last_check unchanged "
             "at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; "
             "this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
-            "production's generation was promoted at 2026-12-09T20:33:20+00:00",
+            "production's generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
             id="miss",
         ),
         # Two misses are under the trigger of three (MISS_RUN_MIN).
@@ -4260,7 +4282,7 @@ _IN_STEP = (
             "schedule this run downloaded), and static_archives.njt reads last_check unchanged "
             "at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; "
             "this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
-            "production's generation was promoted at 2026-12-09T20:33:20+00:00",
+            "production's generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
             id="miss-two-is-under-the-trigger",
         ),
         pytest.param(
@@ -4273,7 +4295,7 @@ _IN_STEP = (
             "last_check unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses "
             "the README's Redeploy; this run's NJ Transit download completed at "
             "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
-            "2026-12-09T20:33:20+00:00",
+            "2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
             id="stop",
         ),
         # Under a quarter of 1,130 measured pairs, and no trip at an absent stop id: the
@@ -4288,7 +4310,7 @@ _IN_STEP = (
             "last_check unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses "
             "the README's Redeploy; this run's NJ Transit download completed at "
             "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
-            "2026-12-09T20:33:20+00:00",
+            "2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
             id="stop-nine-of-forty-is-under-a-quarter",
         ),
     ],
@@ -4550,7 +4572,7 @@ def test_a_stop_witness_that_cannot_say_leaves_a_miss_witness_under_its_fail():
         "static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
         "error; this FAIL licenses the README's Redeploy; this run's NJ Transit download "
         "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted at "
-        "2026-12-09T20:33:20+00:00",
+        "2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4576,7 +4598,7 @@ def test_both_witnesses_judged_each_on_its_own_the_worse_wins():
         "downloaded), and static_archives.njt reads last_check unchanged at "
         "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
         "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-        "generation was promoted at 2026-12-09T20:33:20+00:00",
+        "generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4600,7 +4622,7 @@ def test_a_mismatch_arm_warn_beside_a_witness_fail_is_a_fail_with_both():
         "downloaded), and static_archives.njt reads last_check unchanged at "
         "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
         "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-        "generation was promoted at 2026-12-09T20:33:20+00:00",
+        "generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4621,7 +4643,8 @@ def test_a_mismatch_arm_fail_beside_a_witness_warn_is_a_fail_with_both():
         "the schedule's train number (38 joined, 0 with no identity, 0 repeated); 0 of 51 "
         "against the schedule this run downloaded); this run's NJ Transit download completed "
         "at 2026-12-10T02:38:30+00:00 and production's generation was promoted at "
-        "2026-12-09T20:33:20+00:00; NJ Transit's realtime feed is at odds with its own "
+        "2026-12-09T20:33:20+00:00; the download's content is not recorded and the "
+        "generation's is not published; NJ Transit's realtime feed is at odds with its own "
         "schedule, so a redeploy would load a schedule the trains are not on either: the MISS "
         "witness (86 of 90 running trains carry a trip id production's schedule lacks and are "
         "not marked ADDED; 3 of 90 against the schedule this run downloaded)",
@@ -4828,14 +4851,15 @@ def test_every_licensing_fail_prints_the_download_time_and_the_promotion(
 ):
     """Item 5: ruling 1 voids the licence where production promotes after the run's
     download, so every FAIL that licenses the Redeploy prints when this run's NJ Transit
-    download completed and production's generation.promoted_at, UTC to the second, last."""
+    download completed and production's generation.promoted_at, UTC to the second; and since
+    Claude's second pass on PR #165, item 2 (b), the two contents after them, last."""
     line = _schedule_line(
         fresh, own=_witness_counts(), njt_feeds=njt_feeds, static_archives=static_archives
     )
     assert (line.status, line.detail) == (
         cm.FAIL,
         detail + "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
-        "production's generation was promoted at 2026-12-09T20:33:20+00:00",
+        "production's generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4899,20 +4923,26 @@ def test_counts_of_another_generation_turn_the_witness_arms_fail_into_a_warn():
     )
 
 
+# What a licensing FAIL prints for the two contents where this run's is not handed and
+# production's is _holding's eight hex digits, short of the sixteen a FAIL prints (Claude's
+# second pass on PR #165, item 2 (b)).
+_HELD_UNREADABLE = "; the download's content is not recorded and the generation's is unreadable"
+
+
 @pytest.mark.parametrize(
-    "decoded_under,holds",
+    "decoded_under,holds,contents",
     [
-        ("0f22be6c", "0f22be6c"),
-        ("absent", "0f22be6c"),
-        ("0f22be6c", "absent"),
-        (None, "0f22be6c"),
-        ("0f22be6c", None),
-        (7, "0f22be6c"),
+        ("0f22be6c", "0f22be6c", _HELD_UNREADABLE),
+        ("absent", "0f22be6c", _HELD_UNREADABLE),
+        ("0f22be6c", "absent", _NO_CONTENTS),
+        (None, "0f22be6c", _HELD_UNREADABLE),
+        ("0f22be6c", None, _NO_CONTENTS),
+        (7, "0f22be6c", _HELD_UNREADABLE),
     ],
     ids=["same", "no-decoded-under", "no-content", "null-decoded-under", "null-content", "number"],
 )
 def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
-    decoded_under, holds
+    decoded_under, holds, contents
 ):
     """The same digest on both sides is the generation held; either one absent, null or not
     text (an older release, a failed poll) is nothing to compare. Each leaves both arms'
@@ -4926,7 +4956,7 @@ def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
         cm.FAIL,
         f"{_INCIDENT_LICENSES}; this run's NJ Transit download completed at "
         "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
-        "2026-12-09T20:33:20+00:00",
+        "2026-12-09T20:33:20+00:00" + contents,
     )
     witness = _schedule_line(
         _fresh(86),
@@ -4942,7 +4972,7 @@ def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
         "this run downloaded), and static_archives.njt reads last_check unchanged at "
         "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
         "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-        "generation was promoted at 2026-12-09T20:33:20+00:00",
+        "generation was promoted at 2026-12-09T20:33:20+00:00" + contents,
     )
 
 
@@ -4953,7 +4983,7 @@ def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
             {"promoted_at": _PROMOTED_AT},
             _DOWNLOADED_AT,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at 2026-12-09T20:33:20+00:00",
+            "at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
         ),
         # Production promoted after the download: printed as it reads, its fraction rounded
         # up, for the runbook's void clause to be read from, and the FAIL is the line's all
@@ -4962,32 +4992,35 @@ def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
             {"promoted_at": _DOWNLOADED_AT + 60.0},
             _DOWNLOADED_AT,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at 2026-12-10T02:39:31+00:00",
+            "at 2026-12-10T02:39:31+00:00" + _NO_CONTENTS,
         ),
         # Not published: no generation, a null one, no promoted_at, a null promoted_at.
         (
             "absent",
             _DOWNLOADED_AT,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at not published",
+            "at not published" + _NO_CONTENTS,
         ),
         (
             None,
             _DOWNLOADED_AT,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at not published",
+            "at not published" + _NO_CONTENTS,
         ),
+        # Its content is eight hex digits, short of the sixteen a FAIL prints: unreadable
+        # (Claude's second pass on PR #165, item 2 (b)).
         (
             {"content": "0f22be6c"},
             _DOWNLOADED_AT,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at not published",
+            "at not published; the download's content is not recorded and the generation's is "
+            "unreadable",
         ),
         (
             {"promoted_at": None},
             _DOWNLOADED_AT,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at not published",
+            "at not published" + _NO_CONTENTS,
         ),
         # Unreadable: no finite number, or one no calendar holds.
         *[
@@ -4995,7 +5028,7 @@ def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
                 {"promoted_at": value},
                 _DOWNLOADED_AT,
                 "completed at 2026-12-10T02:38:30+00:00 and production's generation was "
-                "promoted at unreadable",
+                "promoted at unreadable" + _NO_CONTENTS,
             )
             for value in ("1796848399.5", True, float("nan"), 1e300, 10**400)
         ],
@@ -5006,32 +5039,32 @@ def test_counts_of_the_held_generation_or_no_digest_to_compare_leave_each_fail(
             {"promoted_at": 1796870310.9},
             1796870310.1,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at 2026-12-10T02:38:31+00:00",
+            "at 2026-12-10T02:38:31+00:00" + _NO_CONTENTS,
         ),
         (
             {"promoted_at": 1796870310.0},
             1796870310.1,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at 2026-12-10T02:38:30+00:00",
+            "at 2026-12-10T02:38:30+00:00" + _NO_CONTENTS,
         ),
         (
             {"promoted_at": 1796870310},
             1796870310.9,
             "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at 2026-12-10T02:38:30+00:00",
+            "at 2026-12-10T02:38:30+00:00" + _NO_CONTENTS,
         ),
         # This run's own time, where its caller handed none or one that is no instant.
         (
             {"promoted_at": _PROMOTED_AT},
             None,
             "completed at not recorded and production's generation was promoted at "
-            "2026-12-09T20:33:20+00:00",
+            "2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
         ),
         (
             {"promoted_at": _PROMOTED_AT},
             float("inf"),
             "completed at not recorded and production's generation was promoted at "
-            "2026-12-09T20:33:20+00:00",
+            "2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
         ),
     ],
     ids=[
@@ -5139,7 +5172,8 @@ def test_a_withhold_fault_publishes_the_counts_and_the_witness_arm_reads_them():
         "schedule this run downloaded), and static_archives.njt reads last_check unchanged at "
         "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
         "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-        "generation was promoted at 2026-12-09T20:33:20+00:00; production's witnesses counted "
+        "generation was promoted at 2026-12-09T20:33:20+00:00; the download's content is not "
+        "recorded and the generation's is not published; production's witnesses counted "
         "its last decode and moved its MISS and stop runs, but could not withhold "
         "(njt_feeds.witness_error: 'the witness could not withhold: TypeError'), so the "
         "last-stop names the stop witness marks were not withheld and a refuted or unjoined "
@@ -5160,7 +5194,8 @@ def test_a_withhold_fault_publishes_the_counts_and_the_witness_arm_reads_them():
             "the schedule this run downloaded), and static_archives.njt reads last_check "
             "unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's "
             "Redeploy; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 "
-            "and production's generation was promoted at 2026-12-09T20:33:20+00:00",
+            "and production's generation was promoted at 2026-12-09T20:33:20+00:00; the "
+            "download's content is 0d040b102cae8221 and the generation's is not published",
             ("PASS", "30 trip updates, both feeds decodable (in service)"),
         ),
         # A fault in this run's own witness read: nothing to set beside it, no crash, and
@@ -5329,6 +5364,548 @@ def test_main_hands_the_run_the_wall_clock(monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert cm.main() == 0
     assert handed["clock"] is cm.time.time
+
+
+# ---------------------------------------------------------------------------
+# production:njt-schedule's licence beside the interlock and one publication (Claude's second
+# pass on PR #165, items 1, 2 and 4)
+# ---------------------------------------------------------------------------
+
+# Production one stop id short of the committed schedule: the committed capture read under
+# njt_gtfs's generation with Penn Station New York (109) out of its served table, as Claude
+# reproduced item 1. Every train joins and checks, none misses, and 42 call at the absent id.
+_ONE_STOP_SHORT = {
+    "total": 1,
+    "ok": 1,
+    "failed": [],
+    "joined": 86,
+    "checked": 86,
+    "number_mismatches": 0,
+    "no_identity": 0,
+    "repeated_identity": 0,
+    "running": 90,
+    "added": 4,
+    "missed": 0,
+    "absent_stop_trips": 42,
+    "absent_stop_calls": 42,
+    "measured_pairs": 1090,
+    "fast_pairs": 8,
+    "witness_error": None,
+}
+
+# The mismatch arm's PASS on that production, which every line below opens with.
+_ONE_STOP_SHORT_IN_STEP = (
+    "0 of 86 checked trips contradict the schedule's train number (86 joined, 0 with no "
+    "identity, 0 repeated)"
+)
+
+# The stop witness on that production beside this run's read of a download that serves 109.
+_BY_THE_STOP_WITNESS = (
+    "by the stop witness (42 trips call at a stop id production's schedule lacks, 8 of 1090 "
+    "measured pairs above 250 km/h; 0 trips and 8 of 1130 pairs against the schedule this run "
+    "downloaded)"
+)
+
+
+def _scheduled_trip_ids(raw, trips):
+    """The trip ids of `raw`'s running trains marked SCHEDULED that `trips` holds, in feed
+    order, each once: the trains whose trip id a publication can lose."""
+    feed = pb.FeedMessage()
+    feed.ParseFromString(raw)
+    ids = []
+    for entity in feed.entity:
+        trip = entity.trip_update.trip
+        if (
+            entity.HasField("trip_update")
+            and trip.schedule_relationship == pb.TripDescriptor.SCHEDULED
+            and trip.trip_id in trips
+            and trip.trip_id not in ids
+        ):
+            ids.append(trip.trip_id)
+    return ids
+
+
+def _without_trip_ids(trip_ids):
+    """The committed njt_gtfs as the archive this run downloads, lacking each of `trip_ids`:
+    each renamed in trips.txt and stop_times.txt (the first column of both), so the train is
+    still scheduled under another id and still calls where it called, and only the feed's
+    trip id is gone, as a publication that renumbers its trips loses it.
+
+    RENAMED, NOT DELETED. Deleting the 81 trains' rows also takes the 20 stations only they
+    call at out of the served table (164 to 144), and this run's own stop witness then reads
+    15 trips at absent stop ids against its own download: NJ Transit at odds with itself, a
+    WARN before the interlock is asked. Renamed, the download differs from the committed
+    schedule by trip ids alone, which is the question item 1 puts."""
+    gone = frozenset(trip_ids)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for path in sorted((FIX / "njt_gtfs").iterdir()):
+            if path.suffix == ".txt":
+                text = path.read_text(encoding="utf-8")
+                if path.name in ("trips.txt", "stop_times.txt"):
+                    text = "".join(
+                        f"renumbered-{row}" if row.split(",", 1)[0] in gone else row
+                        for row in text.splitlines(keepends=True)
+                    )
+                zf.writestr(path.name, text)
+    return buffer.getvalue()
+
+
+def _licensed_by_the_stop_witness(content):
+    """The witness arm's licensing FAIL on _ONE_STOP_SHORT beside a download of `content`."""
+    return (
+        f"{_ONE_STOP_SHORT_IN_STEP}; the refresh did not take: production's schedule is not "
+        f"the one NJ Transit's trains run to, {_BY_THE_STOP_WITNESS}, and static_archives.njt "
+        "reads last_check unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses "
+        "the README's Redeploy; this run's NJ Transit download completed at "
+        "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        f"2026-12-09T20:33:20+00:00; the download's content is {content} and the generation's "
+        "is not published"
+    )
+
+
+def _held_back_by_the_interlock(missed):
+    """The witness arm's interlock row on _ONE_STOP_SHORT beside a download this run misses
+    `missed` of the feed's trains against."""
+    return (
+        f"{_ONE_STOP_SHORT_IN_STEP}; production's schedule is not the one NJ Transit's trains "
+        f"run to, {_BY_THE_STOP_WITNESS}, but the app's interlock would hold this run's "
+        f"download back (missed: 0 in production's last decode, {missed} in this run's), so a "
+        "redeploy would load a publication the app keeps out: licensing nothing"
+    )
+
+
+@pytest.mark.parametrize(
+    "lost,holds,status,detail",
+    [
+        pytest.param(0, False, "FAIL", _licensed_by_the_stop_witness("04e33689746a6607"), id="0"),
+        pytest.param(1, False, "FAIL", _licensed_by_the_stop_witness("1586a03c8d7e6757"), id="1"),
+        pytest.param(2, False, "FAIL", _licensed_by_the_stop_witness("d0b7fc5680ce053f"), id="2"),
+        pytest.param(3, True, "WARN", _held_back_by_the_interlock(3), id="3"),
+        pytest.param(81, True, "WARN", _held_back_by_the_interlock(81), id="81"),
+    ],
+)
+def test_the_licence_never_contradicts_the_interlock(
+    njt_held, monkeypatch, lost, holds, status, detail
+):
+    """Claude's second pass on PR #165, item 1, its reproduction through the real decode, the
+    real witnesses, the real interlock and the real line. Production holds the committed
+    schedule one stop id short (109 out of its served table) and reads the committed capture:
+    86 joined, 86 checked, 0 mismatches, 0 missed, 42 trips at the absent id, past the stop
+    witness's threshold. This run downloads the committed schedule, 109 restored, lacking the
+    first 0, 1, 2, 3 or 81 of the feed's scheduled trip ids, and decodes the same capture.
+
+    The worker, asked of the same two decodes (holds_candidate_back), promotes, promotes,
+    promotes, holds back, holds back. Before this item the line read FAIL five times, and
+    the last two licensed a Redeploy onto a publication the worker was holding back. The line
+    now asks the worker's own rule before the FAIL, and agrees with it: FAIL, FAIL, FAIL,
+    WARN, WARN, the WARN licensing nothing and giving both sides' missed (0 against 3, 0
+    against 81: at three more, Q9's trigger, the interlock holds)."""
+    import dataclasses
+
+    raw = (FIX / "njt_tu.pb").read_bytes()
+    one_short = dataclasses.replace(
+        njt_held, stops={stop: row for stop, row in njt_held.stops.items() if stop != "109"}
+    )
+    live, live_counts = _read_under(one_short, raw)
+    assert _served(live, live_counts) == _ONE_STOP_SHORT
+    trip_ids = _scheduled_trip_ids(raw, njt_held.trips)
+    assert (len(trip_ids), trip_ids[:3]) == (86, ["2131408", "2131723", "2131411"])
+
+    # The line's own decode and witnesses as the hand-off delivers them, caught on their way
+    # in, so the worker's rule below is asked of the very decode the line judged.
+    handed = {}
+    real = cm._check_production_njt_schedule
+
+    def caught(data, fresh, refused=False, **kwargs):
+        handed.update(fresh=fresh, own=kwargs["own"])
+        return real(data, fresh, refused, **kwargs)
+
+    monkeypatch.setattr(cm, "_check_production_njt_schedule", caught)
+    by_name, _ = _run_all_logged(
+        monkeypatch,
+        archive=_without_trip_ids(trip_ids[:lost]),
+        body=raw,
+        production=_healthy_prod(njt_feeds=_ONE_STOP_SHORT, static_archives=_refreshed()),
+        now=_NJT_CAPTURE_NOW,
+    )
+    fresh, own = handed["fresh"], handed["own"]
+    assert (fresh.joined, fresh.checked, fresh.counts()["number_mismatches"]) == (
+        86 - lost,
+        86 - lost,
+        0,
+    )
+    assert own.counts() == {**_OWN_CAPTURE, "missed": lost}
+    assert cm.njt_feed.holds_candidate_back(live, fresh, live_counts.missed, own.missed) is holds
+    line = by_name["production:njt-schedule"]
+    assert (line.status, line.detail) == (getattr(cm, status), detail)
+
+
+def test_the_mismatch_arm_asks_no_interlock_since_its_fail_needs_production_behind():
+    """Item 1 (c): the mismatch arm's FAIL needs production behind (schedule_behind), and the
+    interlock holds nothing back from a live generation that is behind (Step 1's rule). So
+    with production's counts from that arm's FAIL fixture as the live side, the rule reads
+    False whatever either side missed and whatever the candidate checked: asked there, it
+    could never turn a FAIL into a WARN."""
+    feeds = _njt_feeds(37, 37)
+    assert _schedule_line(_fresh(51), njt_feeds=feeds).status == cm.FAIL
+    assert cm.njt_feed.schedule_behind(feeds["number_mismatches"], feeds["checked"])
+    for checked, mismatches in ((51, 0), (86, 0), (5, 0), (0, 0), (51, 41)):
+        for live_missed in range(91):
+            for candidate_missed in range(91):
+                assert not cm.njt_feed.interlock_holds_back(
+                    live_checked=feeds["checked"],
+                    live_mismatches=feeds["number_mismatches"],
+                    live_missed=live_missed,
+                    candidate_checked=checked,
+                    candidate_mismatches=mismatches,
+                    candidate_missed=candidate_missed,
+                )
+
+
+def test_the_interlock_is_asked_of_production_as_the_live_side():
+    """The live side is production's last decode and the candidate this run's: production
+    missing three more than this run holds nothing back (the worker would promote this
+    download), so the witness arm's FAIL stands; three more on this run's side is the hold."""
+    production = {**_ONE_STOP_SHORT, "missed": 3}
+    line = _schedule_line(
+        _fresh(86), own=_witness_counts(), njt_feeds=production, static_archives=_refreshed()
+    )
+    assert line.status == cm.FAIL
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(missed=3),
+        njt_feeds=_ONE_STOP_SHORT,
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (cm.WARN, _held_back_by_the_interlock(3))
+    assert "licenses" not in line.detail and "promoted at" not in line.detail
+
+
+def test_an_interlock_that_cannot_be_asked_licenses_nothing():
+    """Production's checked and number_mismatches not two counts, beside witness counts it can
+    read: the rule has no live side to be asked of, so the witness arm issues no licence the
+    rule might contradict. The mismatch arm says why it cannot judge either."""
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(),
+        njt_feeds={**_ONE_STOP_SHORT, "checked": "86"},
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (
+        cm.WARN,
+        "njt_feeds' checked and number_mismatches are not two counts; production's schedule "
+        f"is not the one NJ Transit's trains run to, {_BY_THE_STOP_WITNESS}, but njt_feeds' "
+        "checked and number_mismatches are not two counts, so the app's interlock cannot be "
+        "asked of this run's download: licensing nothing",
+    )
+
+
+# Two content digests the committed fixtures give, as archive_content_digest computes them:
+# the committed njt_gtfs as _committed_archive builds it, and that archive with Meadowlands.
+_COMMITTED_CONTENT = "04e33689746a6607bf427b918cee69bc71c21e9e82f07f59730c984be6590b0d"
+_MEADOWLANDS_CONTENT = "c4d808ce3f8add0de629bfdeda54623d4615dd38a7b6593212b31c9310f8bb5d"
+
+
+def test_one_publication_on_both_sides_licenses_nothing(monkeypatch):
+    """Item 2, its reproduction through run_all. Production and this run hold ONE schedule:
+    the committed njt_gtfs plus Meadowlands, which no scheduled trip calls at, and production
+    publishes its content. Production's sample caught six event trains calling there, past
+    the stop witness's threshold.
+
+    This run reading the same six is NJ Transit at odds with itself, a WARN. This run reading
+    a moment later, the six gone, was a FAIL, and its Redeploy would have spent a mint to load
+    the schedule production already holds: its download's content, the one njt-static prints,
+    is production's generation.content, so the line is a WARN that licenses nothing. Against a
+    production that publishes no content the same reads still FAIL, printing the content."""
+    import njt_generations
+
+    archive = _committed_archive(_MEADOWLANDS)
+    held = njt_generations.from_parse(cm.njt_static._parse_zip(io.BytesIO(archive)))
+    capture = (FIX / "njt_tu.pb").read_bytes()
+    sample = _with_event_trains(capture, "81", 6)
+    report, counts = _read_under(held, sample)
+    holding = _njt_refresh(
+        generation={"promoted_at": _PROMOTED_AT, "content": _MEADOWLANDS_CONTENT}
+    )
+
+    def production(static_archives=holding):
+        # A fresh one for each run: its /api/status is a list each run consumes.
+        return _healthy_prod(njt_feeds=_served(report, counts), static_archives=static_archives)
+
+    same, _ = _run_all_logged(
+        monkeypatch, archive=archive, body=sample, production=production(), now=_NJT_CAPTURE_NOW
+    )
+    assert f"content={_MEADOWLANDS_CONTENT} " in same["njt-static"].identity
+    line = same["production:njt-schedule"]
+    assert (line.status, line.detail) == (
+        cm.WARN,
+        "0 of 86 checked trips contradict the schedule's train number (86 joined, 0 with no "
+        "identity, 0 repeated); NJ Transit's realtime feed is at odds with its own schedule, "
+        "so a redeploy would load a schedule the trains are not on either: the stop witness (6 "
+        "trips call at a stop id production's schedule lacks, 8 of 1130 measured pairs above "
+        "250 km/h; 6 trips and 8 of 1130 pairs against the schedule this run downloaded)",
+    )
+
+    later, _ = _run_all_logged(
+        monkeypatch, archive=archive, body=capture, production=production(), now=_NJT_CAPTURE_NOW
+    )
+    line = later["production:njt-schedule"]
+    assert (line.status, line.detail) == (
+        cm.WARN,
+        "0 of 86 checked trips contradict the schedule's train number (86 joined, 0 with no "
+        "identity, 0 repeated); production's last poll read its schedule as not the one NJ "
+        "Transit's trains run to, by the stop witness (6 trips call at a stop id production's "
+        "schedule lacks, 8 of 1130 measured pairs above 250 km/h; 0 trips and 8 of 1130 pairs "
+        "against the schedule this run downloaded), but production holds the publication this "
+        "run downloaded (content c4d808ce3f8add0d), so the two reads differ by the feed's own "
+        "movement between them and a redeploy would load the schedule production already "
+        "holds: licensing nothing",
+    )
+    assert "licenses" not in line.detail and "promoted at" not in line.detail
+
+    fails, _ = _run_all_logged(
+        monkeypatch,
+        archive=archive,
+        body=capture,
+        production=production(_refreshed()),
+        now=_NJT_CAPTURE_NOW,
+    )
+    line = fails["production:njt-schedule"]
+    assert line.status == cm.FAIL
+    assert line.detail.endswith(
+        "; the download's content is c4d808ce3f8add0d and the generation's is not published"
+    )
+
+
+def test_one_publication_turns_either_arms_fail_into_a_warn():
+    """Item 2 (a): equal contents downgrade the mismatch arm's FAIL as they do the witness
+    arm's, each a WARN licensing nothing, with no instant in it."""
+    mismatch = _schedule_line(
+        _fresh(51),
+        njt_feeds=_njt_feeds(37, 37),
+        static_archives=_holding(_COMMITTED_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (mismatch.status, mismatch.detail) == (
+        cm.WARN,
+        "production's last poll read its schedule as behind NJ Transit's publication (37 of 37 "
+        "checked trips contradict the schedule's train number (38 joined, 0 with no identity, "
+        "0 repeated); 0 of 51 against the schedule this run downloaded), but production holds "
+        "the publication this run downloaded (content 04e33689746a6607), so the two reads "
+        "differ by the feed's own movement between them and a redeploy would load the schedule "
+        "production already holds: licensing nothing",
+    )
+    witness = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(),
+        njt_feeds=_witnessed(**_PROD_MISS),
+        static_archives=_holding(_COMMITTED_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (witness.status, witness.detail) == (
+        cm.WARN,
+        f"{_IN_STEP}; production's last poll read its schedule as not the one NJ Transit's "
+        "trains run to, by the MISS witness (86 of 90 running trains carry a trip id "
+        "production's schedule lacks and are not marked ADDED; 0 of 90 against the schedule "
+        "this run downloaded), but production holds the publication this run downloaded "
+        "(content 04e33689746a6607), so the two reads differ by the feed's own movement "
+        "between them and a redeploy would load the schedule production already holds: "
+        "licensing nothing",
+    )
+    for line in (mismatch, witness):
+        assert "licenses" not in line.detail and "promoted at" not in line.detail
+
+
+# A licensing FAIL's two instants and two contents, this run's download of the committed
+# schedule beside a production holding another publication.
+_TWO_PUBLICATIONS = (
+    "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
+    "generation was promoted at 2026-12-09T20:33:20+00:00; the download's content is "
+    "04e33689746a6607 and the generation's is c4d808ce3f8add0d"
+)
+
+
+def test_two_publications_leave_each_fail_and_print_both_contents():
+    """Item 2 (b): contents that differ are two publications, so each arm's FAIL stands, and
+    names the two contents beside the two instants, the first 16 hex digits of each."""
+    mismatch = _schedule_line(
+        _fresh(51),
+        njt_feeds=_njt_feeds(37, 37),
+        static_archives=_holding(_MEADOWLANDS_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (mismatch.status, mismatch.detail) == (
+        cm.FAIL,
+        _INCIDENT_LICENSES + _TWO_PUBLICATIONS,
+    )
+    witness = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(),
+        njt_feeds=_witnessed(**_PROD_MISS),
+        static_archives=_holding(_MEADOWLANDS_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (witness.status, witness.detail) == (
+        cm.FAIL,
+        f"{_IN_STEP}; the refresh did not take: production's schedule is not the one NJ "
+        "Transit's trains run to, by the MISS witness (86 of 90 running trains carry a trip id "
+        "production's schedule lacks and are not marked ADDED; 0 of 90 against the schedule "
+        "this run downloaded), and static_archives.njt reads last_check unchanged at "
+        "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy"
+        + _TWO_PUBLICATIONS,
+    )
+
+
+@pytest.mark.parametrize(
+    "held,printed",
+    [
+        ("absent", "not published"),
+        (None, "not published"),
+        (_MEADOWLANDS_CONTENT.upper(), "unreadable"),
+        ("[x](https://evil.example)", "unreadable"),
+        ("0f22be6c", "unreadable"),
+        ("c4d808ce3f8add0\nd", "unreadable"),
+        (7, "unreadable"),
+        ([_MEADOWLANDS_CONTENT], "unreadable"),
+        # Sixteen lowercase hex digits and then anything: only the sixteen are printed.
+        ("c4d808ce3f8add0d**x**", "c4d808ce3f8add0d"),
+    ],
+    ids=[
+        "absent",
+        "null",
+        "upper-case",
+        "markdown",
+        "eight-digits",
+        "a-newline-inside-the-sixteen",
+        "a-number",
+        "a-list",
+        "sixteen-then-markdown",
+    ],
+)
+def test_production_content_is_printed_only_as_sixteen_hex_digits(held, printed):
+    """Production's generation.content comes off the wire and into the job summary, which
+    renders markdown, so it is printed only as 16 lowercase hex digits: "not published" where
+    production carries none, "unreadable" where it carries anything else. None of these is
+    this run's content, so each FAIL stands."""
+    line = _schedule_line(
+        _fresh(51),
+        njt_feeds=_njt_feeds(37, 37),
+        static_archives=_holding(held),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        f"{_INCIDENT_LICENSES}; this run's NJ Transit download completed at "
+        "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        "2026-12-09T20:33:20+00:00; the download's content is 04e33689746a6607 and the "
+        f"generation's is {printed}",
+    )
+
+
+# The WARN each row gives on the incident's mismatch counts, after "production's last poll
+# read its schedule as behind NJ Transit's publication (" or the gate's own opening.
+_INCIDENT_COUNTS = (
+    "37 of 37 checked trips contradict the schedule's train number (38 joined, 0 with no "
+    "identity, 0 repeated); 0 of 51 against the schedule this run downloaded"
+)
+
+
+def test_the_mismatch_arms_rows_are_asked_in_order():
+    """Item 2 (c), the mismatch arm's three rows: where two apply the first names itself. The
+    gate refusing the download comes before one publication, and production's counts of
+    another generation come before it too."""
+    gate_first = _schedule_line(
+        _fresh(51),
+        refused=True,
+        njt_feeds=_decoded_under(_njt_feeds(37, 37), _MEADOWLANDS_CONTENT),
+        static_archives=_holding(_COMMITTED_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (gate_first.status, gate_first.detail) == (
+        cm.WARN,
+        "production's schedule is behind NJ Transit's publication, and the app's gate refuses "
+        "that publication (njt-static), so a redeploy would serve no NJ Transit: wait for one "
+        f"it accepts ({_INCIDENT_COUNTS})",
+    )
+    generation_first = _schedule_line(
+        _fresh(51),
+        njt_feeds=_decoded_under(_njt_feeds(37, 37), _MEADOWLANDS_CONTENT),
+        static_archives=_holding(_COMMITTED_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (generation_first.status, generation_first.detail) == (
+        cm.WARN,
+        "production's last poll read its schedule as behind NJ Transit's publication "
+        f"({_INCIDENT_COUNTS}), but {_ANOTHER_GENERATION}",
+    )
+
+
+def test_the_witness_arms_rows_are_asked_in_order():
+    """Item 2 (c), the witness arm's four rows, on _ONE_STOP_SHORT beside a run whose own
+    read misses three (the interlock's hold): where two or more apply the first names itself.
+    The gate, then another generation, then one publication, then the interlock."""
+    held_back = {"own": _witness_counts(missed=3), "static_archives": _holding(_COMMITTED_CONTENT)}
+    gate = _schedule_line(
+        _fresh(86),
+        refused=True,
+        njt_feeds={**_ONE_STOP_SHORT, "generation": _MEADOWLANDS_CONTENT},
+        content=_COMMITTED_CONTENT,
+        **held_back,
+    )
+    assert (gate.status, gate.detail) == (
+        cm.WARN,
+        f"{_ONE_STOP_SHORT_IN_STEP}; production's schedule is not the one NJ Transit's trains "
+        f"run to, {_BY_THE_STOP_WITNESS}, and the app's gate refuses that publication "
+        "(njt-static), so a redeploy would serve no NJ Transit: wait for one it accepts",
+    )
+    generation = _schedule_line(
+        _fresh(86),
+        njt_feeds={**_ONE_STOP_SHORT, "generation": _MEADOWLANDS_CONTENT},
+        content=_COMMITTED_CONTENT,
+        **held_back,
+    )
+    assert (generation.status, generation.detail) == (
+        cm.WARN,
+        f"{_ONE_STOP_SHORT_IN_STEP}; production's last poll read its schedule as not the one "
+        f"NJ Transit's trains run to, {_BY_THE_STOP_WITNESS}, but {_ANOTHER_GENERATION}",
+    )
+    publication = _schedule_line(
+        _fresh(86), njt_feeds=_ONE_STOP_SHORT, content=_COMMITTED_CONTENT, **held_back
+    )
+    assert (publication.status, publication.detail) == (
+        cm.WARN,
+        f"{_ONE_STOP_SHORT_IN_STEP}; production's last poll read its schedule as not the one "
+        f"NJ Transit's trains run to, {_BY_THE_STOP_WITNESS}, but production holds the "
+        "publication this run downloaded (content 04e33689746a6607), so the two reads differ "
+        "by the feed's own movement between them and a redeploy would load the schedule "
+        "production already holds: licensing nothing",
+    )
+    interlock = _schedule_line(
+        _fresh(86), njt_feeds=_ONE_STOP_SHORT, content=_MEADOWLANDS_CONTENT, **held_back
+    )
+    assert (interlock.status, interlock.detail) == (cm.WARN, _held_back_by_the_interlock(3))
+
+
+def test_the_printed_instant_is_floored_before_it_is_converted():
+    """Item 4: fromtimestamp rounds a fraction to the microsecond, so a download a fraction
+    of a microsecond short of a whole second printed as the next second, the one a promotion
+    on that whole second prints, and a promotion after the download read as in its second.
+    The whole second is taken first, then converted: 02:38:30 and 02:38:31."""
+    assert cm._utc_second(1796870310.9999998) == "2026-12-10T02:38:30+00:00"
+    assert cm._utc_second(1796870311.0, up=True) == "2026-12-10T02:38:31+00:00"
+    line = _schedule_line(
+        _fresh(51),
+        njt_feeds=_njt_feeds(37, 37),
+        static_archives=_njt_refresh(generation={"promoted_at": 1796870311.0}),
+        downloaded_at=1796870310.9999998,
+    )
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        f"{_INCIDENT_LICENSES}; this run's NJ Transit download completed at "
+        "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        "2026-12-10T02:38:31+00:00" + _NO_CONTENTS,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -749,10 +749,38 @@ def holds_candidate_back(
     nothing back: the trains are not in step with what is serving. Neither decode able to
     judge is the other hold, bounded by one timer period, which the refresh owns
     (neither_can_judge)."""
-    live_mismatches = len(live.of_kind(NUMBER_MISMATCH))
-    if not can_judge_schedule(live.checked) or schedule_behind(live_mismatches, live.checked):
+    return interlock_holds_back(
+        live_checked=live.checked,
+        live_mismatches=len(live.of_kind(NUMBER_MISMATCH)),
+        live_missed=live_missed,
+        candidate_checked=candidate.checked,
+        candidate_mismatches=len(candidate.of_kind(NUMBER_MISMATCH)),
+        candidate_missed=candidate_missed,
+    )
+
+
+def interlock_holds_back(
+    *,
+    live_checked: int,
+    live_mismatches: int,
+    live_missed: int,
+    candidate_checked: int,
+    candidate_mismatches: int,
+    candidate_missed: int,
+) -> bool:
+    """Q21's interlock over counts alone, the rule holds_candidate_back states over two
+    decodes: the live side can judge and is not behind, and the candidate is behind or
+    misses at least MISS_RUN_MIN more that are not ADDED than the live side.
+
+    ONE RULE, TWO READERS (Claude's second pass on PR #165, item 1). The worker asks it of
+    its two decodes of one body (holds_candidate_back); the contract monitor asks it before
+    any FAIL on production:njt-schedule, production's last decode as the live side and the
+    run's own decode of its download as the candidate, so the monitor never licenses a
+    Redeploy onto a publication the worker would hold back. Keyword arguments, so neither
+    reader can hand a live count in a candidate's place."""
+    if not can_judge_schedule(live_checked) or schedule_behind(live_mismatches, live_checked):
         return False
-    if schedule_behind(len(candidate.of_kind(NUMBER_MISMATCH)), candidate.checked):
+    if schedule_behind(candidate_mismatches, candidate_checked):
         return True
     return candidate_missed - live_missed >= MISS_RUN_MIN
 

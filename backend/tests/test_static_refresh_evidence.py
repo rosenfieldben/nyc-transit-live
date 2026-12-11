@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import io
+import itertools
 import json
 import math
 import types
@@ -805,6 +806,186 @@ def test_a_check_that_keeps_the_bounded_hold_waits_no_later_than_its_bound():
     assert record.next_check_at == T + 20460 + 21600
 
 
+def test_a_usage_limit_refusal_keeps_its_period_through_the_bounded_hold():
+    """Claude's second pass on PR #165, item 3: a hold neither decode could judge, then a
+    usage-limit refusal 310 minutes into it. Its next check is a whole period after the
+    refusal (Q2), not the hold's bound 50 minutes later, since the bound's promotion needs a
+    download getGTFS has just refused; with a run open or not. A failed check that was not
+    usage-limited is still pulled back to the bound."""
+    for evidence in (NO_EVIDENCE, Evidence(behind=behind(T + 18000))):
+        record = after_a_timer_check()
+        _neither_hold(record, ended_at=T)
+        static_refresh.finish(
+            record,
+            "failed",
+            trigger="timer",
+            ended_at=T + 18600,
+            error="NJ Transit getGTFS usage limit reached",
+            rand=mid,
+            evidence=evidence,
+            usage_limited=True,
+        )
+        assert (record.next_check_at, record.next_trigger) == (T + 18600 + 21600, "timer")
+        respond(record, NO_EVIDENCE, now=T + 18700)
+        assert record.next_check_at == T + 18600 + 21600
+    record = after_a_timer_check()
+    _neither_hold(record, ended_at=T)
+    _ended(record, "failed", ended_at=T + 18600)
+    assert record.next_check_at == T + 21600, "not usage-limited: the bound still holds"
+
+
+# Claude's second pass on PR #165, item 5: the bound restated as what it is. The figures by
+# shape are measured counts (planning estimates, ruling A); the guarantee is the ceiling the
+# property below pins, and the usage-limit rule (item 3).
+_LADDER_OUTCOMES = (
+    "held_back",
+    "held_back_neither",
+    "failed",
+    "usage_limited",
+    "refused_same",
+    "refused_other",
+    "unchanged",
+    "promoted",
+)
+
+
+def _ladder(outcomes, *, cycle: bool, horizon: float) -> list[float]:
+    """The instants of every check from a timer check at 0 that ended with none, under a stop
+    run that starts at 1 and holds throughout, at the shortest jitter, each check ending at
+    its own start: `outcomes` in turn, cycled or the last repeated. Holds and same-content
+    refusals are of one content, another content's refusal of a second. THE WORKER'S OWN
+    BOUND IS MODELLED: a hold neither decode can judge, of one content, a period after it
+    began, is a promotion (_decide's `bounded`), or the harness would loop on an outcome the
+    worker cannot return. A promotion's own evidence is none, and a run under the new
+    generation starts at its first decode. Pure: finish and respond_to_evidence alone."""
+    record = static_refresh.ArchiveRefresh()
+    static_refresh.finish(record, "unchanged", trigger="timer", ended_at=0.0, rand=shortest)
+    since = 1.0
+    times, now = [0.0], 0.0
+    for n in range(10_000):
+        run = Evidence(stop=njt_feed.StopRun(since, since))
+        static_refresh.respond_to_evidence(record, run, now=now + 1, rand=shortest)
+        due = min(at for at in (record.evidence_due, record.next_check_at) if at is not None)
+        now = max(now + 1, due)
+        if now >= horizon:
+            return times
+        times.append(now)
+        outcome = outcomes[n % len(outcomes)] if cycle else outcomes[min(n, len(outcomes) - 1)]
+        if (
+            outcome == "held_back_neither"
+            and record.held_back_content == "A"
+            and record.held_back_since is not None
+            and now - record.held_back_since >= static_refresh.NJT_PERIOD_S
+        ):
+            outcome = "promoted"
+        ended = {"trigger": "stop", "ended_at": now, "rand": shortest}
+        if outcome in ("held_back", "held_back_neither"):
+            static_refresh.finish(
+                record,
+                "held_back",
+                error=static_refresh.TRAINS_NOT_ON_IT,
+                content="A",
+                counts={"trip_updates": None, "live": None, "candidate": None},
+                neither_could_judge=outcome == "held_back_neither",
+                evidence=run,
+                **ended,
+            )
+        elif outcome in ("failed", "usage_limited"):
+            static_refresh.finish(
+                record,
+                "failed",
+                error="the reason",
+                evidence=run,
+                usage_limited=outcome == "usage_limited",
+                **ended,
+            )
+        elif outcome in ("refused_same", "refused_other"):
+            content = "A" if outcome == "refused_same" else "B"
+            static_refresh.finish(
+                record, "refused", error="the reason", content=content, evidence=run, **ended
+            )
+        elif outcome == "unchanged":
+            static_refresh.finish(record, "unchanged", evidence=run, **ended)
+        else:
+            static_refresh.finish(
+                record,
+                "promoted",
+                counts={"trip_updates": None, "live": None, "candidate": None},
+                evidence=NO_EVIDENCE,
+                **ended,
+            )
+            since = now + 1
+    raise AssertionError("the horizon was not reached")
+
+
+def _most_in_any(times: list[float], span: float) -> int:
+    """The most checks in any window of `span` seconds, by two pointers over sorted times."""
+    most, start = 0, 0
+    for end, at in enumerate(times):
+        while at - times[start] >= span:
+            start += 1
+        most = max(most, end - start + 1)
+    return most
+
+
+@pytest.mark.parametrize(
+    "outcomes,cycle,horizon,count",
+    [
+        pytest.param(["failed"] * 3 + ["held_back"], False, 21600.0, 12, id="one-candidate-6h"),
+        pytest.param(
+            ["failed"] * 3
+            + ["held_back"]
+            + ["failed"] * 6
+            + ["held_back_neither", "failed", "held_back"],
+            False,
+            86400.0,
+            33,
+            id="one-candidate-24h-the-outside-reviews-sequence",
+        ),
+        pytest.param(["held_back", "held_back", "unchanged"], True, 21600.0, 16, id="two-6h"),
+        pytest.param(["held_back", "unchanged", "held_back"], True, 86400.0, 57, id="two-24h"),
+        pytest.param(["held_back", "unchanged"], True, 21600.0, 15, id="f6-6h"),
+        pytest.param(["held_back", "unchanged"], True, 86400.0, 49, id="f6-24h"),
+        pytest.param(["held_back", "failed"], True, 21600.0, 11, id="alternation-6h"),
+        pytest.param(["held_back", "failed"], True, 86400.0, 31, id="alternation-24h"),
+    ],
+)
+def test_the_bounds_measured_rows_are_counts_by_shape(outcomes, cycle, horizon, count):
+    """Item 5 (a): the bound's table, row by row, as measured counts from the timer check at
+    0 (planning estimates by shape, ruling A, not maxima). One candidate: 12 in 6 h (three
+    failures, then holds); 33 in 24 h by the outside review's sequence under a stop run,
+    not 32. Two publications served in turn: 16 in 6 h and 57 in 24 h, not 15 and 49, which
+    are the plain alternation's. The held_back and failed alternation: 11 and 31."""
+    assert len(_ladder(outcomes, cycle=cycle, horizon=horizon)) == count
+
+
+def test_the_outside_reviews_sequence_reaches_its_33rd_check_at_23_h_51_min_1_s():
+    review = ["failed"] * 3 + ["held_back"] + ["failed"] * 6
+    times = _ladder(
+        review + ["held_back_neither", "failed", "held_back"], cycle=False, horizon=86400.0
+    )
+    assert times[32] == 23 * 3600 + 51 * 60 + 1
+
+
+def test_no_check_begins_within_the_first_rungs_shortest_wait_of_the_one_before():
+    """Item 5 (b), the guarantee: over every sequence of the eight outcomes up to 5 long,
+    cycled or the last repeated (74,888 runs), no check begins less than the first rung's
+    shortest wait, 540 s, after the one before it, the one check at once apart (1 s after
+    the timer check, the run's start). So at most 41 checks in any 6 h and 161 in any 24 h,
+    the ceiling the code enforces, and each is reached. Ruling A adds no cap below it."""
+    runs, shortest_gap, most_6h, most_24h = 0, float("inf"), 0, 0
+    for length in range(1, 6):
+        for outcomes in itertools.product(_LADDER_OUTCOMES, repeat=length):
+            for cycle in (True, False) if length > 1 else (True,):
+                times = _ladder(list(outcomes), cycle=cycle, horizon=86400.0)
+                runs += 1
+                assert times[1] - times[0] == 1, outcomes
+                shortest_gap = min([shortest_gap] + [b - a for a, b in zip(times[1:], times[2:])])
+                most_6h = max(most_6h, _most_in_any(times, 21600.0))
+                most_24h = max(most_24h, _most_in_any(times, 86400.0))
+    assert (runs, shortest_gap, most_6h, most_24h) == (74888, 540.0, 41, 161)
+
+
 def test_a_run_that_starts_on_the_rungs_or_with_an_ask_pending_asks_nothing_more():
     """One check answers them all (respond_to_evidence; Claude's mutation (a) on PR #165,
     item 9): a run that starts while the archive is on the evidence's rungs leaves the rung
@@ -1490,6 +1671,33 @@ def test_holds_candidate_back_compares_the_two_decodes_misses():
     assert not holds(report(0, 0), report(86, 86), 86, 0), "2026-11-03: live cannot judge"
     assert not holds(report(0, 0), report(0, 0), 86, 90), "nor a worse candidate under it"
     assert not holds(report(4, 4), report(0, 0), 0, 86), "the live decode cannot judge"
+
+
+def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
+    """Claude's second pass on PR #165, item 1 (a): one rule, two readers. The rule over the
+    six counts reads as holds_candidate_back does over the decodes that carry them, case for
+    case, so the monitor that asks it of production's counts asks the worker's question."""
+    cases = [
+        (report(86, 86), report(0, 0), 3, 86, True),
+        (report(86, 86), report(86, 86), 3, 0, False),
+        (report(86, 86), report(86, 86), 5, 7, False),
+        (report(86, 86), report(86, 86), 5, 8, True),
+        (report(86, 86), report(86, 86, 22), 0, 0, True),
+        (report(86, 86, 22), report(0, 0), 0, 86, False),
+        (report(0, 0), report(86, 86), 86, 0, False),
+        (report(4, 4), report(0, 0), 0, 86, False),
+    ]
+    for live, candidate, live_missed, candidate_missed, held in cases:
+        assert njt_feed.holds_candidate_back(live, candidate, live_missed, candidate_missed) is held
+        counts = njt_feed.interlock_holds_back(
+            live_checked=live.checked,
+            live_mismatches=len(live.of_kind(njt_feed.NUMBER_MISMATCH)),
+            live_missed=live_missed,
+            candidate_checked=candidate.checked,
+            candidate_mismatches=len(candidate.of_kind(njt_feed.NUMBER_MISMATCH)),
+            candidate_missed=candidate_missed,
+        )
+        assert counts is held
 
 
 def test_interlock_counts_carries_missed_for_each_decode():

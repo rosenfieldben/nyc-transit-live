@@ -858,7 +858,8 @@ Step 1 its `last_promoted_at` is the instant the schedule now serving was swappe
 `service_through`), and its refresh's fields say what the last check did and when the
 next is due (`last_checked_at`, `last_check`, `last_check_trigger`, `last_refresh_error`,
 `consecutive_failures`, `next_check_at`, `held_back_since`, `held_back_content`,
-`interlock_counts`, `last_build_memory`); the other archives carry those fields null
+`interlock_counts`, `last_build_memory`, and since Step 2 `last_good_at` and
+`refresh_failing`); the other archives carry those fields null
 until the design's Step 4. Beside it, `python_version` is the interpreter serving
 (`degraded_members`: the
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
@@ -1020,9 +1021,10 @@ failed, when no check has completed for more than three timer periods (18 hours 
 leaving out time under a hold `njt-mint-allowance` or `njt-mint-quota` names, and counting
 time deferred outside one), or when the schedule held has passed its own last service day.
 A check the interlock holds back is a check that completed, so a lead of the realtime over
-the schedule endpoint raises nothing here. It never gates. `static_archives.njt` says what
-the last check did (`last_check`, `last_refresh_error`, `consecutive_failures`,
-`last_checked_at`). The contract monitor fails on it, and warns in a run whose own
+the schedule endpoint raises nothing here. It never gates. `static_archives.njt` names the
+arms that hold (`refresh_failing`: `failures`, `age`, `expired`) beside what the last check
+did (`last_check`, `last_refresh_error`, `consecutive_failures`, `last_checked_at`) and when
+the last good check ended (`last_good_at`, where the age arm runs from). The contract monitor fails on it, and warns in a run whose own
 `njt-static` line refused the publication, which that line then fails.
 
 **Deployment invariant: the first retry rungs must fit well inside the healthcheck
@@ -1441,8 +1443,11 @@ Config:
   may not mint reports both NJ Transit checks as a `WARN` that names the reason and the
   budget, and every other check runs as usual. So a re-run never re-checks NJ Transit: a
   run that went red only on NJ Transit turns green on its re-run, both lines skipped, while
-  the first attempt's `FAIL` and its notification stand. To read NJ Transit again,
-  dispatch with `njt_mint` ticked.
+  the first attempt's `FAIL` and its notification stand. One exception since Release 2, Step
+  2: where production's `/healthz` names `static-refresh-failing` and the first attempt's
+  `njt-static` refused the publication, that attempt graded the code a `WARN`, and a re-run,
+  with no download of its own to say the gate refuses it, `FAIL`s `production:healthz` on it.
+  To read NJ Transit again, dispatch with `njt_mint` ticked.
 - `MTA_BUS_API_KEY` (a repository **secret**): when set, the monitor also checks
   the keyed bus feed. The key rides as a query parameter and every error string is
   scrubbed, so it never reaches the logs. When unset, the bus check is skipped

@@ -1692,7 +1692,9 @@ the worker could hold is one in step that misses none and leaves no call at an a
 id. So this run missing three or more running trains that are not ADDED, or leaving any call
 at a stop id its schedule lacks, does not vouch, and the clause gives this run's own counts
 alone, whatever production's counts read: ruling B's rule for the MISS witness is the stop
-witness's too. The
+witness's too. The worker weighs a download's calls against the trains it restores (ruling P,
+Claude's seventh pass on PR #165), and beside a live side that misses none a download restores
+none, so that weighing changes nothing here. The
 fourth outside review's first case (production 4 checked, this run 5 of 8 with 3 missed) is a
 `FAIL` that does not vouch, and so are the two that were costs while the arm withheld its
 `FAIL`: the same four trains missing from both schedules and running in both bodies (4 beside

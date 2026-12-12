@@ -1329,6 +1329,170 @@ async def test_stations_whose_ids_are_exchanged_are_promoted_as_owed(njt_world, 
     assert await _rows_off_their_trips_schedule(njt_world, exchanged) == (11, 12)
 
 
+# RULING P (Claude's seventh pass on PR #165, on the seventh review round's F2): the stop arm
+# weighs what the candidate restores, a call against a train, one for one. Stop 46 is the one
+# stop of the committed capture that a single running trip calls at (2131345), so a candidate
+# renumbering it leaves 1 call at a stop id it lacks; a live schedule with trip ids renamed
+# misses those trains, and a candidate that carries them restores them.
+
+
+def _first_running(count: int) -> set[str]:
+    """The first `count` trip ids of the committed capture, in its order, of trains running,
+    not ADDED and carried by the committed schedule: the trains a schedule that renamed them
+    misses. There are 86, the committed schedule's `checked`."""
+    scheduled = {
+        line.partition(",")[0] for line in members()["trips.txt"].decode("utf-8").split("\r\n")
+    }
+    picked = [
+        entity.trip_update.trip.trip_id
+        for entity in pb.FeedMessage.FromString(TU).entity
+        if entity.HasField("trip_update")
+        and entity.trip_update.trip.schedule_relationship not in _NOT_RUNNING
+        and entity.trip_update.trip.schedule_relationship != pb.TripDescriptor.ADDED
+        and entity.trip_update.trip.trip_id in scheduled
+    ]
+    assert len(picked) == 86
+    return set(picked[:count])
+
+
+async def _checked_beside(njt_world, tmp_path, live_parts, candidate_parts):
+    """One timer check of `candidate_parts` beside a live generation built from `live_parts`,
+    on the committed capture: its outcome, the record it wrote, and whether the generation
+    serving after it is still the live one."""
+    beside = build(tmp_path, archive(live_parts), "beside.zip")
+    # Assigned, not patched: njt_world has patched it once (the pin of PR #130).
+    njt_world.state.static = {"njt": beside}
+    keep_body(njt_world, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60), body=archive(candidate_parts))
+    outcome = await static_refresh.check_njt(njt_world, record, "timer", io)
+    return outcome, record, njt_world.state.static["njt"] is beside
+
+
+# The candidate of the cases below that lose stop 46: the committed schedule with it
+# renumbered 9046, beside which the one trip of the capture that calls there calls at an id
+# the candidate lacks.
+_STOP_46_SHORT = {
+    "joined": 86,
+    "checked": 86,
+    "number_mismatches": 0,
+    "missed": 0,
+    "absent_stop_trips": 1,
+    "absent_stop_calls": 1,
+    "measured_pairs": 1129,
+    "fast_pairs": 8,
+    "stop_past": False,
+}
+
+
+@pytest.mark.parametrize(("restored", "live_checked"), [(1, 85), (4, 82), (8, 78)])
+async def test_a_candidate_that_restores_a_train_for_each_call_it_adds_is_promoted(
+    njt_world, tmp_path, restored, live_checked
+):
+    """RULING P, THE SEVENTH REVIEW ROUND'S F2 CLOSED (Claude's seventh pass on PR #165, which
+    reproduced it through this path). The live schedule with 4 of the capture's trip ids
+    renamed misses 4 trains and leaves 0 calls at an absent stop id; the replacement misses
+    none and leaves 1 call (stop 46). Ruling N held it for the call, with no bound and
+    nothing named (4 missed is under the code's five), where `main` takes it at its timer.
+    Ruling P weighs the call against the 4 trains restored, and promotes it; so with 8
+    restored (8 of 90, under the code's tenth), and with 1, a call and a train weighed one
+    for one."""
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _trips_renamed(members(), _first_running(restored)),
+        _renumbered(members(), "46", "9046"),
+    )
+    assert (outcome, kept) == ("promoted", False)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "joined": live_checked, "checked": live_checked, "missed": restored},
+        "candidate": _STOP_46_SHORT,
+    }
+
+
+async def test_a_candidate_that_restores_no_train_is_held_by_its_one_call(njt_world, live):
+    """RULING P (c), ITS SECOND NAMED POINT: a candidate that restores no train is weighed
+    against none, so one call at a stop id only the live schedule has still holds it, for as
+    long as the feed makes it, a judged hold having no bound (ruling O). Nothing measured says
+    it is better, and it is no worse for riders than the schedule held. A judged hold that
+    lasts, named, is owed to the alarms branch (Known gaps at merge); the hold kept as the
+    calls at Hoboken thin to one is the same point by another road
+    (test_a_stop_arm_hold_is_kept_when_the_calls_at_the_lost_stop_thin_to_four_and_one)."""
+    keep_body(njt_world, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60), body=archive(_renumbered(members(), "46", "9046")))
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "held_back"
+    assert njt_world.state.static["njt"] is live
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": _IN_STEP,
+        "candidate": _STOP_46_SHORT,
+    }
+
+
+@pytest.mark.parametrize(
+    ("restored", "live_checked", "outcome"),
+    [(4, 82, "held_back"), (35, 51, "held_back"), (36, 50, "promoted")],
+)
+async def test_hobokens_36_calls_are_weighed_against_the_trains_the_candidate_restores(
+    njt_world, tmp_path, restored, live_checked, outcome
+):
+    """RULING P (c), ITS FIRST NAMED POINT, a call and a train weighed one for one: Hoboken's
+    63 renumbered in the candidate (36 calls at a stop id it lacks) beside a live schedule
+    that misses trains the candidate carries. Restoring 4 or 35 is fewer than the 36 calls,
+    so it is held; restoring 36 is as many, so it is promoted."""
+    checked, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _trips_renamed(members(), _first_running(restored)),
+        _hoboken_renumbered(),
+    )
+    assert (checked, kept) == (outcome, outcome == "held_back")
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "joined": live_checked, "checked": live_checked, "missed": restored},
+        "candidate": _HOBOKEN_SHORT,
+    }
+
+
+async def test_a_candidate_that_misses_two_more_and_leaves_one_call_is_held(njt_world, tmp_path):
+    """RULING P: a candidate that misses more restores none, so its call is weighed against
+    none (the larger of 0 and live missed less candidate missed) and holds it; the MISS arm
+    alone, 2 more, is under its margin of three and would pass it."""
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        members(),
+        _trips_renamed(_renumbered(members(), "46", "9046"), _first_running(2)),
+    )
+    assert (outcome, kept) == ("held_back", True)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": _IN_STEP,
+        "candidate": {**_STOP_46_SHORT, "joined": 84, "checked": 84, "missed": 2},
+    }
+
+
+async def test_a_candidate_that_restores_hoboken_and_misses_three_more_is_held(njt_world, tmp_path):
+    """RULING P (c), ITS THIRD NAMED POINT, ACCEPTED: the MISS arm is unchanged, so a
+    candidate that misses three more trains is held whatever calls it restores (the fourth
+    outside review's first case). The live schedule lacks Hoboken's 63 (36 calls); the
+    candidate restores it and misses 3 trains the live schedule carries."""
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _hoboken_renumbered(),
+        _trips_renamed(members(), _first_running(3)),
+    )
+    assert (outcome, kept) == ("held_back", True)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": _HOBOKEN_SHORT,
+        "candidate": {**_IN_STEP, "joined": 83, "checked": 83, "missed": 3},
+    }
+
+
 async def test_a_swap_during_a_poll_starts_no_second_poll(njt_world, live, monkeypatch):
     """THE REAL POLL LOOP across a swap (3.1; mutation 8). The NJ Transit poll in flight
     holds generation A; B is assigned while it awaits. The loop's sleep is cut short so the

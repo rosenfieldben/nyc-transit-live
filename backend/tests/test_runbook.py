@@ -356,7 +356,9 @@ def test_the_monitor_section_says_what_the_line_says_of_its_download():
     asks, ruling N's stop arm among it (Claude's sixth pass on PR #165: no call at a stop id
     the run's schedule lacks) and the monitor's own addition after it, the run's own stop
     witness not past its threshold; the live side at its strongest leaving no such call
-    either; the witness arm FAILs whether or not it vouches
+    either, beside which ruling P's weighing changes nothing (Claude's seventh pass: a live
+    side missing none leaves a download none to restore); the witness arm FAILs whether or
+    not it vouches
     (the fifth review round's F3), so the fourth outside review's first case and the two
     former costs are FAILs that do not vouch; and the old opening instructs nothing.
     test_contract_monitor pins the line's own words."""
@@ -393,6 +395,9 @@ def test_the_monitor_section_says_what_the_line_says_of_its_download():
         "that are not ADDED, or leaving any call at a stop id its schedule lacks, does not "
         "vouch, and the clause gives this run's own counts alone, whatever production's counts "
         "read: ruling B's rule for the MISS witness is the stop witness's too.",
+        "The worker weighs a download's calls against the trains it restores (ruling P, "
+        "Claude's seventh pass on PR #165), and beside a live side that misses none a download "
+        "restores none, so that weighing changes nothing here.",
         "and then with the two contents, the first 16 hex digits of this run's download's "
         "content digest and of production's `generation.content`",
         "The fourth outside review's first case (production 4 checked, this run 5 of 8 with 3 "

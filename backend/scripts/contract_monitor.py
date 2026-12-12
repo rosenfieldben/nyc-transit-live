@@ -4657,7 +4657,9 @@ def _interlock_would_hold(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessC
     leaving no call at an absent stop id (under the committed schedule the committed capture
     reads 0, ruling N (a)), so: this run missing MISS_RUN_MIN or more that are not ADDED, or
     leaving one call or more at a stop id its schedule lacks, is held back, whatever
-    production's counts read.
+    production's counts read. Ruling P (Claude's seventh pass on PR #165) weighs the calls
+    against the trains a download restores; beside a live side missing none it restores
+    none, so the answer is as it was (ruling P (b)).
 
     WHAT IT COSTS IS A CLAUSE, NOT A VERDICT. Where the worker reading one body would promote
     (the same four trains missing from both schedules in both bodies, 4 beside 4; a
@@ -4702,12 +4704,14 @@ def _vouches(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessCounts | None)
     stop witness is not past its threshold. By the rule, it misses fewer than three running
     trains that are not ADDED (rulings I and J) and leaves no call at a stop id its schedule
     lacks (ruling N, Claude's sixth pass on PR #165: the rule's counts, asked with the live
-    side's 0). THE STOP WITNESS IS THE MONITOR'S OWN ADDITION, NOT THE RULE'S (ruling N (c),
-    for the fifth review round's F12): the rule no longer reads stop_past_threshold, so a
-    download past it by its share of fast pairs alone, leaving no call at an absent stop id,
-    is one the worker would promote; the line still does not vouch for it, so that it never
-    calls good a download whose own stop witness the witness arm would read as past (F12
-    found the mismatch arm doing so in the line that read the same witness as at odds).
+    side's 0; ruling P, the seventh pass, weighs them against the trains a download restores,
+    and beside a live side missing none it restores none). THE STOP WITNESS IS THE MONITOR'S
+    OWN ADDITION, NOT THE RULE'S (ruling N (c), for the fifth review round's F12): the rule
+    no longer reads stop_past_threshold, so a download past it by its share of fast pairs
+    alone, leaving no call at an absent stop id, is one the worker would promote; the line
+    still does not vouch for it, so that it never calls good a download whose own stop
+    witness the witness arm would read as past (F12 found the mismatch arm doing so in the
+    line that read the same witness as at odds).
     Together they keep the fifth outside review's second finding closed: a download that
     restores ten trip ids, or corrects 22 train numbers, and is itself one stop short is not
     vouched for, on either arm. Where its witnesses read nothing there is no count to ask

@@ -2393,7 +2393,9 @@ def test_the_stop_arm_compares_the_calls_each_side_leaves_at_absent_stop_ids():
     Hoboken lost, 36). The share of fast pairs is no longer in the rule, so a stop witness
     past by it alone holds nothing back (the sixth outside review's repair kept out a day).
     THE PRECEDENCE IS STEP 1'S: a live side behind by its numbers, or unable to judge, is
-    protected from nothing, so a candidate that cures it is promoted even one stop short."""
+    protected from nothing, so a candidate that cures it is promoted even one stop short. Each
+    row misses alike on both sides, so ruling P, which weighs the calls against the trains the
+    candidate restores, reads every one as ruling N did."""
     in_step, quiet = report(86, 86), _missing(0)
     holds = njt_feed.holds_candidate_back
     assert holds(in_step, in_step, quiet, ONE_STOP_SHORT), "Hoboken lost, 0 beside 36: held"
@@ -2411,17 +2413,44 @@ def test_the_stop_arm_compares_the_calls_each_side_leaves_at_absent_stop_ids():
     assert not holds(report(4, 4), in_step, quiet, ONE_STOP_SHORT), "live cannot judge"
 
 
-def test_a_candidate_better_by_its_misses_but_one_call_short_is_held_as_built():
-    """PINNED AS BUILT (ruling N's third trade; the seventh review round's F2): the stop arm
-    comes before the MISS arm, so a candidate that restores trains the live side misses and
-    leaves one more call at an absent stop id is held, with no bound, ruling O's being for
-    holds no decode could judge. Where the live side's misses reach the code (five and a
-    tenth of those running) the code is named and the monitor's witness arm FAILs; under it,
-    as here, nothing is named (Known gaps at merge)."""
-    in_step = report(86, 86)
-    assert njt_feed.holds_candidate_back(
-        in_step, in_step, witnessed(missed=4), witnessed(absent_stop_trips=1)
-    )
+def test_the_stop_arm_weighs_the_calls_against_the_trains_the_candidate_restores():
+    """Ruling P (Claude's seventh pass on PR #165, on the seventh review round's F2), the
+    rule's own table: with the live side in step, a candidate is held back for its calls only
+    where they outnumber the trains it restores, a call and a train weighed one for one, on
+    the one body: candidate calls less live calls greater than the larger of 0 and live
+    missed less candidate missed. The seventh round's F2 pinned the first row held, as built
+    under ruling N; it is promoted, as `main` takes it. A candidate that restores no train is
+    weighed against none, so one call still holds it (the larger of 0: one that misses more
+    restores none, and its calls are not weighed against a negative); and the MISS arm after
+    it is unchanged, so a candidate that misses three more is held whatever calls it
+    restores."""
+    in_step, quiet = report(86, 86), _missing(0)
+    holds = njt_feed.holds_candidate_back
+    one_call = witnessed(absent_stop_trips=1)
+    assert not holds(in_step, in_step, _missing(4), one_call), "F2: 4 restored beside 1 call"
+    assert not holds(in_step, in_step, _missing(8), one_call), "8 restored beside 1 call"
+    assert not holds(in_step, in_step, _missing(1), one_call), "1 restored beside 1 call"
+    assert holds(in_step, in_step, quiet, one_call), "none restored beside 1 call: held"
+    assert holds(in_step, in_step, _missing(4), ONE_STOP_SHORT), "Hoboken, 4 restored: held"
+    assert holds(in_step, in_step, _missing(35), ONE_STOP_SHORT), "Hoboken, 35 restored: held"
+    assert not holds(in_step, in_step, _missing(36), ONE_STOP_SHORT), "Hoboken, 36 restored"
+    two_more = witnessed(missed=2, absent_stop_trips=1)
+    assert holds(in_step, in_step, quiet, two_more), "2 more missed and 1 call: held"
+    # Restored is net of the candidate's own misses, and calls net of the live side's.
+    assert holds(in_step, in_step, _missing(4), witnessed(missed=2, absent_stop_trips=3))
+    assert not holds(in_step, in_step, _missing(4), witnessed(missed=2, absent_stop_trips=2))
+    penn_short = witnessed(missed=4, absent_stop_trips=42)
+    assert holds(in_step, in_step, penn_short, witnessed(absent_stop_trips=78)), "36 beside 4"
+    penn_short_more = witnessed(missed=36, absent_stop_trips=42)
+    assert not holds(in_step, in_step, penn_short_more, witnessed(absent_stop_trips=78))
+    # The larger of 0: equal calls and two more missed are weighed against none, not -2.
+    assert not holds(in_step, in_step, ONE_STOP_SHORT, witnessed(missed=2, absent_stop_trips=36))
+    assert not holds(in_step, in_step, quiet, _missing(2)), "no call, 2 more missed: promoted"
+    # The MISS arm unchanged (ruling P (c), accepted): Hoboken restored, three more missed.
+    assert holds(in_step, in_step, ONE_STOP_SHORT, _missing(3)), "restores 36 calls, misses 3"
+    # The precedence unchanged: a live side behind or unable to judge protects nothing.
+    assert not holds(report(86, 86, 30), in_step, quiet, one_call), "live behind"
+    assert not holds(report(4, 4), in_step, quiet, one_call), "live cannot judge"
 
 
 def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
@@ -2445,6 +2474,24 @@ def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
         (report(86, 86), report(86, 86), _missing(0), SHARE_PAST, False),
         (report(86, 86), report(86, 86), _missing(0), SHARE_UNDER_FLOOR, False),
         (report(86, 86), report(86, 86), SHARE_PAST, _missing(0), False),
+        # Ruling P's weighing: calls against the trains restored, each net of the other side.
+        (report(86, 86), report(86, 86), _missing(4), witnessed(absent_stop_trips=1), False),
+        (report(86, 86), report(86, 86), _missing(35), ONE_STOP_SHORT, True),
+        (report(86, 86), report(86, 86), _missing(36), ONE_STOP_SHORT, False),
+        (
+            report(86, 86),
+            report(86, 86),
+            _missing(0),
+            witnessed(missed=2, absent_stop_trips=1),
+            True,
+        ),
+        (
+            report(86, 86),
+            report(86, 86),
+            ONE_STOP_SHORT,
+            witnessed(missed=2, absent_stop_trips=36),
+            False,
+        ),
     ]
     for live, candidate, live_witness, candidate_witness, held in cases:
         assert (

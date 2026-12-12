@@ -6470,6 +6470,19 @@ def test_ruling_n_vouches_at_0_calls_at_an_absent_stop_id_and_not_at_1(arm, own,
     _assert_instructs_nothing(line)
 
 
+def test_ruling_p_leaves_the_monitors_question_as_it_was():
+    """Ruling P (b) (Claude's seventh pass on PR #165): the worker weighs a download's calls
+    against the trains it restores, and the monitor asks beside a live side that misses
+    none, beside which a download restores none. So one call is held back whatever this run
+    misses, as under ruling N, and two misses with no call are under the MISS arm's three."""
+    fresh = _fresh(86)
+    for missed in (0, 1, 2):
+        own = _witness_counts(missed=missed, absent_stop_trips=1, absent_stop_calls=1)
+        assert cm._interlock_would_hold(fresh, own) is True, missed
+    own = _witness_counts(missed=2, absent_stop_trips=0, absent_stop_calls=0)
+    assert cm._interlock_would_hold(fresh, own) is False
+
+
 def test_ruling_n_a_download_past_by_its_share_of_fast_pairs_alone_is_not_vouched_for():
     """The monitor's own addition, not the rule's (ruling N (c), Claude's sixth pass on PR
     #165, for the fifth review round's F12): a download whose own stop witness is past its

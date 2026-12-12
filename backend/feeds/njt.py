@@ -733,8 +733,9 @@ def holds_candidate_back(
     candidate no worse than the live generation by that margin passes; and, from ruling N
     (Claude's sixth pass on PR #165, in place of ruling M's comparison of verdicts), when on
     the one body the candidate leaves more calls at stop ids it lacks than the live decode
-    does. `live_witness` and `candidate_witness` are each decode's whole WitnessCounts, read
-    by the worker on that body.
+    does, by more, from ruling P (Claude's seventh pass), than the trains it restores.
+    `live_witness` and `candidate_witness` are each decode's whole WitnessCounts, read by the
+    worker on that body.
 
     WHY A MARGIN AND NOT A LIMIT ON THE LIVE SIDE (Claude's pass on PR #165, item 1). Step 2
     first read the live side as "and its own misses are under Q9's trigger", so three trip
@@ -780,8 +781,8 @@ def interlock_holds_back(
 ) -> bool:
     """Q21's interlock over counts alone, the rule holds_candidate_back states over two
     decodes: the live side can judge and is not behind, and the candidate is behind, or
-    leaves more calls at absent stop ids than the live side, or misses at least
-    MISS_RUN_MIN more that are not ADDED than the live side.
+    leaves more calls at absent stop ids than the live side by more than the trains it
+    restores, or misses at least MISS_RUN_MIN more that are not ADDED than the live side.
 
     ONE RULE, TWO READERS (Claude's second pass on PR #165, item 1). The worker asks it of
     its two decodes of one body (holds_candidate_back); the contract monitor asks it of each
@@ -792,7 +793,9 @@ def interlock_holds_back(
     are of another trip-update body than the run's, so none of them is read there; the
     strongest live side is the one beside which the rule holds the most back, so the run
     vouches for nothing the worker would hold back, at the cost of not vouching for some
-    downloads the worker would promote. What it vouches for licenses nothing: a Redeploy
+    downloads the worker would promote. It is still the strongest under ruling P: beside a
+    live side missing none a candidate restores none, so any call holds it and the monitor's
+    answer is as it was (ruling P (b)). What it vouches for licenses nothing: a Redeploy
     for NJ Transit's refresh is Ben's recorded decision (ruling L, his, Claude's fifth pass).
     Keyword arguments, so neither reader can hand a live count in a candidate's place.
 
@@ -800,7 +803,8 @@ def interlock_holds_back(
     the sixth review round's F1 and the sixth outside review's first finding, in place of
     ruling M's comparison of verdicts). With the live side in step, the candidate is held
     back where, on the one body, it leaves more calls at stop ids it lacks than the live
-    side does: candidate_absent_calls greater than live_absent_calls. A threshold is for
+    side does: candidate_absent_calls greater than live_absent_calls, which ruling P weighs
+    against the trains the candidate restores (below). A threshold is for
     raising an alarm on one schedule (stop_past_threshold stays the stop run's, the code's
     and the monitor's own read); the interlock sets two schedules against each other on one
     body, where the same trip updates are read twice and any difference is the schedules',
@@ -811,22 +815,39 @@ def interlock_holds_back(
     4 calls), and a hold let go when a station's calls fell under five; and the share of
     fast pairs, which is no longer in the rule, kept a valid repair out for a day.
 
+    THE STOP ARM WEIGHS WHAT THE CANDIDATE RESTORES (ruling P, Claude's seventh pass on PR
+    #165, on the seventh review round's F2). The calls the candidate adds are held against
+    the trains it restores: candidate_absent_calls less live_absent_calls greater than the
+    larger of 0 and live_missed less candidate_missed. Under ruling N a candidate that
+    restored 4 trains the live schedule misses and left 1 call at stop 46 was held, with no
+    bound and nothing named, where `main` takes it; and one call the feed kept making at a
+    stop id only the live schedule has would have held every later publication the same way.
+    The larger of 0: a candidate that misses more restores none, and its calls are weighed
+    against none. The MISS arm after it is unchanged.
+
     THE TRADES, named so each can be contested (ruling N (d)): equal counts are not held, so
     a gap both schedules share passes, and so does a candidate that leaves fewer calls at
     absent stop ids than the live side while losing another station (Penn restored, 42
     calls, Hoboken lost, 36); where no trip in the body calls at the lost station nothing is
-    compared and the candidate passes; one call at a stop id only the live schedule has
-    holds a candidate back for as long as the feed makes it, a judged hold having no bound
-    (ruling O); and stations whose ids are exchanged are not seen at all (owed to a branch
-    of its own). THE PRECEDENCE IS STEP 1'S, a trade named so it can be contested: a live
-    side that cannot judge, or is behind by its numbers, is protected from nothing, so a
-    candidate that cures a schedule behind is promoted even one stop short, and the stop run
-    it opens keeps the code named and the evidence's rungs checking."""
+    compared and the candidate passes; and stations whose ids are exchanged are not seen at
+    all (owed to a branch of its own). Ruling P (c) names three more: a call and a train are
+    weighed one for one; a candidate that restores no train is still held for one call for
+    as long as the feed makes it, a judged hold having no bound (ruling O), since nothing
+    measured says it is better and it is no worse for riders than the schedule held (a judged
+    hold that lasts, named, is owed to the alarms branch); and the MISS arm still holds a
+    candidate that misses three more trains whatever calls it restores, accepted.
+
+    THE PRECEDENCE IS STEP 1'S, a trade named so it can be contested: a live side that
+    cannot judge, or is behind by its numbers, is protected from nothing, so a candidate
+    that cures a schedule behind is promoted even one stop short, and the stop run it opens
+    keeps the code named and the evidence's rungs checking."""
     if not can_judge_schedule(live_checked) or schedule_behind(live_mismatches, live_checked):
         return False
     if schedule_behind(candidate_mismatches, candidate_checked):
         return True
-    if candidate_absent_calls > live_absent_calls:
+    # Ruling P: the calls the candidate adds are weighed against the trains it restores, one
+    # for one, and a candidate that restores none is weighed against none.
+    if candidate_absent_calls - live_absent_calls > max(0, live_missed - candidate_missed):
         return True
     return candidate_missed - live_missed >= MISS_RUN_MIN
 

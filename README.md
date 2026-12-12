@@ -1257,7 +1257,8 @@ Redeploy. The licence is void where any of these four holds:
    content and whenever it began. Two exceptions, each a case where the worker's own next
    check promotes what it holds: production's last decode is behind
    (`njt_feeds.number_mismatches` 5 or more and a quarter or more of `njt_feeds.checked`); or
-   it cannot judge (`njt_feeds.checked` under 5) and the hold began a period or more before
+   it cannot judge (`njt_feeds.checked` a number under 5; null, a failed poll, is no reading,
+   and the exception does not apply) and the hold began a period or more before
    the read (`held_back_since` at least one timer period, `NJT_REFRESH_PERIOD_S`, 6 h by
    default, before the read's own instant).
 4. The refresh is reaching NJ Transit: `last_check` reads `unchanged`, `promoted`,
@@ -1665,8 +1666,9 @@ the worker could set against the download's misses is nothing. So, production in
 run missing three or more running trains that are not ADDED is a `WARN` that licenses nothing
 and gives this run's `missed` alone, whatever production's reads. That has a cost, pinned as
 one: the same four trains missing from both schedules and running in both bodies (4 beside 4)
-is a `WARN` where the worker, reading one body, would promote; a `WARN` sends no Redeploy, so
-the cost is a Redeploy waited for. The two decodes are still of two bodies, so the worker on
+is a `WARN` where the worker, reading one body, would promote; a `WARN` licenses nothing, so
+the cost is a licence withheld while those trains run, and since the licence is for a refresh
+that is failing, deferred or stopped, no promotion of the worker's comes in its place either. The two decodes are still of two bodies, so the worker on
 its own may hold back a download this run's body passes; the runbook's third and fourth void
 clauses, a hold on record and a refresh still reaching NJ Transit, leave that to the worker's
 own next check. The first arm need not ask it: its `FAIL` needs production behind, and the

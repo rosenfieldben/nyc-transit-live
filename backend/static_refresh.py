@@ -694,6 +694,17 @@ def mark_crossings_passed(record: ArchiveRefresh, generation: NjtGeneration, now
             record.validity_fired.add((content, name))
 
 
+def answer_crossings(record: ArchiveRefresh, generation: NjtGeneration, now: float) -> None:
+    """Mark every crossing of `generation` that has come by `now` as answered: what a
+    `validity` check does before it runs (RefreshWorker.check), so it fires once. A module
+    function, not inline in check, so the replay of the scheduler in the tests marks a
+    crossing by the worker's own rule and not by a copy of it (the fourth review round on
+    PR #165, F11)."""
+    for name, at in validity_crossings(generation.identity.service_through).items():
+        if at <= now:
+            record.validity_fired.add((generation.identity.content, name))
+
+
 def next_validity_crossing(record: ArchiveRefresh, generation: NjtGeneration) -> float | None:
     """The earliest crossing of the live generation the trigger has not fired for."""
     content = generation.identity.content
@@ -1190,10 +1201,7 @@ class RefreshWorker:
         """One check, the validity crossing it answers marked fired first."""
         generation = njt_generation(self.app.state)
         if trigger == VALIDITY and generation is not None:
-            now = self.io.clock()
-            for name, at in validity_crossings(generation.identity.service_through).items():
-                if at <= now:
-                    self.njt.validity_fired.add((generation.identity.content, name))
+            answer_crossings(self.njt, generation, self.io.clock())
         return await check_njt(self.app, self.njt, trigger, self.io)
 
     async def _wait(self, timeout: float | None) -> None:

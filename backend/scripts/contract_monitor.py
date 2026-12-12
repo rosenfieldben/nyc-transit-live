@@ -4606,8 +4606,8 @@ def _judge_production_witnesses(
             f"production's schedule is not the one NJ Transit's trains run to, by {under}, but "
             f"this run's download lacks the trip ids of {own.missed} running trains not marked "
             f"ADDED, {njt_feed.MISS_RUN_MIN} or more, and the app's interlock would hold such a "
-            "download back even beside a production in step that misses none, so a redeploy "
-            "would load a publication the app keeps out: licensing nothing"
+            "download back even beside a production in step that misses none, so this run "
+            "cannot vouch that the app would take it: licensing nothing"
         )
     elif under:
         verdicts.append(FAIL)
@@ -4655,7 +4655,11 @@ def _interlock_would_hold(
     MISS_RUN_MIN or more that are not ADDED is held back. THE COST, pinned as one: the same
     four trains missing from both schedules in both bodies (4 beside 4) reads held back here
     where the worker, reading one body, would promote. A WARN licenses nothing, so the cost
-    is a Redeploy waited for, never one sent onto a publication the worker keeps out.
+    is a licence withheld while those trains run (the fourth review round's F6): the licence
+    is for a refresh that is failing, deferred or stopped (ruling F), so no promotion of the
+    worker's comes in its place either. Never a Redeploy sent onto a publication the worker
+    keeps out. The WARN's words say what holds in every case it is given, the cost's
+    included: this run cannot vouch that the app would take the download (F7).
 
     None where production's checked and number_mismatches are not two counts (the mismatch
     arm's own test of them): the rule cannot be asked, and a licence it might contradict is

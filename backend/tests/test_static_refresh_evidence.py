@@ -1316,6 +1316,9 @@ async def test_a_usage_limit_wait_defers_a_validity_crossing_to_its_end(live, cr
     assert await look(worker, clock) == ("stop", "failed")
     end = clock.now
     assert worker.njt.next_check_at == end + PERIOD
+    # A crossing still to come inside the wait labels the wait's end already (the fourth
+    # review round's F10: only the due half was asserted).
+    assert worker.next_action() == (end + PERIOD, "validity"), "the crossing to come"
     clock.now = crossing
     assert worker.next_action() == (end + PERIOD, "validity"), "the crossing waits for the wait"
     assert await look(worker, clock) is None
@@ -1331,13 +1334,16 @@ async def test_a_usage_limit_wait_defers_a_validity_crossing_to_its_end(live, cr
     assert len(posts) == 2
 
 
-def _scheduled(live, first: float, outcomes, *, horizon: float, download_s: float = 1.0):
+def _scheduled(live, first: float, outcomes, *, horizon: float, download_s: float = 1.0, runs=None):
     """The instants checks begin at, as the worker's own scheduler (RefreshWorker.next_action)
     puts them, from a cold start a period before `first`, at the shortest jitter, each check
     taking `download_s` and ending as `outcomes` gives in turn (the last repeated), with no
     download and no build: next_action and finish alone, the validity crossing marked
-    answered as RefreshWorker.check marks it. A stop run opens 2 s after the first check
-    and holds throughout. Each outcome is (outcome, content)."""
+    answered by RefreshWorker.check's own rule (answer_crossings). A stop run opens 2 s
+    after the first check and holds throughout, unless `runs` says otherwise: (seconds after
+    the first check, the run open from then on, or None for none) in order, the scheduler
+    asked again at each change as the trains poll's decode would wake it. Each outcome is
+    (outcome, content)."""
     clock = Clock(first - PERIOD)
     app = world(live)
     held = static_refresh.assign_njt(app, live, now=clock.now)
@@ -1346,21 +1352,28 @@ def _scheduled(live, first: float, outcomes, *, horizon: float, download_s: floa
     worker = static_refresh.RefreshWorker(app, io)
     worker.cold_start_promoted(held, None)
     starts: list[float] = []
-    for n in range(10_000):
-        if starts and getattr(app.state, "njt_stop_run", None) is None:
+    pending = list(runs or [])
+    n = -1
+    for _ in range(10_000):
+        if runs is None and starts and getattr(app.state, "njt_stop_run", None) is None:
             clock.now = starts[0] + 2
             app.state.njt_stop_run = njt_feed.StopRun(clock.now, clock.now)
+        while pending and first + pending[0][0] <= clock.now:
+            at, is_open = pending.pop(0)
+            app.state.njt_stop_run = njt_feed.StopRun(first + at, first + at) if is_open else None
         action = worker.next_action()
         assert action is not None
         when, trigger = action
+        if pending and first + pending[0][0] < max(clock.now, when):
+            clock.now = first + pending[0][0]
+            continue
         clock.now = max(clock.now, when)
         if clock.now >= first + horizon:
             return starts
         starts.append(clock.now)
         if trigger == "validity":
-            for name, at in static_refresh.validity_crossings("20270501").items():
-                if at <= clock.now:
-                    worker.njt.validity_fired.add((held.identity.content, name))
+            static_refresh.answer_crossings(worker.njt, held, clock.now)
+        n += 1
         outcome, content = outcomes[min(n, len(outcomes) - 1)]
         clock.advance(download_s)
         static_refresh.finish(
@@ -1392,6 +1405,37 @@ def test_a_validity_crossings_check_begins_58_s_after_the_check_before_it(live):
     first = static_refresh.validity_crossings("20270501")["past"] - 60
     starts = _scheduled(live, first, _two_publications_held_in_turn(), horizon=700.0)
     assert [round(at - first) for at in starts] == [0, 2, 60, 601]
+
+
+@pytest.mark.parametrize(
+    "offset,runs,counts",
+    [
+        pytest.param(86400, [(2, True)], (10, 30), id="no-crossing-in-the-day"),
+        pytest.param(-10800, [(2, True)], (11, 31), id="a-crossing-at-3-h-the-run-held"),
+        pytest.param(
+            -60,
+            [(2, True), (59, False), (62, True)],
+            (12, 32),
+            id="the-run-ends-before-the-crossing-and-opens-after",
+        ),
+    ],
+)
+def test_nothing_failed_no_hold_nothing_promoted_beside_a_validity_crossing(
+    live, offset, runs, counts
+):
+    """The fourth review round's F4 (ruling D: every figure a tested sequence's count): with
+    every check unchanged, Q3's 10 and 30 hold where no validity crossing falls in the window.
+    A crossing three hours in, the run held throughout, adds its own check: 11 and 31. A run
+    that ends a second before the crossing and opens again two seconds after it adds two:
+    the crossing's check ends with no run open, which returns the evidence's ladder to its
+    first rung, so the new run's start is a check at once again (12 and 32)."""
+    crossings = static_refresh.validity_crossings("20270501")
+    # A day past the band crossing, the past crossing a month away: no crossing in the day.
+    first = crossings["band"] + 86400 if offset == 86400 else crossings["past"] + offset
+    unchanged = [("unchanged", None)]
+    six_h = _scheduled(live, first, unchanged, horizon=21600.0, runs=runs)
+    day = _scheduled(live, first, unchanged, horizon=86400.0, runs=runs)
+    assert (len(six_h), len(day)) == counts
 
 
 def test_the_outside_reviews_stress_case_through_the_scheduler(live):

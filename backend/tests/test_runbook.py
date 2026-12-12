@@ -180,9 +180,11 @@ def test_the_third_clause_excepts_a_production_that_cannot_judge_past_a_period()
     """Clause 3's second exception: production cannot judge AND the hold began a period or
     more before the read, the interlock's bounded hold, which the worker's next check ends.
     The period is the timer's, named where the operator reads it, and read against the
-    read's own instant."""
+    read's own instant. A null `checked`, a failed poll, is no reading (the fourth review
+    round's F9: read as a number it is under 5 in jq, and lifted clause 3)."""
     assert (
-        "or it cannot judge (`njt_feeds.checked` under 5) and the hold began a period or more "
+        "or it cannot judge (`njt_feeds.checked` a number under 5; null, a failed poll, is no "
+        "reading, and the exception does not apply) and the hold began a period or more "
         "before the read (`held_back_since` at least one timer period, `NJT_REFRESH_PERIOD_S`, "
         "6 h by default, before the read's own instant)."
     ) in _runbook()
@@ -259,9 +261,12 @@ def test_the_monitor_section_says_the_interlock_is_asked_at_its_strictest():
         "ADDED is a `WARN` that licenses nothing and gives this run's `missed` alone, whatever "
         "production's reads. That has a cost, pinned as one: the same four trains missing from "
         "both schedules and running in both bodies (4 beside 4) is a `WARN` where the worker, "
-        "reading one body, would promote;"
+        "reading one body, would promote; a `WARN` licenses nothing, so the cost is a licence "
+        "withheld while those trains run, and since the licence is for a refresh that is "
+        "failing, deferred or stopped, no promotion of the worker's comes in its place either."
     ) in monitor
     assert "gives both sides' `missed`" not in monitor
+    assert "the cost is a Redeploy waited for" not in monitor
 
 
 def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():

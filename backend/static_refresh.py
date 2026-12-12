@@ -1164,6 +1164,15 @@ class RefreshWorker:
             # `validity`, as a crossing due with the timer is: re-run as the timer, it would
             # leave the crossing unfired and a second download would follow at once.
             return now, VALIDITY if due_crossing else record.next_trigger
+        # A USAGE-LIMIT WAIT DEFERS EVERY TRIGGER (Claude's third pass on PR #165, item 3; Q2).
+        # getGTFS refused the last check for its usage limit, and Q2 has the next one wait a
+        # whole period: a validity crossing that comes during that wait, due or to come, starts
+        # no check of its own (it used to, a second POST seconds after the refusal). The check
+        # at the wait's end answers every crossing that has come, labelled `validity` as a
+        # crossing due with the timer is, and check() marks them answered.
+        if record.usage_limited and record.next_check_at is not None and now < record.next_check_at:
+            waited = crossing is not None and crossing <= record.next_check_at
+            return record.next_check_at, VALIDITY if waited else record.next_trigger
         if due_crossing:
             return now, VALIDITY
         options = []

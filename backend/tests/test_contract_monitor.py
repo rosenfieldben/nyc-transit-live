@@ -4576,10 +4576,16 @@ def test_a_stop_witness_that_cannot_say_leaves_a_miss_witness_under_its_fail():
     )
 
 
-def test_both_witnesses_judged_each_on_its_own_the_worse_wins():
+def test_both_witnesses_judged_each_on_its_own_both_printed():
     """The MISS witness past on both sides (WARN) and the stop witness past in production
-    alone (FAIL): each is judged by its own counts, both clauses are printed, and the line
-    takes the worse."""
+    alone: each is judged by its own counts and both clauses are printed. The stop witness
+    under once FAILed here, production's 86 missed set against this run's 3; since ruling E
+    (Claude's third pass on PR #165, item 2) the interlock is asked with production missing
+    none, so this run's 3 is the hold and the stop witness's row is the interlock's WARN.
+    That is ruling E's cost again: production's 86 are of its own body, so the worker,
+    reading one, would set them against this run's 3 and promote. The line is a WARN that
+    licenses nothing; test_a_stop_witness_that_cannot_say_leaves_a_miss_witness_under_its_fail
+    keeps the worse of a WARN and a FAIL."""
     line = _schedule_line(
         _fresh(86),
         own=_witness_counts(missed=3),
@@ -4587,18 +4593,18 @@ def test_both_witnesses_judged_each_on_its_own_the_worse_wins():
         static_archives=_refreshed(),
     )
     assert (line.status, line.detail) == (
-        cm.FAIL,
+        cm.WARN,
         f"{_IN_STEP}; NJ Transit's realtime feed is at odds with its own schedule, so a "
         "redeploy would load a schedule the trains are not on either: the MISS witness (86 of 90 "
         "running trains carry a trip id production's schedule lacks and are not marked ADDED; "
-        "3 of 90 against the schedule this run downloaded); the refresh did not take: "
-        "production's schedule is not the one NJ Transit's trains run to, by the stop witness "
-        "(85 trips call at a stop id production's schedule lacks, 556 of 919 measured pairs "
-        "above 250 km/h; 0 trips and 8 of 1130 pairs against the schedule this run "
-        "downloaded), and static_archives.njt reads last_check unchanged at "
-        "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
-        "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
-        "generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
+        "3 of 90 against the schedule this run downloaded); production's schedule is not the "
+        "one NJ Transit's trains run to, by the stop witness (85 trips call at a stop id "
+        "production's schedule lacks, 556 of 919 measured pairs above 250 km/h; 0 trips and 8 "
+        "of 1130 pairs against the schedule this run downloaded), but this run's download "
+        "lacks the trip ids of 3 running trains not marked ADDED, 3 or more, and the app's "
+        "interlock would hold such a download back even beside a production in step that "
+        "misses none, so a redeploy would load a publication the app keeps out: licensing "
+        "nothing",
     )
 
 
@@ -5466,13 +5472,21 @@ def _licensed_by_the_stop_witness(content):
 
 def _held_back_by_the_interlock(missed):
     """The witness arm's interlock row on _ONE_STOP_SHORT beside a download this run misses
-    `missed` of the feed's trains against."""
+    `missed` of the feed's trains against. Since ruling E (Claude's third pass on PR #165,
+    item 2) it gives this run's count alone: the rule is asked with production missing none,
+    so production's missed is not what held the download back, and it is not printed."""
     return (
         f"{_ONE_STOP_SHORT_IN_STEP}; production's schedule is not the one NJ Transit's trains "
-        f"run to, {_BY_THE_STOP_WITNESS}, but the app's interlock would hold this run's "
-        f"download back (missed: 0 in production's last decode, {missed} in this run's), so a "
-        "redeploy would load a publication the app keeps out: licensing nothing"
+        f"run to, {_BY_THE_STOP_WITNESS}, but this run's download lacks the trip ids of {missed} "
+        "running trains not marked ADDED, 3 or more, and the app's interlock would hold such a "
+        "download back even beside a production in step that misses none, so a redeploy would "
+        "load a publication the app keeps out: licensing nothing"
     )
+
+
+# The witness arm's licensing FAIL on _ONE_STOP_SHORT as _schedule_line reads it, which hands
+# the line no content of this run's download, so the download's content prints "not recorded".
+_LICENSED_WITH_NO_CONTENT = _licensed_by_the_stop_witness("not recorded")
 
 
 @pytest.mark.parametrize(
@@ -5499,8 +5513,11 @@ def test_the_licence_never_contradicts_the_interlock(
     promotes, holds back, holds back. Before this item the line read FAIL five times, and
     the last two licensed a Redeploy onto a publication the worker was holding back. The line
     now asks the worker's own rule before the FAIL, and agrees with it: FAIL, FAIL, FAIL,
-    WARN, WARN, the WARN licensing nothing and giving both sides' missed (0 against 3, 0
-    against 81: at three more, Q9's trigger, the interlock holds)."""
+    WARN, WARN, the WARN licensing nothing and giving this run's missed alone (3, 81: at
+    three, Q9's trigger, the interlock holds). Production misses none here, so ruling E
+    (Claude's third pass on PR #165, item 2), which asks the rule with production missing
+    none whatever it missed, reads these five as before; and the one and two lost still
+    FAIL, as ruling B has a download that loses one or two."""
     import dataclasses
 
     raw = (FIX / "njt_tu.pb").read_bytes()
@@ -5564,14 +5581,17 @@ def test_the_mismatch_arm_asks_no_interlock_since_its_fail_needs_production_behi
 
 
 def test_the_interlock_is_asked_of_production_as_the_live_side():
-    """The live side is production's last decode and the candidate this run's: production
-    missing three more than this run holds nothing back (the worker would promote this
-    download), so the witness arm's FAIL stands; three more on this run's side is the hold."""
+    """The live side is production's last decode by its checked and number_mismatches, and
+    the candidate this run's. Since ruling E (Claude's third pass on PR #165, item 2) the
+    live side misses none whatever production's missed reads, so production missing three
+    beside this run's none still holds nothing back (the worker would promote this download)
+    and the witness arm's FAIL stands; this run missing three beside production's none is the
+    hold, and its WARN gives this run's count alone."""
     production = {**_ONE_STOP_SHORT, "missed": 3}
     line = _schedule_line(
         _fresh(86), own=_witness_counts(), njt_feeds=production, static_archives=_refreshed()
     )
-    assert line.status == cm.FAIL
+    assert (line.status, line.detail) == (cm.FAIL, _LICENSED_WITH_NO_CONTENT)
     line = _schedule_line(
         _fresh(86),
         own=_witness_counts(missed=3),
@@ -5582,21 +5602,34 @@ def test_the_interlock_is_asked_of_production_as_the_live_side():
     assert "licenses" not in line.detail and "promoted at" not in line.detail
 
 
-def test_the_interlock_is_asked_of_two_bodies_where_the_worker_reads_one():
-    """The third review round's F2, pinned and left for a ruling: production's last poll
-    carried six trains missing from both schedules (missed 6) that this run's later body no
-    longer carries, and this run's download lacks eight running trip ids (missed 8). The line
-    asks the rule of 6 beside 8, a difference of 2, and FAILs; the worker, reading either one
-    body (0 beside 8, or 6 beside 14), would hold the download back. The runbook's third void
-    clause, the worker's own judgment of the same publication, is the backstop."""
+@pytest.mark.parametrize(
+    "production_missed,own_missed",
+    [
+        pytest.param(6, 14, id="6-and-14"),
+        pytest.param(0, 8, id="0-and-8"),
+        pytest.param(6, 8, id="6-and-8"),
+    ],
+)
+def test_ruling_e_asks_the_interlock_at_its_strictest(production_missed, own_missed):
+    """Ruling E (Claude's third pass on PR #165, item 2) on the third review round's F2, the
+    outside review's three rows. Production's last poll carried six trains missing from both
+    schedules that this run's later body no longer carries, and this run's download lacks
+    eight running trip ids. The worker, reading either one body, sets 6 beside 14 or 0
+    beside 8 (the first two rows, which WARNed before) and holds the download back. The line
+    once asked the rule of production's 6 beside this run's 8 (the third row), a difference
+    of 2, and FAILed, licensing a Redeploy onto a publication the worker keeps out.
+    Production's missed is of another body, and on this run's own body the most the worker
+    could set against the download's misses is nothing, so the rule is asked with
+    production missing none: all three rows WARN, licensing nothing, in this run's count
+    alone."""
     line = _schedule_line(
         _fresh(86),
-        own=_witness_counts(missed=8),
-        njt_feeds={**_ONE_STOP_SHORT, "missed": 6},
+        own=_witness_counts(missed=own_missed),
+        njt_feeds={**_ONE_STOP_SHORT, "missed": production_missed},
         static_archives=_refreshed(),
     )
-    assert line.status == cm.FAIL
-    assert "this FAIL licenses the README's Redeploy" in line.detail
+    assert (line.status, line.detail) == (cm.WARN, _held_back_by_the_interlock(own_missed))
+    # The worker on either one body holds the download back, which the WARN now agrees with.
     for live_missed, candidate_missed in ((0, 8), (6, 14)):
         assert cm.njt_feed.interlock_holds_back(
             live_checked=86,
@@ -5606,6 +5639,44 @@ def test_the_interlock_is_asked_of_two_bodies_where_the_worker_reads_one():
             candidate_mismatches=0,
             candidate_missed=candidate_missed,
         )
+
+
+@pytest.mark.parametrize("production_missed", [0, 6])
+@pytest.mark.parametrize("own_missed", [1, 2])
+def test_ruling_e_leaves_one_or_two_lost_a_fail(production_missed, own_missed):
+    """Ruling B stands beside ruling E: a download that loses one or two running trip ids on
+    a clean decode is under the interlock's three even with production missing none, so
+    the witness arm's FAIL stands and licenses the Redeploy, whatever production missed."""
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(missed=own_missed),
+        njt_feeds={**_ONE_STOP_SHORT, "missed": production_missed},
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (cm.FAIL, _LICENSED_WITH_NO_CONTENT)
+
+
+def test_ruling_e_costs_a_warn_where_the_worker_would_promote():
+    """Ruling E's cost, pinned as a cost: the same four trains missing from both schedules,
+    running in both bodies, so production's last decode misses 4 and this run's misses 4.
+    The worker, reading one body, sets 4 beside 4 and promotes; the line, asking the rule
+    with production missing none, WARNs and licenses nothing. A WARN sends no Redeploy, so
+    the cost is a Redeploy waited for while the worker's own next check promotes."""
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(missed=4),
+        njt_feeds={**_ONE_STOP_SHORT, "missed": 4},
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (cm.WARN, _held_back_by_the_interlock(4))
+    assert not cm.njt_feed.interlock_holds_back(
+        live_checked=86,
+        live_mismatches=0,
+        live_missed=4,
+        candidate_checked=86,
+        candidate_mismatches=0,
+        candidate_missed=4,
+    )
 
 
 @pytest.mark.parametrize(

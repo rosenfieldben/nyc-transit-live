@@ -5,7 +5,9 @@ THE RUNBOOK IS A PROCEDURE, NOT PROSE. It is what an operator does before a merg
 deploys and before a hand Redeploy, and the rulings that shaped it were each a decision with a
 reason (a cold start loads what the interlock holds back; a publisher refusing at a cold start
 leaves its system dark until the next one; a Redeploy must be licensed by a FAIL that still
-describes production). So the sentences that carry those decisions are pinned here, as literals,
+describes production, and since ruling F, Claude's third pass on PR #165, item 1, it waits
+while a hold is on record or the refresh still reaches NJ Transit). So the sentences that
+carry those decisions are pinned here, as literals,
 and a change to one fails a test and has to be made on purpose. Whitespace is folded first,
 because the README wraps its lines where an editor likes.
 
@@ -39,6 +41,16 @@ def _monitoring() -> str:
     return re.sub(r"\s+", " ", text[start:end])
 
 
+def _contract_monitor() -> str:
+    """The contract monitor's section, from its heading to the next heading of any level,
+    whitespace folded: where the README says what production:njt-schedule's second arm asks
+    before its FAIL."""
+    text = README.read_text(encoding="utf-8")
+    start = text.index("### Live upstream contract monitor")
+    end = text.index("\n#", start + 1)
+    return re.sub(r"\s+", " ", text[start:end])
+
+
 def test_the_read_before_a_deploy_has_five_conditions():
     """4.10's four conditions and Step 2's ruling 4's fifth, each as the operator reads it."""
     runbook = _runbook()
@@ -67,24 +79,23 @@ def test_the_read_before_a_deploy_has_five_conditions():
 
 
 def test_only_a_fail_that_still_describes_production_licenses_the_redeploy():
-    """Ruling 1 ("Open at the build", item 9): the newest scheduled run's FAIL, voided by a
-    later promoted check or by /healthz no longer naming the code, read immediately before,
-    and its run recorded."""
+    """Ruling 1 ("Open at the build", item 9): the newest scheduled run's FAIL, read
+    immediately before, and its run recorded. Since Claude's third pass on PR #165, item 1
+    (ruling F), the FAIL is necessary and the read decides: four void clauses, and the read
+    before a deploy's conditions 4 and 5 beside them."""
     runbook = _runbook()
     assert (
         "is licensed by one thing: the newest scheduled monitor run's `FAIL` on "
         "`production:njt-schedule`"
     ) in runbook
     assert (
-        "The licence holds only while that `FAIL` still describes production: a check "
-        "production completes after that run's download and that reads `promoted` voids it "
-        "(the refresh took the publication), and so does `/healthz` no longer naming "
-        "`njt-schedule-behind`."
+        "Read `static_archives.njt` and `/healthz` immediately before the Redeploy. The "
+        "licence is void where any of these four holds:"
     ) in runbook
-    assert "Read `static_archives.njt` and `/healthz` immediately before the Redeploy." in runbook
     assert (
-        "but conditions 4 and 5 still apply: under a mint hold it waits for the hold's end "
-        "unless Ben decides otherwise"
+        "Conditions 4 and 5 of the read before a deploy still apply, where the four clauses "
+        "above stand in for its first three: under a mint hold it waits for the hold's end "
+        "unless Ben decides otherwise."
     ) in runbook
 
 
@@ -93,70 +104,164 @@ def test_the_void_clause_is_read_from_the_two_instants_the_fail_prints():
     after the run's download, and the run printed no time for it. The FAIL now prints when
     the run's NJ Transit download completed and production's generation.promoted_at beside
     it (test_contract_monitor pins both), and the runbook names those two values as what the
-    void clause is read from."""
+    void clause, now the second of four, is read from."""
     runbook = _runbook()
     assert (
-        "The `FAIL` prints the two values the first of these is read from: when that run's NJ "
-        "Transit download completed (UTC, to the second) and, beside it, production's "
+        "The `FAIL` prints the two values the second clause below is read from: when that "
+        "run's NJ Transit download completed (UTC, to the second) and, beside it, production's "
         "`static_archives.njt.generation.promoted_at`."
     ) in runbook
     assert (
-        "Production promoting after that run's download completed (a "
-        "`generation.promoted_at` later than the download time the `FAIL` prints) voids the "
-        "licence, whether the `FAIL` printed it or the read before the Redeploy finds it."
+        "2. `static_archives.njt.generation.promoted_at` is later than the download time the "
+        "`FAIL` prints: production promoted after that run's download completed (the refresh "
+        "took a publication), whether the `FAIL` printed it or the read before the Redeploy "
+        "finds it."
     ) in runbook
 
 
-def test_a_hold_of_the_publication_the_fail_names_voids_the_licence():
-    """Claude's second pass on PR #165, item 2 (d): a third void clause, read immediately
-    before the Redeploy. Production's interlock holding back the very publication that run
-    downloaded means a cold start would load what the worker is keeping out, so
-    held_back_content beginning with the 16 hex digits the FAIL names voids the licence
-    (the field is the whole digest, the FAIL its first 16); the FAIL prints
-    that content after the two instants (test_contract_monitor pins it). And the sentence
-    that let the Redeploy go ahead "whether or not a hold is in force" now says only a hold of
-    another publication does not stop it."""
+def test_the_fail_still_prints_its_two_contents():
+    """Claude's second pass on PR #165, item 2 (b): the FAIL prints the two contents after
+    the two instants (test_contract_monitor pins them). Ruling F keeps the FAIL's words, its
+    two instants and its two contents as they are; the read decides."""
     runbook = _runbook()
     assert (
         "After the two instants the `FAIL` prints two contents: the first 16 hex digits of that "
         "run's download's content digest and of production's "
         "`static_archives.njt.generation.content`."
     ) in runbook
+
+
+def test_ruling_f_says_why_the_redeploy_waits_while_the_refresh_reaches_nj_transit():
+    """Claude's third pass on PR #165, item 1, ruling F (Ben's decision), its reason as the
+    operator reads it: the worker judges what NJ Transit serves with one body and the
+    interlock, which neither the monitor nor a cold start can."""
+    runbook = _runbook()
     assert (
-        "A third clause voids the licence, read immediately before the Redeploy: "
-        "`static_archives.njt.held_back_content` beginning with the 16 hex digits the `FAIL` "
-        "names for that run's download voids it (production's interlock is holding that very "
-        "publication back; wait for the hold's next check), unless production's last decode "
-        "cannot judge or is behind (`njt_feeds.checked` under 5, or `number_mismatches` 5 or "
-        "more and a quarter or more of `checked`): then its interlock holds nothing back, the "
-        "hold is the record of an earlier check, and the worker's next check would promote it."
+        "The `FAIL` is necessary and the read decides (Claude's third pass on PR #165, item 1, "
+        "ruling F, Ben's decision). A cold start has no interlock, so it is never used while "
+        "the interlock is working. The worker judges what NJ Transit serves with one body and "
+        "the interlock, which neither the monitor nor a cold start can, so while the refresh "
+        "reaches NJ Transit its next check is the cure and the Redeploy waits: the Redeploy is "
+        "for a refresh that is failing, deferred or stopped."
     ) in runbook
-    # The third review round's F1: a hold begun after the download, of any content, is a
-    # publication NJ Transit serves now, which a Redeploy (a cold start, no interlock) loads.
+
+
+def test_the_first_clause_voids_where_healthz_no_longer_names_the_code():
+    """Ruling F's clause 1, as before: the FAIL no longer describes production."""
     assert (
-        "A fourth clause voids it too: a hold begun after that run's download completed "
-        "(`held_back_since` later than the download time the `FAIL` prints), whatever its "
-        "content, since NJ Transit serves that publication now and a Redeploy, a cold start "
-        "with no interlock, would load it."
+        "1. `/healthz` no longer names `njt-schedule-behind`: the `FAIL` no longer describes "
+        "production."
+    ) in _runbook()
+
+
+def test_the_third_clause_voids_on_any_hold_on_record():
+    """Ruling F's clause 3: any hold on record, whatever its content and whenever it began,
+    since the worker's next check judges it and a cold start cannot. It replaces the second
+    pass's hold of the FAIL's own publication and the third review round's hold begun after
+    the download, which together left a hold of another publication, begun before the
+    download, licensing a cold start."""
+    assert (
+        "3. A hold is on record: `static_archives.njt.held_back_content` is not null, whatever "
+        "its content and whenever it began. Two exceptions, each a case where the worker's own "
+        "next check promotes what it holds:"
+    ) in _runbook()
+
+
+def test_the_third_clause_excepts_a_production_behind():
+    """Clause 3's first exception: production's last decode behind, against which the
+    interlock holds nothing back, so the worker's next check promotes what it holds."""
+    assert (
+        "production's last decode is behind (`njt_feeds.number_mismatches` 5 or more and a "
+        "quarter or more of `njt_feeds.checked`);"
+    ) in _runbook()
+
+
+def test_the_third_clause_excepts_a_production_that_cannot_judge_past_a_period():
+    """Clause 3's second exception: production cannot judge AND the hold began a period or
+    more before the read, the interlock's bounded hold, which the worker's next check ends.
+    The period is the timer's, named where the operator reads it, and read against the
+    read's own instant."""
+    assert (
+        "or it cannot judge (`njt_feeds.checked` under 5) and the hold began a period or more "
+        "before the read (`held_back_since` at least one timer period, `NJT_REFRESH_PERIOD_S`, "
+        "6 h by default, before the read's own instant)."
+    ) in _runbook()
+
+
+def test_the_fourth_clause_voids_while_the_refresh_reaches_nj_transit():
+    """Ruling F's clause 4: a refresh still reaching NJ Transit is its own cure, so the
+    licence stands only where the refresh is failing, deferred or stopped; and a failure for
+    NJ Transit's usage limit is condition 5's refusal, so the Redeploy waits for it too."""
+    runbook = _runbook()
+    assert (
+        "4. The refresh is reaching NJ Transit: `last_check` reads `unchanged`, `promoted`, "
+        "`held_back` or `refused`, and `next_check_at` is not more than ten minutes past, read "
+        "against the read's own instant. Then the cure is that check, at most an hour away "
+        "while the evidence holds, which judges what NJ Transit serves with one body and the "
+        "interlock."
     ) in runbook
     assert (
-        "On the licence the Redeploy goes ahead whatever `last_check` reads, and a hold of "
-        "another publication begun before that run's download does not stop it, but "
-        "conditions 4 and 5 still apply"
+        "The licence stands only where `last_check` reads `failed` or `deferred`, or "
+        "`next_check_at` is more than ten minutes past with no check since (the worker has "
+        "stopped)."
     ) in runbook
-    assert "whether or not a hold is in force" not in runbook
+    assert (
+        "A `last_check` of `failed` for NJ Transit's usage limit (`last_refresh_error` reads "
+        '"NJ Transit getGTFS usage limit reached") is condition 5\'s refusal: the Redeploy '
+        "waits."
+    ) in runbook
+
+
+def test_the_clauses_ruling_f_replaced_are_gone():
+    """The second pass's third clause (a hold of the FAIL's own publication), the third
+    review round's fourth (a hold begun after the download), and the sentence that let a
+    hold of another publication, or the Redeploy whatever last_check read, go ahead: ruling
+    F voids the licence on any hold on record and reads last_check, so none of them stands."""
+    # Folded to lower case: a sentence that comes back opening one of these phrases is the
+    # same rule back, whatever its capital.
+    runbook = _runbook().lower()
+    for gone in (
+        "a hold of another publication",
+        "A fourth clause voids it too",
+        "whether or not a hold is in force",
+        "beginning with the 16 hex digits the `FAIL` names",
+        "goes ahead whatever `last_check` reads",
+    ):
+        assert gone.lower() not in runbook, gone
 
 
 def test_the_licence_says_what_turns_it_into_a_warn():
     """Items 1 and 2 of Claude's second pass on PR #165, as the runbook's reader meets them:
     the FAIL is never issued onto a publication production already holds, nor, by the second
-    arm, onto a download the app's interlock would hold back."""
+    arm, onto a download the app's interlock would hold back, which since Claude's third pass
+    on PR #165, item 2 (ruling E) is asked at its strictest."""
     runbook = _runbook()
     assert (
         "It shows too that production does not hold the publication the run downloaded and, "
         "by the second arm, that the app's interlock would not hold that download back: either "
         "is a `WARN` instead."
     ) in runbook
+    assert (
+        "The second is the worker's rule asked at its strictest, of this run's decode beside a "
+        "production that misses no train, since production's misses are counted on another "
+        "trip-update body than this run's (Claude's third pass on PR #165, item 2, ruling E)."
+    ) in runbook
+
+
+def test_the_monitor_section_says_the_interlock_is_asked_at_its_strictest():
+    """Ruling E (Claude's third pass on PR #165, item 2) where the README describes the
+    second arm, since the runbook's licence is that arm's FAIL: the interlock is asked with
+    production missing none, its WARN gives this run's missed alone, and its cost is
+    stated as one (test_contract_monitor pins the line's own words and the cost's row)."""
+    monitor = _contract_monitor()
+    assert (
+        "So, production in step, this run missing three or more running trains that are not "
+        "ADDED is a `WARN` that licenses nothing and gives this run's `missed` alone, whatever "
+        "production's reads. That has a cost, pinned as one: the same four trains missing from "
+        "both schedules and running in both bodies (4 beside 4) is a `WARN` where the worker, "
+        "reading one body, would promote;"
+    ) in monitor
+    assert "gives both sides' `missed`" not in monitor
 
 
 def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():

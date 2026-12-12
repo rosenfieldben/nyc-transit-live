@@ -743,7 +743,7 @@ def test_three_failed_checks_then_holds_of_one_candidate_are_the_bounds_worst_ca
 
 @pytest.mark.parametrize("between", ["unchanged", "refused"])
 def test_a_hold_cleared_between_its_checks_begins_its_rungs_again_as_ruled(between):
-    """The second adversarial round's F6, pinned and left for a ruling: a hold of one
+    """The second adversarial round's F6, pinned, a planning estimate (ruling A): a hold of one
     candidate cleared between its checks, by `unchanged` (getGTFS serving the live
     publication in turn) or by a refusal of another content, begins its rungs again at each
     hold, as Step 1's rule and item 4 have it ("returns to the first only where the hold is
@@ -837,8 +837,10 @@ def test_a_usage_limit_refusal_keeps_its_period_through_the_bounded_hold():
 
 
 # Claude's second pass on PR #165, item 5: the bound restated as what it is. The figures by
-# shape are measured counts (planning estimates, ruling A); the guarantee is the ceiling the
-# property below pins, and the usage-limit rule (item 3).
+# shape are measured counts (planning estimates, ruling A). The property below is the
+# harness's lattice's figure (ruling D withdrew it as the code's): the worker enforces no
+# spacing between checks, and the one rule about requests it enforces is the usage-limit wait
+# (Claude's second pass, item 3, and third pass, item 3).
 _LADDER_OUTCOMES = (
     "held_back",
     "held_back_neither",
@@ -976,11 +978,12 @@ def test_no_check_begins_within_the_first_rungs_shortest_wait_of_the_one_before(
     after the timer check, the run's start), so at most 41 checks in any 6 h and 161 in any
     24 h, each reached.
 
-    ON THIS HARNESS'S LATTICE ONLY (the third review round's F3, left for a ruling): at the
+    ON THIS HARNESS'S LATTICE ONLY (the third review round's F3; ruling D): at the
     shortest jitter every rung and the period are multiples of 540 s, and each check ends at
     its own start. The worker does not enforce the 540 s: a bounded hold's promotion, and a
     check pulled back to it, can begin sooner (the test below pins two such cases), so this
-    is a figure of the harness, not a guarantee of the code."""
+    is a figure of the harness, not a guarantee of the code. Ruling D: it stays, as the
+    lattice's figure; no floor is added to the worker."""
     runs, shortest_gap, most_6h, most_24h = 0, float("inf"), 0, 0
     for length in range(1, 6):
         for outcomes in itertools.product(_LADDER_OUTCOMES, repeat=length):
@@ -995,13 +998,14 @@ def test_no_check_begins_within_the_first_rungs_shortest_wait_of_the_one_before(
 
 
 def test_the_worker_does_not_enforce_the_540_s_ceiling_off_the_lattice():
-    """The third review round's F3, pinned and left for a ruling: the ceiling of item 5 (b)
+    """The third review round's F3, pinned as ruling D has it: the ceiling of item 5 (b)
     is the harness's, not the code's. (1) A hold neither decode can judge, of one content,
     begun at 100 s at the jitter 0.96 (rand 0.3): its rungs land at 676 to 21,412 s, and the
     bounded promotion, a period after the hold began, comes 288 s after the last of them.
     (2) At the shortest jitter, a failed check that ends 5 s before such a hold's bound is
     followed by the bound's check 5 s later. Making 540 s a guarantee would take a floor on
-    the spacing of checks in the worker, which item 5 asked not to change."""
+    the spacing of checks in the worker, which ruling D declines: it would delay the
+    bounded hold's promotion and the check at once to save one request per hold."""
     record = after_a_timer_check(ended_at=0.0)
     starts, now = [], 100.0
     while not (
@@ -1291,6 +1295,164 @@ async def test_a_usage_limit_refusal_takes_no_rung_and_no_run_starts_a_check_bef
     assert await look(worker, clock) == ("timer", "unchanged")
     assert worker.next_action() == (clock.now + 600, "behind")
     assert len(posts) == 2
+
+
+@pytest.mark.parametrize("crossing_name", ["band", "past"])
+async def test_a_usage_limit_wait_defers_a_validity_crossing_to_its_end(live, crossing_name):
+    """Claude's third pass on PR #165, item 3 (Q2), at both crossings of a schedule ending
+    2027-05-01 (2027-04-02 and 2027-05-02, New York midnight): a stop check refused for the
+    usage limit 60 s before the crossing waits a whole period, and the crossing starts no
+    check of its own during the wait (it used to start one at the crossing, a second POST
+    60 s after the refusal). The check at the wait's end answers the crossing, labelled
+    `validity`, and no second follows it."""
+    crossing = static_refresh.validity_crossings("20270501")[crossing_name]
+    clock = Clock(crossing - 2000)
+    posts: list = []
+    served: dict = {"raw": njt_auth.NjtUsageLimitError(njt_auth.GTFS_USAGE_LIMIT_MESSAGE)}
+    app, held, worker = held_world(live, clock, body=lambda: served["raw"], posts=posts)
+    clock.now = crossing - 60
+    app.state.njt_rows_generation = held
+    app.state.njt_stop_run = njt_feed.StopRun(clock.now, clock.now)
+    assert await look(worker, clock) == ("stop", "failed")
+    end = clock.now
+    assert worker.njt.next_check_at == end + PERIOD
+    clock.now = crossing
+    assert worker.next_action() == (end + PERIOD, "validity"), "the crossing waits for the wait"
+    assert await look(worker, clock) is None
+    clock.now = crossing + 3600
+    assert await look(worker, clock) is None
+    assert posts == [TOKEN], "one POST until the refusal plus a period"
+    clock.now = end + PERIOD
+    app.state.njt_stop_run = None
+    served["raw"] = archive()
+    assert await look(worker, clock) == ("validity", "unchanged")
+    assert (held.identity.content, crossing_name) in worker.njt.validity_fired
+    assert worker.next_action() == (end + 2 * PERIOD, "timer"), "no second check after it"
+    assert len(posts) == 2
+
+
+def _scheduled(live, first: float, outcomes, *, horizon: float, download_s: float = 1.0):
+    """The instants checks begin at, as the worker's own scheduler (RefreshWorker.next_action)
+    puts them, from a cold start a period before `first`, at the shortest jitter, each check
+    taking `download_s` and ending as `outcomes` gives in turn (the last repeated), with no
+    download and no build: next_action and finish alone, the validity crossing marked
+    answered as RefreshWorker.check marks it. A stop run opens 2 s after the first check
+    and holds throughout. Each outcome is (outcome, content)."""
+    clock = Clock(first - PERIOD)
+    app = world(live)
+    held = static_refresh.assign_njt(app, live, now=clock.now)
+    app.state.njt_rows_generation = held
+    io = static_refresh.RefreshIO(clock=clock, borrow=lambda: TOKEN, rand=shortest)
+    worker = static_refresh.RefreshWorker(app, io)
+    worker.cold_start_promoted(held, None)
+    starts: list[float] = []
+    for n in range(10_000):
+        if starts and getattr(app.state, "njt_stop_run", None) is None:
+            clock.now = starts[0] + 2
+            app.state.njt_stop_run = njt_feed.StopRun(clock.now, clock.now)
+        action = worker.next_action()
+        assert action is not None
+        when, trigger = action
+        clock.now = max(clock.now, when)
+        if clock.now >= first + horizon:
+            return starts
+        starts.append(clock.now)
+        if trigger == "validity":
+            for name, at in static_refresh.validity_crossings("20270501").items():
+                if at <= clock.now:
+                    worker.njt.validity_fired.add((held.identity.content, name))
+        outcome, content = outcomes[min(n, len(outcomes) - 1)]
+        clock.advance(download_s)
+        static_refresh.finish(
+            worker.njt,
+            outcome,
+            trigger=trigger,
+            ended_at=clock.now,
+            error=None if outcome == "unchanged" else static_refresh.TRAINS_NOT_ON_IT,
+            content=content,
+            counts={"trip_updates": None, "live": None, "candidate": None},
+            rand=shortest,
+            evidence=static_refresh.read_evidence(app.state),
+        )
+    raise AssertionError("the horizon was not reached")
+
+
+def _two_publications_held_in_turn() -> list[tuple[str, str | None]]:
+    """An unchanged timer check, an unchanged stop check, then holds of two publications in
+    turn (B, C, B, ...), each a new candidate whose hold begins at the first rung."""
+    holds = [("held_back", "B" if k % 2 == 0 else "C") for k in range(400)]
+    return [("unchanged", None), ("unchanged", None), *holds]
+
+
+def test_a_validity_crossings_check_begins_58_s_after_the_check_before_it(live):
+    """Claude's third pass on PR #165, item 4 (b), the mechanism (ruling D: the worker
+    enforces no spacing between checks): an unchanged timer check at 23:59, a stop run's check
+    at once 2 s later, and the crossing's check at New York midnight, 58 s after the stop
+    check, as next_action schedules them."""
+    first = static_refresh.validity_crossings("20270501")["past"] - 60
+    starts = _scheduled(live, first, _two_publications_held_in_turn(), horizon=700.0)
+    assert [round(at - first) for at in starts] == [0, 2, 60, 601]
+
+
+def test_the_outside_reviews_stress_case_through_the_scheduler(live):
+    """Item 4 (b), the stress case itself, replayed through next_action and finish with
+    one-second checks and no download (a few milliseconds): the timer check at 23:59, the
+    stop check 2 s later, the validity check at midnight, then two rejected archives held
+    back in turn at the shortest wait. 42 checks in the first 6 h and 162 in 24 h, the
+    162nd at 23 h 54 min 39 s: the outside review's count, observed, and no maximum."""
+    first = static_refresh.validity_crossings("20270501")["past"] - 60
+    six_h = _scheduled(live, first, _two_publications_held_in_turn(), horizon=21600.0)
+    day = _scheduled(live, first, _two_publications_held_in_turn(), horizon=86400.0)
+    assert (len(six_h), len(day)) == (42, 162)
+    assert round(day[-1] - first) == 23 * 3600 + 54 * 60 + 39
+
+
+async def test_a_working_worker_keeps_out_what_a_cold_start_would_load(live, monkeypatch, tmp_path):
+    """Claude's third pass on PR #165, item 1, the outside review's P1, through the real
+    worker: a publisher serving A and B in turn. The monitor's run downloads A at D and FAILs
+    naming A; the worker's checks at D - 11 min, D - 1 min and D + 19 min are each served B,
+    which its interlock holds back (the trains are not on it). static_archives.njt as served
+    after each: the hold on record from the first, held_back_since staying the first hold's
+    while last_checked_at and last_good_at move to the last, held_back_content B, never A.
+    The second pass's four clauses all let that FAIL stand (no promotion after D, the code
+    still named, a hold of another content than the FAIL names, begun before D); and a cold
+    start at that moment loads B, what NJ Transit serves then, the very publication the
+    working worker keeps out. Ruling F: while the refresh reaches NJ Transit, the Redeploy
+    waits (the runbook's clauses 3 and 4)."""
+    a_raw, b_raw = archive(retitled()), archive(renamed_trips())
+    a_content = static_shared.archive_content_digest(a_raw)
+    b_content = static_shared.archive_content_digest(b_raw)
+    assert a_content != b_content
+    download = TU_NOW + 3600
+    clock = Clock(download - 2000)
+    app, held, worker = held_world(live, clock, body=b_raw)
+    first_end = None
+    for minutes in (-11, -1, 19):
+        clock.now = download + minutes * 60
+        keep_body(app, TU, clock.now)
+        assert await worker.check("timer") == "held_back"
+        first_end = first_end if first_end is not None else clock.now
+        served = worker.njt.published()
+        assert (served["last_check"], served["held_back_content"]) == ("held_back", b_content)
+        assert (served["held_back_since"], served["last_checked_at"]) == (first_end, clock.now)
+        assert served["last_good_at"] == clock.now
+        assert served["last_refresh_error"] == static_refresh.TRAINS_NOT_ON_IT
+    assert app.state.static["njt"] is held, "the worker kept B out"
+    assert worker.njt.published()["held_back_since"] == download - 660
+
+    monkeypatch.setenv(njt_auth.USERNAME_VAR, "rider")
+    monkeypatch.setenv(njt_auth.PASSWORD_VAR, "secret")
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    monkeypatch.setattr(njt_static, "NJT_STATIC_ZIP", tmp_path / "cold.zip")
+
+    async def publisher_now(url, form, timeout_s):
+        if url.endswith("getToken"):
+            return 200, b'{"UserToken":"t1"}'
+        return 200, b_raw
+
+    monkeypatch.setattr(njt_auth, "_httpx_post", publisher_now)
+    cold = await njt_static.load_njt_static(now=clock.now)
+    assert cold is not None and cold.identity.content == b_content, "a cold start loads B"
 
 
 # ---------------------------------------------------------------------------

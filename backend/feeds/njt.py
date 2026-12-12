@@ -826,8 +826,11 @@ def interlock_counts(report: IdentityReport, witness: WitnessCounts) -> dict[str
     IdentityReport.counts(), under the names njt_feeds publishes them by (the third ruling),
     and from Step 2 Q9's count, `missed`, by which the interlock now judges (the design's
     6.2: "so the counts the interlock serves stay the ones it judges by"); and from ruling M
-    the stop witness's `absent_stop_trips` and whether it is past its threshold
-    (`stop_past`), so a hold whose numbers and misses are equal says why."""
+    the stop witness's counts its threshold reads, `absent_stop_trips`, `measured_pairs` and
+    `fast_pairs`, and whether it is past that threshold (`stop_past`), so a hold whose
+    numbers and misses are equal says why, by either of the threshold's arms (the sixth
+    review round's F6: with the absent stop ids alone, a hold by the share of fast pairs
+    read as absent_stop_trips 0 beside stop_past true, and no count said what held it)."""
     counts = report.counts()
     picked: dict[str, int | bool] = {
         key: counts[key] for key in ("joined", "checked", "number_mismatches")
@@ -836,6 +839,8 @@ def interlock_counts(report: IdentityReport, witness: WitnessCounts) -> dict[str
         **picked,
         "missed": witness.missed,
         "absent_stop_trips": witness.absent_stop_trips,
+        "measured_pairs": witness.measured_pairs,
+        "fast_pairs": witness.fast_pairs,
         "stop_past": stop_past_threshold(witness),
     }
 

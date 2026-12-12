@@ -84,6 +84,9 @@ def test_the_read_before_a_deploy_has_five_conditions():
 
 # Ruling L's rule, part by part, as the runbook states it (Claude's fifth pass on PR #165,
 # item 1 (a) to (f)), each through the opening of the part after it.
+# The heading through the words that name Railway's Redeploy, pinned on to the rule so
+# nothing can be slipped inside its parenthesis (the sixth review round's F8).
+_HEADING = "**The Redeploy for NJ Transit's refresh** (Railway's Redeploy, not Restart, "
 _RULING_L = (
     "whose keeping of the data directory is not measured), by ruling L (Ben's decision, "
     "2026-12-11; Claude's fifth pass on PR #165), which supersedes rulings F, G, H and K. "
@@ -97,7 +100,8 @@ _B = (
     "`promoted`, `held_back` or `refused`, and `next_check_at` is not more than ten minutes "
     "past), its next check is the cure: it judges what NJ Transit serves with one body and the "
     "interlock. A cold start has no interlock and loads whatever NJ Transit serves at that "
-    "moment, which no read can see in advance. "
+    "moment, which no read can see in advance. And a Redeploy costs about half a minute to two "
+    "minutes to the first promotion, and one cold mint. "
 )
 _C = (
     "The question arises only where the refresh is not curing itself: `/healthz` names "
@@ -112,7 +116,9 @@ _D = (
     "`next_check_at`, `last_refresh_error`, `consecutive_failures`, `refresh_failing`, "
     "`held_back_content`, `held_back_since`, `last_good_at`, `interlock_counts`, and "
     "`generation`'s `content` and `promoted_at`; `njt_feeds`' counts; and the newest scheduled "
-    "run's `production:njt-schedule` line, with whether that run vouches for its download. "
+    "run's `production:njt-schedule` line, with whether that run vouches for its download "
+    "where the line is a `FAIL`, the only verdict that says (a `PASS` or `WARN` says nothing of "
+    "the run's own download, and the record says so). "
 )
 _E = (
     "What weighs against a Redeploy, each named with the review that found it, as "
@@ -151,8 +157,7 @@ _AFTER = "**For another archive**"
 def test_ruling_l_heads_the_redeploy_for_nj_transits_refresh():
     """Ruling L names itself where the licence's sentence stood, and what it supersedes,
     after the words that name Railway's Redeploy, which stay as they were."""
-    assert "**The Redeploy for NJ Transit's refresh** (Railway's Redeploy, " in _runbook()
-    assert _RULING_L + _A in _runbook()
+    assert _HEADING + _RULING_L + _A in _runbook()
 
 
 def test_ruling_l_a_the_redeploy_is_bens_recorded_decision_and_nothing_licenses_it():
@@ -199,7 +204,7 @@ def test_ruling_l_f_two_rules_stay_rules_and_what_is_recorded():
 
 def test_ruling_l_is_stated_in_its_order():
     """Item 1: short, and in this order, (a) to (f), contiguous from the heading on."""
-    assert _RULING_L + _A + _B + _C + _D + _E + _F + _AFTER in _runbook()
+    assert _HEADING + _RULING_L + _A + _B + _C + _D + _E + _F + _AFTER in _runbook()
 
 
 def test_the_licence_and_its_void_clauses_are_gone():
@@ -361,3 +366,34 @@ def test_the_stop_runs_share_arm_takes_five_fast_pairs():
         "for the stop run any decode that measures no pair, calls at an absent stop, or is at or "
         "past a quarter on fewer than five fast pairs)"
     ) in monitoring
+
+
+DESIGN = Path(__file__).resolve().parents[2] / "docs" / "design" / "static-refresh.md"
+
+# Where the design still states the licence as a rule, each sentence and the mark that
+# follows it (the sixth review round's F10: four sentences, and the fourth ruling's point 4,
+# read as current where the design's convention marks an amended sentence at the sentence).
+_SUPERSEDED = (
+    " **Superseded 2026-12-12 by ruling L (Ben's decision, Claude's fifth pass on PR #165): "
+)
+_LICENCE_SENTENCES = (
+    "that FAIL, in either words, is what licenses the runbook's Redeploy for NJ Transit's "
+    "refresh, and nothing else does (4.10).",
+    "licensed by a FAIL on `production:njt-schedule`, below, and not by `last_check` or by the "
+    "operator's judgment alone (Amended 2026-11-28, fourth ruling, Q21).",
+    "On a FAIL on `production:njt-schedule` the Redeploy goes ahead instead, whether or not a "
+    "hold is in force, below (Amended 2026-11-28, fourth ruling, Q21).",
+    "that FAIL, in either words, licenses the runbook's Redeploy for NJ Transit's refresh, and "
+    "nothing else does (Amended 2026-11-28, fourth ruling, Q21).",
+    "4. **The runbook's Redeploy for NJ Transit is licensed by the monitor's line.**",
+)
+
+
+def test_the_design_marks_each_sentence_that_stated_the_licence_superseded():
+    """Ruling L in the design: every sentence that stated the licence as the rule carries the
+    mark, at the sentence, so a session reading 4.6, 4.10, item 28 or the fourth ruling
+    instead of the README reads it as withdrawn."""
+    design = DESIGN.read_text(encoding="utf-8")
+    for sentence in _LICENCE_SENTENCES:
+        assert design.count(sentence) == 1, sentence
+        assert sentence + _SUPERSEDED in design, sentence

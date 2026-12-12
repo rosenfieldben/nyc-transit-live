@@ -680,7 +680,13 @@ def evidence_text(evidence: dict) -> str:
 def side_text(side: dict | None) -> str:
     if side is None:
         return "null"
-    return f"{side['joined']}/{side['checked']}/{side['number_mismatches']}/{side['missed']}"
+    # The stop witness's counts and verdict too, since ruling M judges by them (Claude's
+    # fifth pass on PR #165): a FAIL on a stop-arm hold names what held it.
+    return (
+        f"{side['joined']}/{side['checked']}/{side['number_mismatches']}/{side['missed']}/"
+        f"{side.get('absent_stop_trips')}/{side.get('measured_pairs')}/"
+        f"{side.get('fast_pairs')}/{side.get('stop_past')}"
+    )
 
 
 def counts_text(counts: dict | None) -> str:
@@ -688,7 +694,8 @@ def counts_text(counts: dict | None) -> str:
         return "null"
     return (
         f"live {side_text(counts['live'])}, candidate {side_text(counts['candidate'])} "
-        "(joined/checked/mismatches/missed)"
+        "(joined/checked/mismatches/missed/absent stop trips/measured pairs/fast pairs/"
+        "stop past)"
     )
 
 
@@ -1098,6 +1105,8 @@ async def shape_1(fake: FakeNjt) -> None:
                     "number_mismatches": 0,
                     "missed": 86,
                     "absent_stop_trips": 0,
+                    "measured_pairs": 1130,
+                    "fast_pairs": 8,
                     "stop_past": False,
                 },
                 "candidate": {
@@ -1106,6 +1115,8 @@ async def shape_1(fake: FakeNjt) -> None:
                     "number_mismatches": 0,
                     "missed": 0,
                     "absent_stop_trips": 0,
+                    "measured_pairs": 1130,
+                    "fast_pairs": 8,
                     "stop_past": False,
                 },
             }
@@ -1165,6 +1176,8 @@ async def shape_2(fake: FakeNjt) -> None:
                 "number_mismatches": 78,
                 "missed": 8,
                 "absent_stop_trips": 0,
+                "measured_pairs": 1130,
+                "fast_pairs": 8,
                 "stop_past": False,
             }
             and first.interlock["candidate"]
@@ -1174,6 +1187,8 @@ async def shape_2(fake: FakeNjt) -> None:
                 "number_mismatches": 0,
                 "missed": 0,
                 "absent_stop_trips": 0,
+                "measured_pairs": 1130,
+                "fast_pairs": 8,
                 "stop_past": False,
             }
             and w.readings[-1].archive["generation"]["content"] == CONTENT["NOV22"],
@@ -1616,6 +1631,8 @@ async def shape_10(fake: FakeNjt) -> None:
                 "number_mismatches": 0,
                 "missed": 0,
                 "absent_stop_trips": 0,
+                "measured_pairs": 1130,
+                "fast_pairs": 8,
                 "stop_past": False,
             }
             and held[0].interlock["candidate"]
@@ -1625,6 +1642,8 @@ async def shape_10(fake: FakeNjt) -> None:
                 "number_mismatches": 0,
                 "missed": 86,
                 "absent_stop_trips": 0,
+                "measured_pairs": 1130,
+                "fast_pairs": 8,
                 "stop_past": False,
             },
             counts_text(held[0].interlock),

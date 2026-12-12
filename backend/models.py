@@ -1071,8 +1071,12 @@ class InterlockDecode(BaseModel):
     number_mismatches: int
     missed: int | None = None
     # Ruling M (Claude's fifth pass on PR #165): the stop witness the interlock also judges by,
-    # so a hold whose numbers and misses are equal says why. Null on a record from before.
+    # its three counts and its verdict, so a hold whose numbers and misses are equal says why
+    # by either arm of the threshold (the sixth review round's F6). Null on a record from
+    # before.
     absent_stop_trips: int | None = None
+    measured_pairs: int | None = None
+    fast_pairs: int | None = None
     stop_past: bool | None = None
 
 

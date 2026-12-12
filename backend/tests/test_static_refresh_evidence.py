@@ -1879,6 +1879,8 @@ async def test_the_interlock_holds_back_by_q9s_count_and_publishes_it(live):
             "number_mismatches": 0,
             "missed": 0,
             "absent_stop_trips": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
             "stop_past": False,
         },
         "candidate": {
@@ -1887,6 +1889,8 @@ async def test_the_interlock_holds_back_by_q9s_count_and_publishes_it(live):
             "number_mismatches": 0,
             "missed": 86,
             "absent_stop_trips": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
             "stop_past": False,
         },
     }
@@ -1946,6 +1950,8 @@ async def test_a_candidate_far_worse_than_a_live_generation_that_misses_three_is
             "number_mismatches": 0,
             "missed": 3,
             "absent_stop_trips": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
             "stop_past": False,
         },
         "candidate": {
@@ -1954,6 +1960,8 @@ async def test_a_candidate_far_worse_than_a_live_generation_that_misses_three_is
             "number_mismatches": 0,
             "missed": 86,
             "absent_stop_trips": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
             "stop_past": False,
         },
     }
@@ -1979,6 +1987,8 @@ async def test_a_candidate_that_carries_the_three_ids_the_live_one_misses_is_pro
             "number_mismatches": 0,
             "missed": 3,
             "absent_stop_trips": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
             "stop_past": False,
         },
         "candidate": {
@@ -1987,6 +1997,8 @@ async def test_a_candidate_that_carries_the_three_ids_the_live_one_misses_is_pro
             "number_mismatches": 0,
             "missed": 0,
             "absent_stop_trips": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
             "stop_past": False,
         },
     }
@@ -2000,6 +2012,29 @@ def _missing(missed: int) -> njt_feed.WitnessCounts:
 # A stop witness past its threshold on its own (Q8's absent-stop arm, 5 trips), the shape of
 # the fifth outside review's Hoboken: 36 trips calling at a stop id the schedule lacks.
 ONE_STOP_SHORT = witnessed(absent_stop_trips=36)
+
+# A stop witness past its threshold by its other arm, Q8's share: 5 of 20 measured pairs
+# faster than a train runs, at no absent stop id (the 2026-11-03 shape, stop ids reassigned
+# to other places). The sixth review round's F4: no case of the rule's tables read this arm.
+SHARE_PAST = njt_feed.WitnessCounts(
+    running=90,
+    added=0,
+    missed=0,
+    absent_stop_trips=0,
+    absent_stop_calls=0,
+    measured_pairs=20,
+    fast_pairs=5,
+)
+# A quarter fast on four pairs: under Q8's floor of five, so not past.
+SHARE_UNDER_FLOOR = njt_feed.WitnessCounts(
+    running=90,
+    added=0,
+    missed=0,
+    absent_stop_trips=0,
+    absent_stop_calls=0,
+    measured_pairs=16,
+    fast_pairs=4,
+)
 
 
 def test_holds_candidate_back_compares_the_two_decodes_misses():
@@ -2041,6 +2076,9 @@ def test_the_stop_arm_holds_a_candidate_one_stop_short_beside_a_live_side_in_ste
     assert not holds(in_step, in_step, ONE_STOP_SHORT, quiet), "the candidate cures the stop"
     short_by_four = witnessed(absent_stop_trips=4)
     assert not holds(in_step, in_step, quiet, short_by_four), "four trips: under Q8's threshold"
+    assert holds(in_step, in_step, quiet, SHARE_PAST), "past by the share of fast pairs: held"
+    assert not holds(in_step, in_step, quiet, SHARE_UNDER_FLOOR), "four fast: under the floor"
+    assert not holds(in_step, in_step, SHARE_PAST, SHARE_PAST), "both past by the share"
     assert not holds(report(86, 86, 30), in_step, quiet, ONE_STOP_SHORT), "live behind: cured"
     assert not holds(report(4, 4), in_step, quiet, ONE_STOP_SHORT), "live cannot judge"
 
@@ -2061,6 +2099,9 @@ def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
         (report(86, 86), report(86, 86), _missing(0), ONE_STOP_SHORT, True),
         (report(86, 86), report(86, 86), ONE_STOP_SHORT, ONE_STOP_SHORT, False),
         (report(86, 86, 30), report(86, 86), _missing(0), ONE_STOP_SHORT, False),
+        (report(86, 86), report(86, 86), _missing(0), SHARE_PAST, True),
+        (report(86, 86), report(86, 86), _missing(0), SHARE_UNDER_FLOOR, False),
+        (report(86, 86), report(86, 86), SHARE_PAST, _missing(0), False),
     ]
     for live, candidate, live_witness, candidate_witness, held in cases:
         assert (
@@ -2086,7 +2127,21 @@ def test_interlock_counts_carries_missed_and_the_stop_witness_for_each_decode():
         "number_mismatches": 0,
         "missed": 3,
         "absent_stop_trips": 0,
+        "measured_pairs": 0,
+        "fast_pairs": 0,
         "stop_past": False,
+    }
+    # Past by the share alone: no absent stop id, and the pairs that held it published beside
+    # the verdict (the sixth review round's F6).
+    assert njt_feed.interlock_counts(report(86, 86), SHARE_PAST) == {
+        "joined": 86,
+        "checked": 86,
+        "number_mismatches": 0,
+        "missed": 0,
+        "absent_stop_trips": 0,
+        "measured_pairs": 20,
+        "fast_pairs": 5,
+        "stop_past": True,
     }
     assert njt_feed.interlock_counts(report(86, 86), ONE_STOP_SHORT) == {
         "joined": 86,
@@ -2094,6 +2149,8 @@ def test_interlock_counts_carries_missed_and_the_stop_witness_for_each_decode():
         "number_mismatches": 0,
         "missed": 0,
         "absent_stop_trips": 36,
+        "measured_pairs": 0,
+        "fast_pairs": 0,
         "stop_past": True,
     }
 

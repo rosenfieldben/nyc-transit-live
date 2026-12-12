@@ -1234,7 +1234,8 @@ The default is to wait. While the refresh is working (`last_check` reads `unchan
 `promoted`, `held_back` or `refused`, and `next_check_at` is not more than ten minutes past),
 its next check is the cure: it judges what NJ Transit serves with one body and the interlock.
 A cold start has no interlock and loads whatever NJ Transit serves at that moment, which no
-read can see in advance.
+read can see in advance. And a Redeploy costs about half a minute to two minutes to the first
+promotion, and one cold mint.
 
 The question arises only where the refresh is not curing itself: `/healthz` names
 `static-refresh-failing`, or `last_check` reads `deferred` and stays so, or the refresh has
@@ -1247,7 +1248,8 @@ outside review's replay of it), and recorded: `/healthz`'s codes; `static_archiv
 `consecutive_failures`, `refresh_failing`, `held_back_content`, `held_back_since`,
 `last_good_at`, `interlock_counts`, and `generation`'s `content` and `promoted_at`;
 `njt_feeds`' counts; and the newest scheduled run's `production:njt-schedule` line, with
-whether that run vouches for its download.
+whether that run vouches for its download where the line is a `FAIL`, the only verdict that
+says (a `PASS` or `WARN` says nothing of the run's own download, and the record says so).
 
 What weighs against a Redeploy, each named with the review that found it, as considerations
 for the decision and not as clauses:

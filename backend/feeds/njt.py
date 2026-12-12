@@ -833,7 +833,10 @@ def interlock_holds_back(
 
 def neither_can_judge(live: IdentityReport, candidate: IdentityReport) -> bool:
     """Whether neither decode checked enough trips to judge by: the interlock's bounded hold
-    (Q21), at most one timer period from the candidate's first hold."""
+    (Q21), at most one timer period from the candidate's first hold in an unbroken run of
+    holds no decode could judge (ruling O, Claude's sixth pass on PR #165; the seventh review
+    round's F7: this said from the candidate's first hold of any kind, the rule ruling O
+    replaced). A hold the interlock judged ends that run and has no bound."""
     return not can_judge_schedule(live.checked) and not can_judge_schedule(candidate.checked)
 
 

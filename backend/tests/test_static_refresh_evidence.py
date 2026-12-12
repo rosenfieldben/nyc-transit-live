@@ -1749,6 +1749,23 @@ def test_the_outside_reviews_stress_case_through_the_scheduler(live):
     assert round(day[-1] - first) == 23 * 3600 + 54 * 60 + 39
 
 
+def test_production_writes_the_workers_check_lines():
+    """The seventh review round's F1: the README's runbook reads the checks before the last in
+    the worker's log (its (e)), one INFO line a check, and main opts the worker's logger into
+    INFO as it does feeds and static_data; at root's WARNING production wrote none."""
+    import main  # noqa: F401 - main sets the levels when it is imported
+
+    assert logging.getLogger("static_refresh").level == logging.INFO
+
+
+def test_neither_can_judge_says_where_the_bound_counts_from():
+    """The seventh review round's F7: the docstring next to the rule states ruling O's bound,
+    not the one it replaced."""
+    doc = " ".join(njt_feed.neither_can_judge.__doc__.split())
+    assert "the candidate's first hold in an unbroken run of holds no decode could judge" in doc
+    assert "A hold the interlock judged ends that run and has no bound." in doc
+
+
 def test_the_failures_arm_counts_refusals_as_it_counts_failures(live):
     """The fifth review round's F1, kept as a fact about refresh_failing's failures arm
     (ruling L, Claude's fifth pass on PR #165): finish counts a refusal as it counts a
@@ -2392,6 +2409,19 @@ def test_the_stop_arm_compares_the_calls_each_side_leaves_at_absent_stop_ids():
     assert not holds(in_step, in_step, SHARE_PAST, SHARE_PAST), "both past by the share"
     assert not holds(report(86, 86, 30), in_step, quiet, ONE_STOP_SHORT), "live behind: cured"
     assert not holds(report(4, 4), in_step, quiet, ONE_STOP_SHORT), "live cannot judge"
+
+
+def test_a_candidate_better_by_its_misses_but_one_call_short_is_held_as_built():
+    """PINNED AS BUILT (ruling N's third trade; the seventh review round's F2): the stop arm
+    comes before the MISS arm, so a candidate that restores trains the live side misses and
+    leaves one more call at an absent stop id is held, with no bound, ruling O's being for
+    holds no decode could judge. Where the live side's misses reach the code (five and a
+    tenth of those running) the code is named and the monitor's witness arm FAILs; under it,
+    as here, nothing is named (Known gaps at merge)."""
+    in_step = report(86, 86)
+    assert njt_feed.holds_candidate_back(
+        in_step, in_step, witnessed(missed=4), witnessed(absent_stop_trips=1)
+    )
 
 
 def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():

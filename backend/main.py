@@ -104,9 +104,12 @@ logger = logging.getLogger(__name__)
 # module loggers (feeds, bus_static, static_data) would be invisible. Give
 # root a handler if nothing else has; keep root at WARNING so third-party
 # INFO noise (e.g. httpx per-request lines) stays out, and opt our modules in.
+# static_refresh too (the seventh review round on PR #165, F1): the README's runbook reads
+# the NJ Transit checks before the last in its log, one INFO line a check, which at root's
+# WARNING production never wrote.
 if not logging.getLogger().handlers:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s:     %(message)s")
-for _mod in (__name__, "feeds", "bus_static", "static_data"):
+for _mod in (__name__, "feeds", "bus_static", "static_data", "static_refresh"):
     logging.getLogger(_mod).setLevel(logging.INFO)
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"

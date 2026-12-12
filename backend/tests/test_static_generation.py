@@ -505,9 +505,18 @@ def njt_world(live, monkeypatch):
         ("feed_cache", {name: app_module._fresh_entry() for name, _ in pollers.FEED_REFRESHERS}),
     ):
         monkeypatch.setattr(state, name, value, raising=False)
-    monkeypatch.delattr(state, "static_refresh", raising=False)
+    _no_refresh_worker(monkeypatch, state)
     monkeypatch.setattr(app_module.time, "time", lambda: TU_NOW)
     return app_module.app
+
+
+def _no_refresh_worker(monkeypatch, state) -> None:
+    """njt_world's worker slot, emptied so that a test's own assignment is undone at teardown
+    (the seventh review round's F8). monkeypatch.delattr records nothing for an attribute
+    that is absent, so a RefreshWorker a test then assigned stayed on the real app.state for
+    later tests; setattr to None records the absence and removes the slot on undo. Readers
+    take None as no worker (getattr(state, "static_refresh", None))."""
+    monkeypatch.setattr(state, "static_refresh", None, raising=False)
 
 
 async def _boards(app) -> tuple[int, int, int]:
@@ -941,6 +950,98 @@ async def test_a_second_station_lost_on_the_same_trains_is_held_by_its_calls(njt
             "stop_past": True,
         },
     }
+
+
+def test_njt_worlds_worker_slot_is_undone_even_where_it_was_absent():
+    """The seventh review round's F8: njt_world's worker slot must put back what was there,
+    absence included, so a RefreshWorker a test assigns does not stay on the real app.state
+    for the tests after it. monkeypatch.delattr records nothing for an absent attribute."""
+    state = types.SimpleNamespace()
+    patch = pytest.MonkeyPatch()
+    _no_refresh_worker(patch, state)
+    assert state.static_refresh is None
+    state.static_refresh = "the worker a test assigned"
+    patch.undo()
+    assert not hasattr(state, "static_refresh")
+
+
+async def test_a_live_side_short_by_more_calls_than_trips_is_read_by_its_calls(njt_world, tmp_path):
+    """THE LIVE SIDE'S CALLS, NOT ITS TRIPS (the seventh review round's F3: every live side
+    the suite built had as many calls at absent stop ids as trips, so a rule handed the live
+    side's trips passed it). The live generation lacks Penn's 109 and Secaucus's 145: 42
+    trips, 73 calls. The candidate lacks 145 and Hoboken's 63: fewer calls than the live
+    side, so it is promoted by ruling N's count; read by the live side's trips (42) it would
+    be held."""
+    live_parts = _renumbered(_renumbered(members(), "109", "7109"), "145", "9145")
+    # Assigned, not patched: njt_world has patched it once (the pin of PR #130).
+    njt_world.state.static = {"njt": build(tmp_path, archive(live_parts), "short.zip")}
+    keep_body(njt_world, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    candidate = archive(_renumbered(_renumbered(members(), "145", "9145"), "63", "9063"))
+    io = io_for(Clock(TU_NOW + 60), body=candidate)
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "promoted"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {
+            "joined": 86,
+            "checked": 86,
+            "number_mismatches": 0,
+            "missed": 0,
+            "absent_stop_trips": 42,
+            "absent_stop_calls": 73,
+            "measured_pairs": 1059,
+            "fast_pairs": 8,
+            "stop_past": True,
+        },
+        "candidate": {
+            "joined": 86,
+            "checked": 86,
+            "number_mismatches": 0,
+            "missed": 0,
+            "absent_stop_trips": 67,
+            "absent_stop_calls": 67,
+            "measured_pairs": 1065,
+            "fast_pairs": 8,
+            "stop_past": True,
+        },
+    }
+
+
+def _trips_renamed(parts: dict[str, bytes], trip_ids: set[str]) -> dict[str, bytes]:
+    """A schedule with `trip_ids` renamed in trips.txt and stop_times.txt alike, so the trains
+    that carry them join it no more."""
+    parts = dict(parts)
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = parts[name].decode("utf-8").split("\r\n")
+        out = [lines[0]]
+        for line in lines[1:]:
+            first, _, rest = line.partition(",")
+            out.append(f"R{first},{rest}" if first in trip_ids else line)
+        parts[name] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+async def test_a_live_side_that_cannot_judge_beside_a_candidate_that_can_is_no_bounded_hold(
+    njt_world, tmp_path
+):
+    """NEITHER MEANS BOTH (the seventh review round's F6: ruling O hangs held_unjudged_since on
+    `neither`, and nothing pinned that it needs both decodes unable to judge). A body of
+    seven trains; the live generation lacks three of their trip ids, so it checks fewer than
+    the floor and cannot judge, where the candidate, the committed schedule, can. Step 1's
+    precedence promotes at once (a live side that cannot judge is protected from nothing): no
+    hold, bounded or not, and nothing for held_unjudged_since to start."""
+    body = cut_body(TU, 7)
+    feed = pb.FeedMessage.FromString(body)
+    three = {e.trip_update.trip.trip_id for e in list(feed.entity)[:3]}
+    live_parts = _trips_renamed(members(), three)
+    njt_world.state.static = {"njt": build(tmp_path, archive(live_parts), "thin.zip")}
+    keep_body(njt_world, body, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60), body=archive(members()))
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "promoted"
+    assert (record.held_back_since, record.held_unjudged_since) == (None, None)
+    sides = record.interlock_counts
+    assert (sides["live"]["checked"], sides["candidate"]["checked"]) == (3, 6)
 
 
 # A trip update that is not running, and a stop_time_update that is not a call: what the
@@ -3001,7 +3102,9 @@ async def test_a_deferred_check_runs_again_at_the_trains_polls_next_decode(
     io = io_for(clock, body=archive())
     io.borrow = lambda: token["value"]
     worker = static_refresh.RefreshWorker(njt_world, io)
-    monkeypatch.setattr(njt_world.state, "static_refresh", worker, raising=False)
+    # Assigned, not patched a second time (the pin of PR #130): njt_world's slot puts it back
+    # at teardown (_no_refresh_worker).
+    njt_world.state.static_refresh = worker
     worker.cold_start_promoted(live, None)
     clock.now = worker.njt.next_check_at
     runner = asyncio.create_task(worker.run())

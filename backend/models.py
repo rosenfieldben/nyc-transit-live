@@ -1070,6 +1070,10 @@ class InterlockDecode(BaseModel):
     checked: int
     number_mismatches: int
     missed: int | None = None
+    # Ruling M (Claude's fifth pass on PR #165): the stop witness the interlock also judges by,
+    # so a hold whose numbers and misses are equal says why. Null on a record from before.
+    absent_stop_trips: int | None = None
+    stop_past: bool | None = None
 
 
 class InterlockCounts(BaseModel):
@@ -1511,8 +1515,8 @@ HEALTH_SUBWAY_ROUTE_UNMAPPED = "subway-route-unmapped"
 # judge by and no miss that is not ADDED; for the stop run, no call at an absent stop id
 # and under a quarter of a measured share fast. The refresh brings that about: each run's
 # start triggers a check, Q3's rungs follow while any holds, and a swap ends the runs of
-# the generation replaced. A Redeploy is not what clears it; the monitor's
-# production:njt-schedule FAIL is what licenses one (the README's runbook). Neither a
+# the generation replaced. A Redeploy is not what clears it, and nothing licenses one: it
+# is Ben's recorded decision, with the read before it (ruling L, the README's runbook). Neither a
 # failed poll nor a night too quiet to judge clears it, so a code that went away was a
 # schedule that did.
 #

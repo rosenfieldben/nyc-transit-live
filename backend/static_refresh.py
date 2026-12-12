@@ -1055,11 +1055,11 @@ async def _decide(
             judged = await asyncio.to_thread(_judge, body, live, candidate)
             counts: dict = {
                 "trip_updates": judged.trip_updates,
-                "live": njt_feed.interlock_counts(judged.live, judged.live_missed),
-                "candidate": njt_feed.interlock_counts(judged.candidate, judged.candidate_missed),
+                "live": njt_feed.interlock_counts(judged.live, judged.live_witness),
+                "candidate": njt_feed.interlock_counts(judged.candidate, judged.candidate_witness),
             }
             hold = njt_feed.holds_candidate_back(
-                judged.live, judged.candidate, judged.live_missed, judged.candidate_missed
+                judged.live, judged.candidate, judged.live_witness, judged.candidate_witness
             )
             neither = njt_feed.neither_can_judge(judged.live, judged.candidate)
         else:
@@ -1085,19 +1085,21 @@ async def _decide(
 
 
 class _Judged(NamedTuple):
-    """The interlock's two decodes of one body, and each one's misses that are not ADDED."""
+    """The interlock's two decodes of one body, and each one's whole witness read (its misses
+    that are not ADDED, Q9, and its stop witness, Q8; ruling M)."""
 
     trip_updates: int
     live: njt_feed.IdentityReport
     candidate: njt_feed.IdentityReport
-    live_missed: int
-    candidate_missed: int
+    live_witness: njt_feed.WitnessCounts
+    candidate_witness: njt_feed.WitnessCounts
 
 
 def _judge(body: njt_feed.TripUpdateBody, live: NjtGeneration, candidate: NjtGeneration) -> _Judged:
     """The interlock's two decodes of one body, with the pure decoder, in the worker's
-    thread (3.2), at the instant the trains poll decoded it; and each decode's MISS count,
-    read by the witness, by which the interlock judges from Step 2 (Q9, Q21)."""
+    thread (3.2), at the instant the trains poll decoded it; and each decode's witness read,
+    kept whole, by whose MISS count (Q9, Q21) and stop witness (Q8, ruling M) the interlock
+    judges."""
     trip_updates = njt_feed.count_trip_updates(body.raw)
     *_, live_report = njt_feed.decode_njt_trip_updates(
         body.raw, live.stops, live.trips, body.decoded_at, live.lines
@@ -1105,9 +1107,9 @@ def _judge(body: njt_feed.TripUpdateBody, live: NjtGeneration, candidate: NjtGen
     *_, candidate_report = njt_feed.decode_njt_trip_updates(
         body.raw, candidate.stops, candidate.trips, body.decoded_at, candidate.lines
     )
-    live_missed = njt_feed.read_witnesses(body.raw, live.stops, live.trips).missed
-    candidate_missed = njt_feed.read_witnesses(body.raw, candidate.stops, candidate.trips).missed
-    return _Judged(trip_updates, live_report, candidate_report, live_missed, candidate_missed)
+    live_witness = njt_feed.read_witnesses(body.raw, live.stops, live.trips)
+    candidate_witness = njt_feed.read_witnesses(body.raw, candidate.stops, candidate.trips)
+    return _Judged(trip_updates, live_report, candidate_report, live_witness, candidate_witness)
 
 
 # ---------------------------------------------------------------------------

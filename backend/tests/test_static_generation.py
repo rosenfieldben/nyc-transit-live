@@ -263,10 +263,12 @@ def decode_counts(raw: bytes, generation: njt_static.NjtGeneration) -> dict[str,
         raw, generation.stops, generation.trips, TU_NOW, generation.lines
     )
     counts = report.counts()
-    missed = njt_feed.read_witnesses(raw, generation.stops, generation.trips).missed
+    witness = njt_feed.read_witnesses(raw, generation.stops, generation.trips)
     return {
         **{key: counts[key] for key in ("joined", "checked", "number_mismatches")},
-        "missed": missed,
+        "missed": witness.missed,
+        "absent_stop_trips": witness.absent_stop_trips,
+        "stop_past": njt_feed.stop_past_threshold(witness),
     }
 
 
@@ -548,6 +550,172 @@ async def test_a_poll_held_across_a_swap_names_its_rows_from_its_own_generation(
     )
 
 
+def _hoboken_renumbered() -> dict[str, bytes]:
+    """The committed schedule with Hoboken's stop id 63 renumbered 9063 in stops.txt and
+    stop_times.txt alike (the fifth outside review's first finding): every train it schedules
+    joins as before, and a body still calling at 63 calls at a stop id it lacks."""
+    parts = members()
+    stops = parts["stops.txt"].decode("utf-8").split("\r\n")
+    parts["stops.txt"] = "\r\n".join(
+        "9063" + line[2:] if line.startswith("63,") else line for line in stops
+    ).encode("utf-8")
+    calls = parts["stop_times.txt"].decode("utf-8").split("\r\n")
+    out = []
+    for line in calls:
+        cells = line.split(",")
+        if len(cells) > 3 and cells[3] == "63":
+            cells[3] = "9063"
+        out.append(",".join(cells))
+    parts["stop_times.txt"] = "\r\n".join(out).encode("utf-8")
+    return parts
+
+
+def _calling_at_9063(raw: bytes) -> bytes:
+    """The committed capture with its calls at 63 made calls at 9063: the trains on the
+    renumbered publication."""
+    feed = pb.FeedMessage()
+    feed.ParseFromString(raw)
+    for entity in feed.entity:
+        for stu in entity.trip_update.stop_time_update:
+            if stu.stop_id == "63":
+                stu.stop_id = "9063"
+    return feed.SerializeToString()
+
+
+async def _hoboken_board(app, stop_id: str) -> int:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://board") as client:
+        response = await client.get(f"/api/njt-arrivals/{stop_id}")
+    assert response.status_code == 200, response.text
+    return len(response.json()["arrivals"])
+
+
+async def test_a_publication_one_stop_short_is_held_and_hobokens_board_keeps_its_trains(
+    njt_world, live, monkeypatch
+):
+    """Ruling M (Claude's fifth pass on PR #165), the fifth outside review's first finding,
+    through the real poll, the real check and the real board. Hoboken renumbered 63 to 9063
+    in a candidate, the trains still calling at 63: the candidate joins, checks and misses as
+    the live generation does, so before the stop arm the check promoted it and Hoboken's board
+    went from 6 arrivals to none. Now the check ends held_back, static_archives.njt says why
+    (the candidate's 36 trips at a stop id it lacks, its stop witness past), and the board
+    still serves Hoboken's 6. A body calling at 9063 promotes it at the next check."""
+    posted = {"body": TU}
+
+    async def post(url, form=None, **_kwargs):
+        assert url == njt_feed.NJT_TU_URL
+        return posted["body"]
+
+    monkeypatch.setattr(njt_auth, "njt_post", post)
+    monkeypatch.setattr(app_module, "fetch_njt_trains", njt_feed.fetch_njt_trains)
+    await pollers._refresh_njt(njt_world, None)
+    assert await _hoboken_board(njt_world, "63") == 6
+
+    record = static_refresh.ArchiveRefresh()
+    candidate = archive(_hoboken_renumbered())
+    io = io_for(Clock(TU_NOW + 60), body=candidate)
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "held_back"
+    assert njt_world.state.static["njt"] is live
+    assert record.last_refresh_error == "the trains are not on this publication yet"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {
+            "joined": 86,
+            "checked": 86,
+            "number_mismatches": 0,
+            "missed": 0,
+            "absent_stop_trips": 0,
+            "stop_past": False,
+        },
+        "candidate": {
+            "joined": 86,
+            "checked": 86,
+            "number_mismatches": 0,
+            "missed": 0,
+            "absent_stop_trips": 36,
+            "stop_past": True,
+        },
+    }
+    await pollers._refresh_njt(njt_world, None)
+    assert await _hoboken_board(njt_world, "63") == 6, "the board as it was after the hold"
+
+    posted["body"] = _calling_at_9063(TU)
+    await pollers._refresh_njt(njt_world, None)
+    io = io_for(Clock(TU_NOW + 120), body=candidate)
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "promoted"
+    assert njt_world.state.static["njt"] is not live
+    assert record.interlock_counts["live"]["stop_past"] is True
+    assert record.interlock_counts["candidate"]["stop_past"] is False
+
+
+async def test_a_live_generation_one_stop_short_too_does_not_hold_a_candidate_back(
+    njt_world, live, tmp_path, monkeypatch
+):
+    """Ruling M, both sides past: the live generation lacks Hoboken's 63 as well (renumbered
+    8063), so on the one body each side's stop witness is past; the stop arm is the
+    candidate's being past where the live side's is not, so it holds nothing, and the
+    candidate is promoted as before."""
+    parts = _hoboken_renumbered()
+    for name in ("stops.txt", "stop_times.txt"):
+        parts[name] = parts[name].replace(b"9063", b"8063")
+    short_live = build(tmp_path, archive(parts), "short.zip")
+    # Assigned, not patched: njt_world has patched it once, and a second patch of app.state
+    # breaks the first one's undo (the pin of PR #130).
+    njt_world.state.static = {"njt": short_live}
+    keep_body(njt_world, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60), body=archive(_hoboken_renumbered()))
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "promoted"
+    assert record.interlock_counts["live"]["stop_past"] is True
+    assert record.interlock_counts["candidate"]["stop_past"] is True
+
+
+def _train_numbers_moved(parts: dict[str, bytes]) -> dict[str, bytes]:
+    """Every train number in trips.txt (trip_short_name and block_id) one higher: a schedule
+    behind by its numbers, every train it joins contradicted by the feed's."""
+    rows = parts["trips.txt"].decode("utf-8").split("\r\n")
+    out = [rows[0]]
+    for line in rows[1:]:
+        cells = line.split(",")
+        if len(cells) > 6 and cells[4].isdigit():
+            cells[4] = str(int(cells[4]) + 1)
+            cells[6] = cells[4]
+        out.append(",".join(cells))
+    return {**parts, "trips.txt": "\r\n".join(out).encode("utf-8")}
+
+
+async def test_a_live_generation_behind_does_not_hold_back_a_candidate_one_stop_short(
+    njt_world, tmp_path
+):
+    """Ruling M's precedence, Step 1's (Claude's fifth pass on PR #165), through the real
+    check: a live generation behind by its numbers is protected from nothing, so a candidate
+    that cures it is promoted though it is one stop short (Hoboken 63 renumbered 9063, 36
+    trips at a stop id it lacks). The stop run it opens keeps the code named."""
+    behind_live = build(tmp_path, archive(_train_numbers_moved(members())), "behind.zip")
+    # Assigned, not patched: njt_world has patched it once (the pin of PR #130).
+    njt_world.state.static = {"njt": behind_live}
+    keep_body(njt_world, TU, TU_NOW)
+    record = static_refresh.ArchiveRefresh()
+    io = io_for(Clock(TU_NOW + 60), body=archive(_hoboken_renumbered()))
+    assert await static_refresh.check_njt(njt_world, record, "timer", io) == "promoted"
+    assert record.interlock_counts["live"] == {
+        "joined": 86,
+        "checked": 86,
+        "number_mismatches": 86,
+        "missed": 0,
+        "absent_stop_trips": 0,
+        "stop_past": False,
+    }
+    assert record.interlock_counts["candidate"] == {
+        "joined": 86,
+        "checked": 86,
+        "number_mismatches": 0,
+        "missed": 0,
+        "absent_stop_trips": 36,
+        "stop_past": True,
+    }
+
+
 async def test_a_swap_during_a_poll_starts_no_second_poll(njt_world, live, monkeypatch):
     """THE REAL POLL LOOP across a swap (3.1; mutation 8). The NJ Transit poll in flight
     holds generation A; B is assigned while it awaits. The loop's sleep is cut short so the
@@ -713,12 +881,16 @@ async def test_a_candidate_the_trains_are_not_on_is_held_back(tmp_path, live):
         "checked": 86,
         "number_mismatches": 0,
         "missed": 0,
+        "absent_stop_trips": 0,
+        "stop_past": False,
     }
     assert record.interlock_counts["candidate"] == {
         "joined": 0,
         "checked": 0,
         "number_mismatches": 0,
         "missed": 86,
+        "absent_stop_trips": 0,
+        "stop_past": False,
     }
     # A GOOD CHECK (the second ruling): the count resets, and the hold is recorded.
     assert record.consecutive_failures == 0
@@ -1309,6 +1481,8 @@ async def test_the_bodys_age_is_taken_when_the_interlock_takes_it(
             "checked": 86,
             "number_mismatches": 0,
             "missed": 0,
+            "absent_stop_trips": 0,
+            "stop_past": False,
         }
     else:
         assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
@@ -2031,6 +2205,12 @@ def _report(joined: int, checked: int, mismatches: int = 0) -> njt_feed.Identity
     return njt_feed.IdentityReport(joined=joined, checked=checked, warnings=warnings)
 
 
+def _missing(missed: int) -> njt_feed.WitnessCounts:
+    """A decode's witness read that misses `missed` of 90 running trains, its stop witness
+    quiet (the interlock's whole reading of one decode, ruling M)."""
+    return njt_feed.WitnessCounts(90, 0, missed, 0, 0, 0, 0)
+
+
 def test_the_interlocks_margin_and_its_two_other_arms():
     """Q21's arms as Step 2 reads them (the design's 3.2: "Step 2 replaces 'joins fewer' with
     Q9's count of misses that are not ADDED"), with Claude's item 1 on PR #165: the candidate
@@ -2038,7 +2218,12 @@ def test_the_interlocks_margin_and_its_two_other_arms():
     or when its numbers are behind; a live decode that is itself behind or cannot judge holds
     nothing back. Joining fewer is no arm by itself any more: a trip neither decode joins is
     ADDED or a miss."""
-    holds = njt_feed.holds_candidate_back
+
+    def holds(live, candidate, live_missed, candidate_missed):
+        return njt_feed.holds_candidate_back(
+            live, candidate, _missing(live_missed), _missing(candidate_missed)
+        )
+
     live = _report(86, 86)
     assert not holds(live, _report(86, 86), 0, 2), "two misses are under Q9's trigger"
     assert holds(live, _report(84, 84), 0, 3), "three misses reach it"

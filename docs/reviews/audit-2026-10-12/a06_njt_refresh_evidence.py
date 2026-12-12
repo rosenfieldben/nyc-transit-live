@@ -725,8 +725,8 @@ def monitor_fresh(fake: FakeNjt):
 def monitor_own(fake: FakeNjt):
     """The monitor run's own witness read of the same feed against the same publication's
     served stops and trips, as the monitor reads it beside its decode (Claude's fourth pass
-    on PR #165: without it the line has nothing to vouch with, and its FAIL licenses
-    nothing)."""
+    on PR #165: without it the line has nothing to vouch with, and its FAIL says this run
+    does not vouch for its download, ruling L's words in Claude's fifth pass)."""
     generation = _monitor_generation(fake)
     if generation is None:
         return None
@@ -1092,8 +1092,22 @@ async def shape_1(fake: FakeNjt) -> None:
             and first.interlock
             == {
                 "trip_updates": 112,
-                "live": {"joined": 0, "checked": 0, "number_mismatches": 0, "missed": 86},
-                "candidate": {"joined": 86, "checked": 86, "number_mismatches": 0, "missed": 0},
+                "live": {
+                    "joined": 0,
+                    "checked": 0,
+                    "number_mismatches": 0,
+                    "missed": 86,
+                    "absent_stop_trips": 0,
+                    "stop_past": False,
+                },
+                "candidate": {
+                    "joined": 86,
+                    "checked": 86,
+                    "number_mismatches": 0,
+                    "missed": 0,
+                    "absent_stop_trips": 0,
+                    "stop_past": False,
+                },
             }
             and all(r.evidence.get("behind") is None for r in w.readings),
             counts_text(first.interlock if first else None),
@@ -1145,9 +1159,23 @@ async def shape_2(fake: FakeNjt) -> None:
             first is not None
             and first.outcome == "promoted"
             and first.interlock["live"]
-            == {"joined": 78, "checked": 78, "number_mismatches": 78, "missed": 8}
+            == {
+                "joined": 78,
+                "checked": 78,
+                "number_mismatches": 78,
+                "missed": 8,
+                "absent_stop_trips": 0,
+                "stop_past": False,
+            }
             and first.interlock["candidate"]
-            == {"joined": 86, "checked": 86, "number_mismatches": 0, "missed": 0}
+            == {
+                "joined": 86,
+                "checked": 86,
+                "number_mismatches": 0,
+                "missed": 0,
+                "absent_stop_trips": 0,
+                "stop_past": False,
+            }
             and w.readings[-1].archive["generation"]["content"] == CONTENT["NOV22"],
             counts_text(first.interlock if first else None),
         )
@@ -1197,14 +1225,15 @@ async def shape_3(fake: FakeNjt) -> None:
         check(
             f"(3) the publication taken at the next rung, {fmt(e + 11400)}, 60 minutes after the "
             "last, and not before: the monitor's line FAILs 'the refresh did not take' in between, "
-            "carrying the licence",
+            "saying this run vouches for its download",
             [(c.trigger, c.outcome) for c in promoted] == [("behind", "promoted")]
             and published.monitor_status == "FAIL"
             and "the refresh did not take" in published.monitor
-            # The licence sentence too (the fifth review round on PR #165, F4): since ruling J
-            # a FAIL that licenses nothing opens with the same words, so without this the
-            # run's own witness read (monitor_own) could go missing unseen.
-            and "this FAIL licenses the README's Redeploy" in published.monitor
+            # The vouch clause too (the fifth review round on PR #165, F4, in ruling L's words,
+            # Claude's fifth pass): a FAIL this run does not vouch for opens with the same
+            # words, so without this the run's own witness read (monitor_own) could go
+            # missing unseen.
+            and "; this run vouches for its download (" in published.monitor
             and w.reading(e + 11400).archive["generation"]["promoted_at"] == T0 + e + 11400,
         )
         check(
@@ -1581,9 +1610,23 @@ async def shape_10(fake: FakeNjt) -> None:
             and held[0].at - T0 == first_hold
             and held[-1].at - T0 - first_hold > 3 * PERIOD
             and held[0].interlock["live"]
-            == {"joined": 86, "checked": 86, "number_mismatches": 0, "missed": 0}
+            == {
+                "joined": 86,
+                "checked": 86,
+                "number_mismatches": 0,
+                "missed": 0,
+                "absent_stop_trips": 0,
+                "stop_past": False,
+            }
             and held[0].interlock["candidate"]
-            == {"joined": 0, "checked": 0, "number_mismatches": 0, "missed": 86},
+            == {
+                "joined": 0,
+                "checked": 0,
+                "number_mismatches": 0,
+                "missed": 86,
+                "absent_stop_trips": 0,
+                "stop_past": False,
+            },
             counts_text(held[0].interlock),
         )
         during = [r for r in w.readings if T0 + first_hold <= r.at <= held[-1].at]

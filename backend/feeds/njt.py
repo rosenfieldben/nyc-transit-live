@@ -717,7 +717,10 @@ def count_trip_updates(raw: bytes) -> int:
 
 
 def holds_candidate_back(
-    live: IdentityReport, candidate: IdentityReport, live_missed: int, candidate_missed: int
+    live: IdentityReport,
+    candidate: IdentityReport,
+    live_witness: WitnessCounts,
+    candidate_witness: WitnessCounts,
 ) -> bool:
     """Q21's interlock: keep the live generation, because the trains are in step under it
     and not under the candidate.
@@ -727,8 +730,11 @@ def holds_candidate_back(
     misses do not take it off this side: they are the baseline the candidate is compared
     against. THE CANDIDATE IS HELD BACK when its decode is behind, or when its misses that are
     not ADDED exceed the live decode's by at least MISS_RUN_MIN (Q9's trigger, 3), so a
-    candidate no worse than the live generation by that margin passes. `live_missed` and
-    `candidate_missed` are each decode's WitnessCounts.missed.
+    candidate no worse than the live generation by that margin passes; and, from ruling M
+    (Claude's fifth pass on PR #165), when the candidate's stop witness is past its
+    threshold on the one body and the live side's is not. `live_witness` and
+    `candidate_witness` are each decode's whole WitnessCounts, read by the worker on that
+    body.
 
     WHY A MARGIN AND NOT A LIMIT ON THE LIVE SIDE (Claude's pass on PR #165, item 1). Step 2
     first read the live side as "and its own misses are under Q9's trigger", so three trip
@@ -752,10 +758,12 @@ def holds_candidate_back(
     return interlock_holds_back(
         live_checked=live.checked,
         live_mismatches=len(live.of_kind(NUMBER_MISMATCH)),
-        live_missed=live_missed,
+        live_missed=live_witness.missed,
+        live_stop_past=stop_past_threshold(live_witness),
         candidate_checked=candidate.checked,
         candidate_mismatches=len(candidate.of_kind(NUMBER_MISMATCH)),
-        candidate_missed=candidate_missed,
+        candidate_missed=candidate_witness.missed,
+        candidate_stop_past=stop_past_threshold(candidate_witness),
     )
 
 
@@ -764,27 +772,45 @@ def interlock_holds_back(
     live_checked: int,
     live_mismatches: int,
     live_missed: int,
+    live_stop_past: bool,
     candidate_checked: int,
     candidate_mismatches: int,
     candidate_missed: int,
+    candidate_stop_past: bool,
 ) -> bool:
     """Q21's interlock over counts alone, the rule holds_candidate_back states over two
     decodes: the live side can judge and is not behind, and the candidate is behind or
     misses at least MISS_RUN_MIN more that are not ADDED than the live side.
 
     ONE RULE, TWO READERS (Claude's second pass on PR #165, item 1). The worker asks it of
-    its two decodes of one body (holds_candidate_back); the contract monitor asks it before
-    any licence on production:njt-schedule, by either arm, with the run's own decode of its
-    download as the candidate and the live side read at its strongest: the run's own checked,
-    0 mismatches, 0 missed (rulings E, I and J, Claude's third and fourth passes on PR #165).
-    Production's counts are of another trip-update body than the run's, so none of them is
-    read there; the strongest live side is the one beside which the rule holds the most
-    back, so the monitor licenses nothing the worker would hold back, at the cost of
-    withholding some licences the worker would grant. Keyword arguments, so neither reader
-    can hand a live count in a candidate's place."""
+    its two decodes of one body (holds_candidate_back); the contract monitor asks it of each
+    FAIL on production:njt-schedule, by either arm, to say whether the run vouches for its
+    download, with the run's own decode of it as the candidate and the live side read at
+    its strongest: the run's own checked, 0 mismatches, 0 missed, its stop witness not past
+    (rulings E, I, J and M, Claude's third to fifth passes on PR #165). Production's counts
+    are of another trip-update body than the run's, so none of them is read there; the
+    strongest live side is the one beside which the rule holds the most back, so the run
+    vouches for nothing the worker would hold back, at the cost of not vouching for some
+    downloads the worker would promote. What it vouches for licenses nothing: a Redeploy
+    for NJ Transit's refresh is Ben's recorded decision (ruling L, his, Claude's fifth pass).
+    Keyword arguments, so neither reader can hand a live count in a candidate's place.
+
+    THE STOP ARM (ruling M, Claude's fifth pass on PR #165, on the fifth outside review's
+    first finding): with the live side in step, the candidate is held back too where its
+    stop witness is past its threshold (stop_past_threshold, Q8's) and the live side's is
+    not, both read on the one body. A publication that renumbered a station (Hoboken's 63 to
+    9063, the trains still calling at 63) joins and checks every train and misses none, so
+    no arm above saw it, and promoted it took Hoboken's arrivals from 6 to 0. Both sides past
+    is not this arm's: the trains call at stops neither schedule has. THE PRECEDENCE IS
+    STEP 1'S, a trade named so it can be contested: a live side that cannot judge, or is
+    behind by its numbers, is protected from nothing, so a candidate that cures a schedule
+    behind is promoted even one stop short, and the stop run it opens keeps the code named
+    and the evidence's rungs checking."""
     if not can_judge_schedule(live_checked) or schedule_behind(live_mismatches, live_checked):
         return False
     if schedule_behind(candidate_mismatches, candidate_checked):
+        return True
+    if candidate_stop_past and not live_stop_past:
         return True
     return candidate_missed - live_missed >= MISS_RUN_MIN
 
@@ -795,14 +821,23 @@ def neither_can_judge(live: IdentityReport, candidate: IdentityReport) -> bool:
     return not can_judge_schedule(live.checked) and not can_judge_schedule(candidate.checked)
 
 
-def interlock_counts(report: IdentityReport, missed: int) -> dict[str, int]:
+def interlock_counts(report: IdentityReport, witness: WitnessCounts) -> dict[str, int | bool]:
     """One decode's entry in static_archives.njt.interlock_counts: three of the five keys of
     IdentityReport.counts(), under the names njt_feeds publishes them by (the third ruling),
     and from Step 2 Q9's count, `missed`, by which the interlock now judges (the design's
-    6.2: "so the counts the interlock serves stay the ones it judges by")."""
+    6.2: "so the counts the interlock serves stay the ones it judges by"); and from ruling M
+    the stop witness's `absent_stop_trips` and whether it is past its threshold
+    (`stop_past`), so a hold whose numbers and misses are equal says why."""
     counts = report.counts()
-    picked = {key: counts[key] for key in ("joined", "checked", "number_mismatches")}
-    return {**picked, "missed": missed}
+    picked: dict[str, int | bool] = {
+        key: counts[key] for key in ("joined", "checked", "number_mismatches")
+    }
+    return {
+        **picked,
+        "missed": witness.missed,
+        "absent_stop_trips": witness.absent_stop_trips,
+        "stop_past": stop_past_threshold(witness),
+    }
 
 
 # ---------------------------------------------------------------------------

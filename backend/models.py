@@ -905,6 +905,53 @@ class NjtFeedHealth(BaseModel):
     # poll, which decoded nothing. Beside the counts because a swap changes what they
     # measure: the same trains counted against another publication.
     generation: str | None = None
+    # THE TWO WITNESSES' COUNTS (Release 2, Step 2; the design's 3.8, feeds.njt.
+    # WitnessCounts), served so Q8's and Q9's provisional numbers can be revisited. Null on
+    # a failed poll, and where no witness read the body (witness_error says when one
+    # raised). The MISS: trip updates kept after CANCELED and DELETED, those marked ADDED,
+    # and those whose trip id is present and the held schedule lacks.
+    running: int | None = None
+    added: int | None = None
+    missed: int | None = None
+    # The stop witness: trips with a call at a stop id the held table lacks, those calls,
+    # the consecutive calls measured for speed and those above 250 km/h under the held
+    # table's places.
+    absent_stop_trips: int | None = None
+    absent_stop_calls: int | None = None
+    measured_pairs: int | None = None
+    fast_pairs: int | None = None
+    # Why the witnesses read nothing on a poll that decoded: what failed and the
+    # exception's type, never its text. Null when they read, or had no body to read. A
+    # fault there costs the poll nothing (pollers._read_witnesses).
+    witness_error: str | None = None
+
+
+class NjtEvidenceRun(BaseModel):
+    """One evidence run as the trains poll holds it: the first and the latest decode that
+    kept it open (feeds.njt.BehindRun, StopRun), on the poll's wall clock."""
+
+    since: float
+    latest: float
+
+
+class NjtMissRun(NjtEvidenceRun):
+    """A MISS run (feeds.njt.MissRun), with the first and the latest decode inside it that
+    met the code's threshold, null until one has."""
+
+    code_since: float | None = None
+    code_latest: float | None = None
+
+
+class NjtEvidence(BaseModel):
+    """The evidence the static refresh triggers on (Release 2, Step 2; the design's 3.2):
+    the three runs under the generation readers hold, each null when not open, and which of
+    them have held past their hold and so raise njt-schedule-behind ("behind", "miss",
+    "stop"), the witness the code's note names (Q8, Q9)."""
+
+    behind: NjtEvidenceRun | None = None
+    miss: NjtMissRun | None = None
+    stop: NjtEvidenceRun | None = None
+    raised_by: list[str] = []
 
 
 # AirTrain JFK: a static-only mode (no realtime feed exists). The whole dataset
@@ -1016,11 +1063,23 @@ class ArchiveIdentityStatus(BaseModel):
 
 
 class InterlockDecode(BaseModel):
-    """One of the interlock's two decodes: three of IdentityReport.counts()' five keys."""
+    """One of the interlock's two decodes: three of IdentityReport.counts()' five keys, and
+    from Release 2, Step 2 Q9's count of misses that are not ADDED, by which it judges."""
 
     joined: int
     checked: int
     number_mismatches: int
+    missed: int | None = None
+    # Ruling M (Claude's fifth pass on PR #165): the stop witness the interlock also judges by,
+    # its three counts and its verdict, so a hold whose numbers and misses are equal says why
+    # by either arm of the threshold (the sixth review round's F6), and from ruling N
+    # (Claude's sixth pass) the calls at absent stop ids it judges by. Null on a record from
+    # before.
+    absent_stop_trips: int | None = None
+    absent_stop_calls: int | None = None
+    measured_pairs: int | None = None
+    fast_pairs: int | None = None
+    stop_past: bool | None = None
 
 
 class InterlockCounts(BaseModel):
@@ -1080,8 +1139,9 @@ class StaticArchiveStatus(BaseModel):
     last_checked_at: float | None = None  # when the last check ENDED (the rulings' item 2)
     # unchanged | promoted | refused | failed | deferred | held_back
     last_check: str | None = None
-    # cold-start | timer | validity in Step 1 (behind | miss | stop come with Step 2); a
-    # held-back check's rung and a deferred check's re-run carry the trigger they retry
+    # cold-start | timer | validity | behind | miss | stop (the last three Step 2's
+    # evidence); a held-back check's rung and a deferred check's re-run carry the trigger
+    # they retry, and an evidence rung the first run then open
     last_check_trigger: str | None = None
     # Why the last check did not promote, sanitized as last_download_error is
     # (static_shared.describe_failure); null after unchanged and promoted.
@@ -1096,6 +1156,12 @@ class StaticArchiveStatus(BaseModel):
     # candidate's content; both null when no hold is current (the design's second ruling).
     held_back_since: float | None = None
     held_back_content: str | None = None
+    # The first of the unbroken run of holds of that candidate no decode could judge, from
+    # which Q21's bound counts: it promotes at this instant plus the timer period (ruling O,
+    # Claude's sixth pass on PR #165). Null where the hold on record was judged, which no
+    # bound ends, or where there is none, so the read shows which kind of hold stands and
+    # when its bound falls. ADDITIVE.
+    held_unjudged_since: float | None = None
     # What the interlock judged by at the last check (the third ruling); its three members
     # null when it had no usable trip-update body (the fourth); null itself when the last
     # check judged nothing.
@@ -1103,6 +1169,12 @@ class StaticArchiveStatus(BaseModel):
     # The process's resident memory around the last check that built (Q6): VmRSS and VmHWM
     # before and after, in kB, each null where /proc/self/status is absent.
     last_build_memory: BuildMemory | None = None
+    # When the last good check (unchanged, promoted, held_back) ended: where
+    # static-refresh-failing's age arm runs from (Release 2, Step 2; Q4).
+    last_good_at: float | None = None
+    # Which of static-refresh-failing's arms hold at this read ("failures", "age",
+    # "expired"), [] when none; null where the archive has no refresh to judge (Step 2).
+    refresh_failing: list[str] | None = None
 
 
 class SubwayFeedHealth(BaseModel):
@@ -1247,6 +1319,11 @@ class StatusResponse(BaseModel):
     # unchanged; null before the first NJ Transit poll, and on a deployment where NJ
     # Transit is not configured, which never polls.
     njt_feeds: NjtFeedHealth | None = None
+    # THE EVIDENCE THE NJ TRANSIT REFRESH TRIGGERS ON (Release 2, Step 2): the behind, MISS
+    # and stop runs under the generation held, and which raise njt-schedule-behind.
+    # Defaulted, so earlier /api/status fixtures validate unchanged; every run null before
+    # the first decode.
+    njt_evidence: NjtEvidence = NjtEvidence()
     # Per-ARCHIVE download honesty (C5), keyed "subway" / "railroad_LIRR" /
     # "railroad_MNR" / "path" / "ferry". Deliberately a SIBLING of the
     # *_static warmup strings above rather than an expansion of them: those are
@@ -1405,7 +1482,9 @@ HEALTH_NJT_MINT_ALLOWANCE = "njt-mint-allowance"
 # promoted clean serving no lines with nothing recorded, while an environment fault on
 # the stage's own read is recorded as a degraded member under lines that then draw.
 # Cleared by the next start whose lines draw, which in production is the next deploy:
-# a running process neither re-fetches a promoted archive nor reloads its lines.
+# a running process neither re-fetches the subway's promoted archive nor reloads its
+# lines until Release 2's Step 4 builds the subway's refresh (since Steps 1 and 2 only NJ
+# Transit's schedule is refreshed in process).
 # Degraded rather than gating for the reason at HEALTH_GATING_CODES: the fault is in
 # upstream's publication, not in the code being promoted, so gating would refuse every
 # deploy, a fix included, for as long as upstream's geometry stayed bad.
@@ -1425,29 +1504,52 @@ HEALTH_SUBWAY_LINES_DEGRADED = "subway-lines-degraded"
 # build that fixes it included.
 HEALTH_SUBWAY_ROUTE_UNMAPPED = "subway-route-unmapped"
 # THE SCHEDULE THIS PROCESS HOLDS IS NOT THE ONE NJ TRANSIT'S TRAINS ARE RUNNING. NJ
-# Transit numbers its trips afresh in each publication and this process loads one at
-# start and never again (A06 and F07 of the 2026-10-12 record), so after a republication
-# its trip ids join other trains. Raised when at least five number mismatches make up at
-# least a quarter of the trips that could be checked on every decode that can judge for
-# ten minutes (feeds.njt.schedule_behind, behind_run). On 2026-11-22 that was the state
-# of production, every joined train of it, from a schedule loaded on the 12th and under a
-# /healthz that said pass.
+# Transit numbers its trips afresh in each publication, so after a republication the
+# schedule held joins its trip ids to other trains until the static refresh adopts the
+# new one (Release 2, Steps 1 and 2; A06 and F07 of the 2026-10-12 record). ONE CODE,
+# THREE WITNESSES, each held ten minutes between two decodes that both saw it (Q8, Q9;
+# /api/status njt_evidence.raised_by names which):
+#   - "behind": at least five number mismatches making up at least a quarter of the trips
+#     that could be checked (feeds.njt.schedule_behind, behind_run). On 2026-11-22 that
+#     was the state of production, every joined train of it, from a schedule loaded on
+#     the 12th and under a /healthz that said pass.
+#   - "miss": five or more trip updates, not ADDED, whose trip id the schedule lacks, ten
+#     percent or more of those running (miss_run, miss_meets_code). 2026-11-03's shape:
+#     ids that overlap the held ones nowhere join nothing and mismatch nothing.
+#   - "stop": five or more trips calling at a stop id the held table lacks, or a quarter or
+#     more of the measured pairs of calls above 250 km/h under its places (stop_run).
 #
 # WHAT IT COSTS A RIDER NOW is the schedule's own words, not the truth: a refuted row
-# takes its number and destination from the train (feeds.njt._identity). WHAT CLEARS IT
-# is a decode with trains enough to judge by that does not see it, which means a process
-# holding the current publication, which means a redeploy. Neither a failed poll nor a
-# night too quiet to judge clears it, so a code that went away was a schedule that did.
-#
-# WHAT IT CANNOT SEE is a schedule behind by misses alone. A trip id the schedule does
-# not have is no mismatch, so a publication whose ids overlap the held one nowhere
-# (2026-11-03's: seven digits before, one to four after) joins nothing and raises
-# nothing here. The 2026-10-12 record's live list carries that as its own row.
+# takes its number and destination from the train (feeds.njt._identity), and a refuted or
+# unjoined row the stop witness marks reads its line and number (withhold_names). WHAT
+# CLEARS IT is a decode that ends each run it was raised by: for the behind run, trains
+# enough to judge by and fewer than a quarter refuted; for the MISS run, trains enough to
+# judge by and no miss that is not ADDED; for the stop run, no call at an absent stop id
+# and under a quarter of a measured share fast. The refresh brings that about: each run's
+# start triggers a check, Q3's rungs follow while any holds, and a swap ends the runs of
+# the generation replaced. A Redeploy is not what clears it, and nothing licenses one: it
+# is Ben's recorded decision, with the read before it (ruling L, the README's runbook). Neither a
+# failed poll nor a night too quiet to judge clears it, so a code that went away was a
+# schedule that did.
 #
 # Degraded rather than gating, as every njt code is and for their reason: the probe is
 # read while a build is being promoted, the fresh process that answers it has just loaded
 # the current schedule, and gating would refuse the very build that fixes it.
 HEALTH_NJT_SCHEDULE_BEHIND = "njt-schedule-behind"
+# THE STATIC REFRESH CANNOT COMPLETE ITS CHECKS (Release 2, Step 2; the design's Q4, Q12 (b)
+# and Q18). Raised for NJ Transit, the one archive the process refreshes so far, when its
+# refused and failed checks reach three in a row, when its last good check (unchanged,
+# promoted, or held back by the interlock, which is a check that completed) is older than
+# three timer periods, 18 h at 6 h, leaving out only time under a hold njt-mint-allowance
+# or njt-mint-quota names, and when the schedule it holds has passed its own last service
+# day (static_refresh.refresh_failing_arms). A held-back check is a good check, so a lead
+# of the realtime over the schedule endpoint raises nothing here.
+#
+# Degraded rather than gating for the reason every njt code is: the probe is read while a
+# build is promoted, and gating would refuse every build for a fault in the world, the
+# build that fixes it included. The contract monitor FAILs on it, and WARNs in a run whose
+# own njt-static line refuses the publication (Q4).
+HEALTH_STATIC_REFRESH_FAILING = "static-refresh-failing"
 
 HEALTH_DEGRADED_CODES = (
     HEALTH_NO_FEED_FRESH,
@@ -1461,6 +1563,7 @@ HEALTH_DEGRADED_CODES = (
     HEALTH_SUBWAY_LINES_DEGRADED,
     HEALTH_SUBWAY_ROUTE_UNMAPPED,
     HEALTH_NJT_SCHEDULE_BEHIND,
+    HEALTH_STATIC_REFRESH_FAILING,
 )
 
 # The subset that makes the probe answer 503. READINESS AND SICKNESS ARE TWO

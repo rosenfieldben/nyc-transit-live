@@ -20,6 +20,7 @@ import copy
 import logging
 import time
 from collections.abc import Iterable, Mapping
+from typing import NamedTuple
 
 import httpx
 from fastapi import FastAPI
@@ -1193,6 +1194,20 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
         fail(502, "Upstream NJ Transit feed returned undecodable data")
         return
     njt_feed.log_cross_check(identity)
+    now = time.time()
+    # THE SAME GENERATION AS THE LAST DECODE'S, or a swap since. A run held under ANOTHER
+    # generation says nothing about this one: the swap ends it, and this decode starts one
+    # if the trains contradict the new schedule too (4.3). All three runs alike.
+    same = getattr(app.state, "njt_rows_generation", None) is generation
+    # THE TWO WITNESSES (Step 2), read apart from the decode and guarded, with the MISS
+    # and stop runs they move and the last-stop names they withhold. A fault anywhere in
+    # them costs no rider anything (Step 2's condition 6): the rows, the boards and
+    # njt_feeds' Step 1 fields are what the decode made, no run starts or ends on a count
+    # that was not made, and the fault is published as njt_feeds.witness_error.
+    witnessed = _read_witnesses(
+        app, identity, generation, now, same=same, trains=trains, arrivals=arrivals
+    )
+    trains, arrivals = witnessed.trains, witnessed.arrivals
     app.state.njt_feed_health = {
         "total": 1,
         "ok": 1,
@@ -1203,17 +1218,13 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
         **identity.counts(),
         # The generation those counts were decoded under (3.5), by its content digest.
         "generation": generation.identity.content,
+        # The witnesses' counts (3.8), null where no witness read this body.
+        **witnessed.counts,
+        "witness_error": witnessed.error,
     }
-    now = time.time()
     # The run njt-schedule-behind is raised from. A failed poll never reaches here, so
-    # only a decode can start, lengthen or end it (feeds.njt.behind_run says why). A run
-    # held under ANOTHER generation says nothing about this one: the swap ends it, and
-    # this decode starts one if the trains contradict the new schedule too (4.3).
-    previous_run = (
-        getattr(app.state, "njt_behind_run", None)
-        if getattr(app.state, "njt_rows_generation", None) is generation
-        else None
-    )
+    # only a decode can start, lengthen or end it (feeds.njt.behind_run says why).
+    previous_run = getattr(app.state, "njt_behind_run", None) if same else None
     app.state.njt_behind_run = njt_feed.behind_run(previous_run, identity, now)
     entry.update(
         data=trains,
@@ -1251,6 +1262,84 @@ async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:
     worker = getattr(app.state, "static_refresh", None)
     if worker is not None:
         worker.note_njt_decode()
+
+
+class _Witnessed(NamedTuple):
+    """What _read_witnesses hands back to the trains poll: the rows to serve, njt_feeds'
+    witness counts (each None where no witness read the body) and the fault, if any."""
+
+    trains: list[dict]
+    arrivals: dict[str, list[dict]]
+    counts: Mapping[str, int | None]
+    error: str | None
+
+
+def _read_witnesses(
+    app: FastAPI,
+    identity: njt_feed.IdentityReport,
+    generation: object,
+    now: float,
+    *,
+    same: bool,
+    trains: list[dict],
+    arrivals: dict[str, list[dict]],
+) -> _Witnessed:
+    """Read the MISS count and the stop witness off the body this poll decoded, move the
+    MISS run and the stop run, and withhold the last-stop names the stop witness marks
+    (the design's 3.8, Q8 and Q9; Step 2).
+
+    A FAULT HERE NEVER COSTS A RIDER A POLL (Step 2's condition 6). The decode has already
+    made the rows; this runs after it, apart from it, and every exception is caught:
+      - a fault reading the counts or moving the runs leaves the rows as the decode made
+        them, the counts null, and the MISS and stop runs exactly as they were (no run
+        starts, lengthens or ends on a count that was not made; a swap still ends the old
+        generation's), and returns the fault for njt_feeds.witness_error;
+      - a fault withholding the names leaves the rows as the decode made them, with the
+        counts and the runs, which were read, kept.
+    A report with no body (built by hand, as the tests' stand-in fetches build them) has
+    nothing to read and is no fault: counts null, runs left. Logged once per change of the
+    fault, not once per poll, since it would repeat every 20 s."""
+    nulls: dict[str, int | None] = dict.fromkeys(njt_feed.WITNESS_COUNT_KEYS)
+    if not same:
+        app.state.njt_miss_run = None
+        app.state.njt_stop_run = None
+    body = identity.body
+    if body is None:
+        # Nothing to read is no fault, and it ends one: a fault after it is news again.
+        app.state.njt_witness_fault = None
+        return _Witnessed(trains, arrivals, nulls, None)
+    stops = getattr(generation, "stops", {})
+    try:
+        counts = njt_feed.read_witnesses(body.raw, stops, getattr(generation, "trips", {}))
+        miss = njt_feed.miss_run(
+            getattr(app.state, "njt_miss_run", None), counts, identity.checked, now
+        )
+        stop = njt_feed.stop_run(getattr(app.state, "njt_stop_run", None), counts, now)
+    except Exception as exc:  # noqa: BLE001 - see the docstring: no witness fault reaches a rider
+        return _Witnessed(trains, arrivals, nulls, _witness_fault(app, "could not count", exc))
+    app.state.njt_miss_run = miss
+    app.state.njt_stop_run = stop
+    try:
+        served = njt_feed.withhold_names(
+            trains, arrivals, counts.marked, getattr(generation, "lines", {})
+        )
+    except Exception as exc:  # noqa: BLE001 - as above
+        return _Witnessed(
+            trains, arrivals, counts.counts(), _witness_fault(app, "could not withhold", exc)
+        )
+    app.state.njt_witness_fault = None
+    return _Witnessed(served[0], served[1], counts.counts(), None)
+
+
+def _witness_fault(app: FastAPI, what: str, exc: BaseException) -> str:
+    """The fault as njt_feeds.witness_error publishes it: what failed and the exception's
+    type, never its text, as describe_failure publishes a download's. Logged when it
+    differs from the last poll's."""
+    error = f"the witness {what}: {type(exc).__name__}"
+    if getattr(app.state, "njt_witness_fault", None) != error:
+        logger.warning("NJ Transit witness fault (%s)", error, exc_info=exc)
+    app.state.njt_witness_fault = error
+    return error
 
 
 # EVERY SOURCE THE POLL CYCLE REFRESHES, and the single place that list exists.

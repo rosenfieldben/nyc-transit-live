@@ -792,16 +792,20 @@ lost: every station serves without what that member gave, and the archive's
 reason (for the subway `/healthz` also carries `subway-lines-degraded`). The cached
 check asks the decorative gate of the cache too and records its failure there, so a
 later start over such a cache still says what it serves without. The state stays until
-a later promotion whose member reads, which in production means the next deploy: a
-running process does not re-fetch an archive it has promoted, so a corrected upstream
-publication is picked up by redeploying, not by waiting. NJ Transit is the exception since
-Release 2, Step 1 (`docs/design/static-refresh.md`, 6.1): its running process checks its
-publication every six hours, and again when its schedule comes within 30 days of its last
-service day and when it passes it, and takes a new one itself under the same two-mode
-rule: a damaged decorative member is refused while the lines now serving draw. A
-publication the trains are not on yet waits for them. So a corrected NJ Transit
-publication is picked up within six hours with no deploy. The other
-archives still wait for a deploy until that design's Step 4. Whether a cache draws is the
+a later promotion whose member reads. For NJ Transit that is the running process's own
+refresh (Release 2, Steps 1 and 2, `docs/design/static-refresh.md` 6.1 and 6.2): it checks
+its publication every six hours, again when its schedule comes within 30 days of its last
+service day and when it passes it, and at once when its own trains say the schedule is not
+theirs (a behind run of trains whose numbers contradict their trip ids', a MISS run of trip
+ids the schedule lacks, a stop run of stop ids it lacks or of speeds no train makes, each
+read off the trains poll's own decode), then 10, 20 and 40 minutes later and every hour for
+as long as any of them holds; and it takes a new one itself under the same two-mode rule: a
+damaged decorative member is refused while the lines now serving draw. A publication the
+trains are not on yet waits for them. So a corrected NJ Transit publication is picked up
+within six hours with no deploy, and one the trains are already on within the hour. For
+the other archives it is still the next deploy until that design's Step 4: a running
+process does not re-fetch them, so a corrected upstream publication of theirs is picked
+up by redeploying, not by waiting. Whether a cache draws is the
 loader's own verdict on it at the start of that attempt, read once with both gates, so
 the rule and the loader never disagree about the same file. That verdict does not tell
 a bad archive from a bad machine: `validate_archive` turns every exception raised while
@@ -854,7 +858,11 @@ Step 1 its `last_promoted_at` is the instant the schedule now serving was swappe
 `service_through`), and its refresh's fields say what the last check did and when the
 next is due (`last_checked_at`, `last_check`, `last_check_trigger`, `last_refresh_error`,
 `consecutive_failures`, `next_check_at`, `held_back_since`, `held_back_content`,
-`interlock_counts`, `last_build_memory`); the other archives carry those fields null
+`interlock_counts`, `last_build_memory`, and since Step 2 `last_good_at`, `refresh_failing`
+and `held_unjudged_since`, the end of the first of an unbroken run of holds no decode could
+judge (Q21's bound promotes one timer period after it; null where the hold on record was
+judged or there is none: ruling O, Claude's sixth pass on PR #165)); the other archives carry
+those fields null
 until the design's Step 4. Beside it, `python_version` is the interpreter serving
 (`degraded_members`: the
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
@@ -978,23 +986,51 @@ monitor prints them in a `WARN`, one of the two recognized codes that warn rathe
 fail, because what it asks for is a table row in the next deploy. It holds for the life of
 the process, since only a deploy can add the row, and it never gates.
 
-The other is read off the NJ Transit trains themselves. `njt-schedule-behind` says that on
-decodes at least ten minutes apart, with none between that said otherwise, at least five
-trains and at least a quarter of those that could be checked carried a number other than
-the one the schedule gives their trip. Riders are shown the trains' own words meanwhile, and the refresh's next check (every six
-hours since Release 2, Step 1) or a redeploy is what loads the current schedule, so it
-never gates: the probe that could refuse a build is answered by
-the process that has just loaded it. A failed poll neither starts, lengthens nor clears
-it, and nor does a decode too thin to say (fewer than five trips to check, or fewer than
-five contradictions making up a quarter or more), so it stands through an outage and a
-quiet night until a decode with five or more to check and under a quarter contradicted
-says otherwise. `/api/status`'s
-`njt_feeds` carries the counts behind it for the last decode, each kind its own: `joined`,
-`checked` (joined, with a train number on both sides to compare), `number_mismatches`,
-`no_identity` and `repeated_identity` (they were one number, `cross_check_failures`, until
-2026-11-22). What it cannot see is a schedule behind by
-misses alone, since a trip id the schedule does not have is no mismatch. The contract
-monitor warns on the code and lets `production:njt-schedule` decide what it means.
+The other is read off the NJ Transit trains themselves. `njt-schedule-behind` says the
+schedule the process holds is not the one its trains run to, by one of three witnesses
+(Release 2, Step 2; the design's 3.8), each held for decodes at least ten minutes apart with
+none between that said otherwise: the behind run, at least five trains and at least a
+quarter of those that could be checked carrying a number other than the one the schedule
+gives their trip; the MISS run, five or more trip updates not marked ADDED whose trip id the
+schedule lacks, ten percent or more of those running (2026-11-03's shape, when the ids
+overlapped the held ones nowhere and nothing mismatched); and the stop run, five or more
+trips calling at a stop id the held table lacks, or five or more measured pairs of calls
+faster than 250 km/h under its places making a quarter or more of the measured pairs.
+`/api/status`'s `njt_evidence` names which (`raised_by`) and when each run began. Riders are
+shown the trains' own words meanwhile, and a train the schedule cannot speak for that the
+stop witness marks reads its line and number rather than a station the held table names.
+The refresh is what loads the current schedule: the start of each run triggers a check at
+once, and the rungs follow while any holds. A Redeploy is not the cure, and whether to send
+one is Ben's recorded decision (the runbook below). It
+never gates: the probe that could refuse a
+build is answered by the process that has just loaded it. A failed poll neither starts,
+lengthens nor clears a run, and nor does a decode too thin to say (for the behind run fewer
+than five trips to check, or fewer than five contradictions making up a quarter or more;
+for the MISS run any decode that checks fewer than five or counts a miss; for the stop run
+any decode that measures no pair, calls at an absent stop, or is at or past a quarter on
+fewer than five fast pairs), so the code stands through an
+outage and a quiet night until a decode says otherwise. `/api/status`'s `njt_feeds` carries
+the counts behind it for the last decode, each kind its own: `joined`, `checked` (joined,
+with a train number on both sides to compare), `number_mismatches`, `no_identity` and
+`repeated_identity` (they were one number, `cross_check_failures`, until 2026-11-22); and
+since Step 2 the witnesses' `running`, `added`, `missed`, `absent_stop_trips`,
+`absent_stop_calls`, `measured_pairs` and `fast_pairs`, with `witness_error` naming any fault
+that kept them from counting, which costs the poll nothing: the rows are the decode's. The
+thresholds are provisional, on one snapshot, which is why the counts are served. The
+contract monitor warns on the code, names the witness, and lets `production:njt-schedule`
+decide what it means.
+
+And one says the refresh cannot do its job. `static-refresh-failing` (Release 2, Step 2; the
+design's Q4) is raised for NJ Transit when three checks in a row have been refused or have
+failed, when no check has completed for more than three timer periods (18 hours at six,
+leaving out time under a hold `njt-mint-allowance` or `njt-mint-quota` names, and counting
+time deferred outside one), or when the schedule held has passed its own last service day.
+A check the interlock holds back is a check that completed, so a lead of the realtime over
+the schedule endpoint raises nothing here. It never gates. `static_archives.njt` names the
+arms that hold (`refresh_failing`: `failures`, `age`, `expired`) beside what the last check
+did (`last_check`, `last_refresh_error`, `consecutive_failures`, `last_checked_at`) and when
+the last good check ended (`last_good_at`, where the age arm runs from). The contract monitor fails on it, and warns in a run whose own
+`njt-static` line refused the publication, which that line then fails.
 
 **Deployment invariant: the first retry rungs must fit well inside the healthcheck
 window.** A failed static warmup retries on a backoff schedule
@@ -1164,6 +1200,103 @@ that already reports a stale poll. On a board served by several subway groups, a
 are qualified and a current group's are not. The rules and their vocabulary are
 section 3.2 of `docs/design/freshness-contract.md`.
 
+### The runbook: the read before a deploy, and the Redeploy
+
+Release 2's design, 4.10, with Step 2's rulings of 2026-12-10. A deploy is a cold start: it
+downloads all six archives again and keeps nothing it held, and it has no interlock to judge
+an NJ Transit publication by the trains. So **before any merge Railway deploys, and before a
+hand Redeploy**, read `GET /api/status` and `GET /healthz` and go ahead only when all five
+hold:
+
+1. `static_archives.njt.last_check` is `unchanged` or `promoted`;
+2. `static_archives.njt.held_back_since` is null (no hold in force, whatever the last check
+   read: a cold start would load the publication the interlock is holding back);
+3. `static_archives.njt.last_checked_at` is no older than six hours, one of NJ Transit's timer
+   periods;
+4. `/healthz`'s `degraded` names neither `njt-mint-quota` nor `njt-mint-allowance` (a cold
+   start must mint);
+5. no publisher is refusing: `subway_feeds.failed`, `railroad_feeds.failed`,
+   `path_feeds.failed`, `ferry_feeds.failed` and `njt_feeds.failed` are all empty, and the
+   newest scheduled monitor run's static lines show no publisher unreachable (on 2026-12-10
+   NYC Ferry's whole host answered 503 for hours, and a deploy then would have left the ferry
+   with no schedule until the next cold start; Step 4's per-component retry is where this
+   condition is read again).
+
+Otherwise wait: for a check that reads so, and under a mint hold for its end, the next
+Eastern midnight plus 60 s. If the deploy cannot wait, it goes ahead as a choice, and the
+values read and the choice are recorded in that merge's pull request.
+
+**The Redeploy for NJ Transit's refresh** (Railway's Redeploy, not Restart, whose keeping of
+the data directory is not measured), by ruling L (Ben's decision, 2026-12-11; Claude's fifth
+pass on PR #165), which supersedes rulings F, G, H and K.
+
+The Redeploy for NJ Transit's refresh is Ben's recorded decision. Nothing licenses it: no
+monitor line, no clause of this runbook, no session.
+
+The default is to wait. While the refresh is working (`last_check` reads `unchanged`,
+`promoted`, `held_back` or `refused`, and `next_check_at` is not more than ten minutes past),
+its next check is the cure: it judges what NJ Transit serves with one body and the interlock.
+A cold start has no interlock and loads whatever NJ Transit serves at that moment, which no
+read can see in advance. And a Redeploy costs about half a minute to two minutes to the first
+promotion, and one cold mint.
+
+The question arises only where the refresh is not curing itself: `/healthz` names
+`static-refresh-failing`, or `last_check` reads `deferred` and stays so, or the refresh has
+stopped (`next_check_at` more than ten minutes past with no check since).
+
+The read, taken twice a minute apart, and again after `last_checked_at` moves where a check
+may be in flight (a deferral re-runs only once a token can be borrowed, so after a refused
+token it waits for a new mint, looked for at each decode and every 60 s, and not for the next
+decode: the fifth review round's F10, the outside review's replay of it, and the sixth outside
+review's P3), and recorded: `/healthz`'s codes; `static_archives.njt`'s
+`last_check`, `last_check_trigger`, `last_checked_at`, `next_check_at`, `last_refresh_error`,
+`consecutive_failures`, `refresh_failing`, `held_back_content`, `held_back_since`,
+`held_unjudged_since`, `last_good_at`, `interlock_counts`, and `generation`'s `content` and
+`promoted_at`;
+`njt_feeds`' counts; and the newest scheduled run's `production:njt-schedule` line, with
+whether that run vouches for its download where the line is a `FAIL`, the only verdict that
+says (a `PASS` or `WARN` says nothing of the run's own download, and the record says so).
+
+What weighs against a Redeploy, each named with the review that found it, as considerations
+for the decision and not as clauses:
+
+- a hold on record (`held_back_content` not null), whatever its content (the third outside
+  review's P1, and the fourth review round's F2);
+- a promotion since the run's download (`generation.promoted_at` later than the download time
+  the line prints; Step 2's ruling 1);
+- a run that does not vouch for its download (the fourth outside review's two cases, rulings
+  I and J);
+- a `last_check` of `refused` (the fourth review round's F3): a cold start may refuse the same
+  bytes and leave NJ Transit with no schedule, where a framing refusal, bytes after the end,
+  bytes before the start or a member named twice, is one a cold start accepts, and then loads
+  a file the worker still refuses;
+- `consecutive_failures` that refusals helped reach (the fifth review round's F1: the
+  `failures` arm counts both, so read which the last checks were): `static_archives.njt`
+  shows the last check only, so two refusals and a failure read there as three failures do,
+  and the checks before the last are read in the worker's log, where each logs
+  `NJ Transit static check (<trigger>): <outcome>` with its error (the sixth outside
+  review's P3);
+- an alarm that has outlasted its trigger: `njt_feeds` no longer reading behind while the code
+  is still named (the fourth outside review's second case);
+- counts served by a poll that has stalled (the fourth outside review's smaller finding);
+- and a held-back check alone ("the trains are not on this publication yet") is never the
+  case: a Redeploy would load the very publication the interlock is keeping out (Q21).
+
+Two rules stay rules. Conditions 4 and 5 of the read before a deploy apply to it (its first
+three are read, recorded and weighed above, not applied): under a mint hold it waits for the
+hold's end, and while a publisher refuses, NJ Transit's usage limit included
+(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits. And
+what is recorded, in a day-one record in the ledger (`docs/reviews/audit-2026-10-12.md`) on a
+docs-only close-out branch: the values of the reads, the run (its number, databaseId and
+`created_at`), the decision either way, and the day-one read after a Redeploy. A Redeploy has
+no pull request; "that merge's pull request" is a deploying merge's place only.
+
+**For another archive** (the subway, the railroads, PATH, the ferry, the bus index), which a
+running process does not refresh until the design's Step 4: if its publication is good and
+the process will not take it, the Redeploy is the cure, under the same read before a deploy,
+and it is recorded where NJ Transit's is: a day-one record that opens a docs-only close-out
+branch, with the read's values and the choice.
+
 ### Live upstream contract monitor
 
 The test suite is hermetic: golden fixtures pin every decoder against captured
@@ -1190,6 +1323,13 @@ know which emptiness is normal (railroads run thin overnight, the ferry is close
 at night, zero active alerts is good news), so the monitor does not flap. It fetches
 each source once with a single retry before declaring a failure, and sends the
 community-hosted PATH bridge and NYC Ferry feeds the app's courteous User-Agent.
+
+**Under the job summary's table, one line says which alarm the run sends, and why**
+(Release 2, Step 2, owed since PR #162): `Alarm: none` for a run with no `FAIL`; `Alarm:
+quiet` with the feeds the upstream-only verdict names; or `Alarm: loud` with its count of
+`FAIL`s, and, where `production:healthz` on `feed-content-stale` is the run's only `FAIL` and
+the run is loud all the same, the verdict's reasons, which no other surface shows. It reads
+the verdict and changes nothing in it.
 
 **Every static line ends with the archive it downloaded** (Step 0 of
 `docs/design/static-refresh.md`), on every verdict and after its reasons, in the run log
@@ -1355,8 +1495,11 @@ Config:
   may not mint reports both NJ Transit checks as a `WARN` that names the reason and the
   budget, and every other check runs as usual. So a re-run never re-checks NJ Transit: a
   run that went red only on NJ Transit turns green on its re-run, both lines skipped, while
-  the first attempt's `FAIL` and its notification stand. To read NJ Transit again,
-  dispatch with `njt_mint` ticked.
+  the first attempt's `FAIL` and its notification stand. One exception since Release 2, Step
+  2: where production's `/healthz` names `static-refresh-failing` and the first attempt's
+  `njt-static` refused the publication, that attempt graded the code a `WARN`, and a re-run,
+  with no download of its own to say the gate refuses it, `FAIL`s `production:healthz` on it.
+  To read NJ Transit again, dispatch with `njt_mint` ticked.
 - `MTA_BUS_API_KEY` (a repository **secret**): when set, the monitor also checks
   the keyed bus feed. The key rides as a query parameter and every error string is
   scrubbed, so it never reaches the logs. When unset, the bus check is skipped
@@ -1491,17 +1634,106 @@ one its trains run to, which nothing here could before 2026-11-22: `njt-static` 
 own threshold (five, and a quarter of the checked trips) to production's counts and then
 asks whether this run's own decode of the same feed, which it already made, so it costs no
 request and no mint, is clean: fewer than one in four of its checked trips contradicted.
-Production over it and this run clean is a `FAIL`, "production's schedule is behind NJ
-Transit's publication: redeploy". This run not clean either is a `WARN`: NJ Transit's
+Production over it and this run clean is a `FAIL`, "the refresh did not take: production's
+schedule is behind NJ Transit's publication", naming what production's refresh last did
+(`static_archives.njt`'s `last_check`, `last_checked_at` and `last_refresh_error`). The line
+says what it read and instructs nothing (ruling L, Claude's fifth pass on PR #165): every
+`FAIL` of either arm ends its opening with one of two clauses, decided by one function for
+both, "this run vouches for its download" or "this run does not vouch for its download" and
+why. This run vouches where its decode is clean, its own witnesses were read, and the app's
+interlock, asked beside production at its strongest (the second arm's question, below),
+would not hold its download back: it misses fewer than three running trains that are not
+ADDED (Claude's fourth pass on PR #165, rulings I and J), and it leaves no call at a stop id
+its schedule lacks (ruling N, Claude's sixth pass on PR #165); and, the monitor's own
+addition, its own stop witness is not past its threshold, its share of fast pairs included.
+Otherwise the clause gives this run's own counts, the rule's in the rule's order and then the
+addition's: its calls at a stop id its schedule lacks, its misses, its stop witness's trips at
+such a stop id and its fast pairs, or that its witnesses read nothing. Either way
+the line is a `FAIL`, production being behind, and that alarm stays loud; the two instants
+and two contents print. Against a production that publishes no refresh fields, a release
+before Release 2, it opens with what it reads, "production's schedule is behind NJ Transit's
+publication", and the same clause. This run not clean either is a `WARN`: NJ Transit's
 realtime feed and its own schedule endpoint disagree, as run 445 caught them doing on
-2026-11-10, and a redeploy would load a schedule that disagrees too. Production over it on
+2026-11-10, and a cold start would load a schedule that disagrees too. Production over it on
 a run with nothing to set beside it is a `WARN` that says so. So is production over it when
 the app's own gate refuses the publication the run downloaded (`njt-static` `FAIL`s on
-that, and a redeploy onto it would serve no NJ Transit). A production decode too thin to
+that, and a cold start onto it would serve no NJ Transit). A production decode too thin to
 judge is a `PASS` that says so, and a `WARN` beside twenty or more trips this run checked,
 which is a schedule without them; one that joined twenty or more and could check less than
 half of them is a `WARN`. Counts the verdict needs and cannot read are a `WARN`, and an
 unreadable other count turns a `PASS` into one. Every arm that has counts prints them.
+
+A second arm reads production's two witnesses as the first reads its mismatch count, row for
+row (Claude's pass on PR #165, item 2): the MISS witness past the app's threshold (five or more
+trip updates not marked ADDED whose trip id the schedule lacks, a tenth or more of those
+running), or the stop witness past it (five or more trips calling at a stop id the held table
+lacks, or five or more measured pairs faster than 250 km/h making a quarter or more), each set
+beside this run's own read of the same feed against the schedule it downloaded, read against
+the stops a generation of that schedule serves (the ones a scheduled trip calls at), the table
+production's witnesses read. It first asks of this run's decode what the first arm asks: one
+that checked too few trips, or less than half of what it joined, is nothing to set beside
+production, and one that disagrees with its own schedule is NJ Transit at odds with itself,
+each a `WARN` for every witness production is past; only beside a clean decode is a witness
+read. This run under it (fewer than three such misses, kept as ruled: one or two misses on a
+clean decode is a measurement, and a process started on that download starts no MISS run; for
+the stop witness, a read that would end a stop run in the app: no trip at an absent stop id,
+and under a quarter of at least one measured pair fast) is a `FAIL`, "the refresh did not
+take", naming the witness, both sides' counts and what the refresh last did, its opening
+ending with the same clause as the first arm's, whether or not this run vouches (ruling L, on
+the fifth review round's F3: until then a download the interlock would hold back made this
+arm a `WARN`, so with the code named no line failed and no push was sent). The clause asks
+the worker's rule itself, with production read at its strongest throughout (Claude's third
+pass on PR #165, item 2, ruling E, and Claude's fourth pass on PR #165, ruling I): the live
+side is this run's own decode at its best, its `checked` with no mismatch, no train missed
+and no call at a stop id its schedule lacks (ruling N), and the candidate is this run's decode
+as it is. Production's counts, its `missed`, `checked` and `number_mismatches` alike, are of
+another trip-update body, its last poll, and on this run's own body the strongest live side
+the worker could hold is one in step that misses none and leaves no call at an absent stop
+id. So this run missing three or more running trains that are not ADDED, or leaving any call
+at a stop id its schedule lacks, does not vouch, and the clause gives this run's own counts
+alone, whatever production's counts read: ruling B's rule for the MISS witness is the stop
+witness's too. The worker weighs a download's calls against the trains it restores (ruling P,
+Claude's seventh pass on PR #165), and beside a live side that misses none a download restores
+none, so that weighing changes nothing here. The
+fourth outside review's first case (production 4 checked, this run 5 of 8 with 3 missed) is a
+`FAIL` that does not vouch, and so are the two that were costs while the arm withheld its
+`FAIL`: the same four trains missing from both schedules and running in both bodies (4 beside
+4), and a production that checks none (86 of 90 missed) beside this run's 3. Nothing is
+withheld from them now, so they are costs no longer. The two decodes are still of two bodies,
+so the worker on its own may hold back a download this run's body passes, which is why
+whether this run vouches is something the line says and not something it decides. Both sides
+past is a `WARN` (NJ Transit at odds with itself), and so
+are a download the app's gate refuses and a run with nothing to set beside it, which includes a
+stop witness of this run's that cannot say (a trip at an absent stop id, no measured pair, or a
+quarter or more on fewer than five fast pairs) and witnesses of this run's that could not read
+the feed, whose fault's type `njt-realtime` names in a `WARN` too. It is what sees 2026-11-03's
+shapes, trip ids or stop ids the held schedule lacks, which the mismatch count alone passes or
+warns on and never fails. Witness counts that are absent, null or unreadable (a release before
+Step 2, a failed poll, a witness fault) change nothing, and the arm holds no reading of its
+own: a `FAIL` read in the minute before production's own check promotes prints the two
+instants that show it. The line's verdict is the worse of the two arms'. Every `FAIL` ends with
+when this run's NJ Transit download completed and production's `generation.promoted_at`, the
+two values a promotion since the download is read from, the first with its fraction
+dropped and the second rounded up to the next second, each to a whole second before it is
+converted to a time, so a promotion after the download never prints at or before it; and then
+with the two contents, the first 16 hex digits of this run's download's content digest and of
+production's `generation.content` ("not published" where production carries none, "unreadable"
+where it carries anything else). Either arm's `FAIL` is instead a `WARN`
+where production's counts were decoded under another generation than the one it now holds
+(`njt_feeds.generation` beside `static_archives.njt.generation.content`, a swap since its last
+poll): read again after the next poll. So is either where production holds the very publication
+this run downloaded (this run's content digest, computed as `njt-static` prints it, equal to
+`generation.content`; item 2): the two reads then differ by the feed's own movement between
+them, six event trains in production's sample and gone a moment later, and a cold start would
+spend a mint to load the schedule production already holds. The rows that turn a `FAIL` into a
+`WARN` are asked in one order, the first that applies naming itself: the app's gate refuses the
+download, production's counts are of another generation, one publication on both sides. A
+fault in production's
+witnesses (`njt_feeds.witness_error`) turns a `PASS` into a `WARN` and says what it cost:
+"could not count" means no count was made and the MISS and stop runs are not moving; "could not
+withhold" means the counts were made and the runs moved, and the last-stop names the stop
+witness marks were not withheld, so a refuted or unjoined train may still carry the held
+table's name.
 
 A degraded alert system stays a `WARN` while the backend is still carrying its
 alerts forward, and becomes a `FAIL` once that retention horizon has passed and

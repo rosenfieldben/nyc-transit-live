@@ -1274,7 +1274,19 @@ print()
 # cannot pass for a fresh poll and quiet the alarm. It is a script that runs in the
 # monitor's workflow, not in the app, and it reads served ages, never a coordinate, so
 # it is pinned by file too: the fix this finding asks for still turns the record red.
-FINITE_SITES_KNOWN = {"backend/env_seams.py": 1, "backend/scripts/contract_monitor.py": 1}
+#
+# AMENDED ON claude/release2-step2-evidence-triggers, the same way (Claude's pass on PR #165,
+# item 7). The stop witness's _distance_m (backend/feeds/njt.py) reads a pair of held
+# stops' coordinates for one number, the speed between them, and leaves the pair unmeasured
+# when that is not a finite number, so a NaN place neither thins Q8's share nor ends a stop
+# run. It reads a place for the operator's witness and never one the map draws or a static
+# parser keeps: the rows with a NaN or infinite coordinate are still loaded and served, which
+# is this finding, so it is pinned by file too and the record stays red for the fix F09 asks.
+FINITE_SITES_KNOWN = {
+    "backend/env_seams.py": 1,
+    "backend/scripts/contract_monitor.py": 1,
+    "backend/feeds/njt.py": 1,
+}
 finite_sites = {
     str(path.relative_to(REPO)): n
     for path in tracked_backend_modules()
@@ -1305,8 +1317,8 @@ check(
 check(
     finite_sites == FINITE_SITES_KNOWN,
     "no finite check exists anywhere in the backend but the configuration parser "
-    "env_seams.positive_seconds and the contract monitor's reading of served ages, "
-    "neither of which sees a coordinate",
+    "env_seams.positive_seconds, the contract monitor's reading of served ages and the stop "
+    "witness's distance, none of which keeps a coordinate out of what is served",
     f"math.isfinite/isnan/isinf call sites={finite_sites}",
 )
 check(

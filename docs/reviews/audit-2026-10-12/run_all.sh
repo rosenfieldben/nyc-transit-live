@@ -102,6 +102,7 @@ run "$PY"   a03_empty_board_hides_failed_feed.py A03
 run "$NODE" a04_clock_offset_minimum.mjs         A04
 run "$NODE" a06_frontend_static_once.mjs         A06
 run "$PY"   a06_njt_refresh_budget.py            A06b
+run "$PY"   a06_njt_refresh_evidence.py          A06c
 run "$PY"   a09_unbounded_upstream.py            A09
 run "$PY"   a10_headerless_lirr_clock.py         A10
 run "$PY"   a11_estimated_lirr_train_numbers.py  A11

@@ -33,6 +33,7 @@ from models import (
     HEALTH_NJT_SCHEDULE_BEHIND,
     HEALTH_NO_FEED_FRESH,
     HEALTH_OBSERVATIONS_QUALIFIED,
+    HEALTH_STATIC_REFRESH_FAILING,
     HEALTH_SUBWAY_GROUPS_DOWN,
     HEALTH_SUBWAY_LINES_DEGRADED,
     HEALTH_SUBWAY_ROUTE_UNMAPPED,
@@ -223,7 +224,7 @@ async def get_status(request: Request, response: Response) -> dict:
         # archive keeps serving past MAX_AGE_DAYS. The contract monitor needs none
         # of this: it watches the same publications from the upstream side, so the
         # two vantage points stay independent on purpose.
-        "static_archives": _static_archives(app.state),
+        "static_archives": _static_archives(app.state, now),
         # THE INTERPRETER'S VERSION (the design's "Open at the build", item 12): zipfile's
         # search for an archive's end record reaches a different distance on different patch
         # releases of one minor version, so whether a body followed by 65,536 bytes opens,
@@ -244,6 +245,11 @@ async def get_status(request: Request, response: Response) -> dict:
         # served nowhere (the 2026-10-12 record's H5) until Amendment 1's Q5 named a failing
         # NJ Transit on /healthz, which an operator then needs to read the failure beside.
         "njt_feeds": getattr(app.state, "njt_feed_health", None),
+        # THE EVIDENCE THE REFRESH TRIGGERS ON (Release 2, Step 2): the three runs under the
+        # generation held, read the way /healthz reads them, and which raise
+        # njt-schedule-behind, so the operator, and the monitor's note on the code, can
+        # say which witness raised it.
+        "njt_evidence": _njt_evidence(app.state),
         "alerts": alerts,
     }
 
@@ -266,30 +272,52 @@ def _railroad_positions(app) -> dict[str, dict]:
     }
 
 
-def _static_archives(state: object) -> dict[str, dict]:
+def _static_archives(state: object, now: float) -> dict[str, dict]:
     """static_archives: each archive's download record (static_shared.archive_status), and
     NJ Transit's as Step 1 publishes it, with its generation and its refresh's fields
     (static_refresh.njt_archive_entry, the design's 3.5). The other archives gain theirs
-    in Step 4; their entries carry the new fields as null."""
+    in Step 4; their entries carry the new fields as null.
+
+    And, from Step 2, NJ Transit's `refresh_failing`: which of static-refresh-failing's arms
+    hold at this read, by the rule and the clock /healthz uses (the review round's F5: the
+    code named nothing that said which arm, and the age arm's start, last_good_at, was on no
+    surface). Null with no refresh to judge, as before the cold start's first check."""
     archives = static_shared.archive_status()
     njt = static_refresh.njt_archive_entry(state, archives.get(static_refresh.NJT))
     if njt is not None:
+        checked = njt.get("last_check") is not None
+        njt["refresh_failing"] = list(_static_refresh_failing(state, now)) if checked else None
         archives[static_refresh.NJT] = njt
     return archives
 
 
-def _njt_behind_run(state: object) -> njt_feed.BehindRun | None:
-    """The behind run /healthz may name: the one held under the generation the process
-    holds. A run decoded under another generation names a schedule the process no longer
-    serves (3.1's live-state rule), so it is no run here, and the next decode under the
-    held generation starts one if the trains contradict it too."""
-    run = getattr(state, "njt_behind_run", None)
-    if run is None:
-        return None
-    rows = getattr(state, "njt_rows_generation", None)
-    if rows is not None and rows is not static_refresh.njt_generation(state):
-        return None
-    return run
+def _njt_evidence(state: object) -> dict:
+    """/api/status njt_evidence: the runs static_refresh.read_evidence reads, the ones held
+    under the generation the process holds, and which have held past their hold."""
+    evidence = static_refresh.read_evidence(state)
+
+    def run(found: object) -> dict | None:
+        return found._asdict() if found is not None else None  # type: ignore[attr-defined]
+
+    return {
+        "behind": run(evidence.behind),
+        "miss": run(evidence.miss),
+        "stop": run(evidence.stop),
+        "raised_by": list(evidence.raised_by()),
+    }
+
+
+def _static_refresh_failing(state: object, now: float) -> tuple[str, ...]:
+    """static-refresh-failing's arms for NJ Transit now (static_refresh.refresh_failing_arms),
+    with the mint holds the token cache recorded; none without a refresh worker."""
+    worker = getattr(state, "static_refresh", None)
+    record = worker.njt if isinstance(worker, static_refresh.RefreshWorker) else None
+    return static_refresh.refresh_failing_arms(
+        record,
+        static_refresh.njt_generation(state),
+        now=now,
+        holds=njt_auth.TOKEN_CACHE.mint_hold_spans(),
+    )
 
 
 def _njt_mint_cooldown() -> dict | None:
@@ -330,6 +358,7 @@ def _health_codes(
     subway_lines_degraded: bool = False,
     subway_route_unmapped: bool = False,
     njt_schedule_behind: bool = False,
+    static_refresh_failing: bool = False,
 ) -> list[str]:
     """Every degraded classification true of this instance right now, as codes.
 
@@ -473,6 +502,12 @@ def _health_codes(
     # defaulted, for the reason observations-qualified is.
     if njt_schedule_behind:
         codes.append(HEALTH_NJT_SCHEDULE_BEHIND)
+
+    # THE STATIC REFRESH CANNOT COMPLETE ITS CHECKS, AND NOT A REASON TO 503 (Release 2,
+    # Step 2; Q4): models.HEALTH_STATIC_REFRESH_FAILING says what raises it and why it never
+    # gates. LAST, and defaulted, for the reason observations-qualified is.
+    if static_refresh_failing:
+        codes.append(HEALTH_STATIC_REFRESH_FAILING)
     return codes
 
 
@@ -493,7 +528,9 @@ def _unmapped_subway_routes(state: object) -> dict[str, list[str]]:
     expects nothing at the stations it serves, and a group failing there drops out of their
     boards unnamed: A03's shape, at those stations. The feed side alone missed that (this
     branch's adversarial round, its F2): such a route may never reach a feed under that id.
-    The index is fixed for the process, so it is read here rather than latched. Sorted, for
+    The index is fixed for the process until Release 2's Step 4 refreshes the subway's
+    archive in process (Steps 1 and 2 refresh only NJ Transit's), so it is read here rather
+    than latched. Sorted, for
     a stable payload; typed defensively, because this reads app.state.
     """
     found: dict[str, set[str]] = {
@@ -857,7 +894,10 @@ async def healthz(request: Request) -> JSONResponse:
             and not _draws_a_line(getattr(app.state, "subway_routes", None) or [])
         ),
         subway_route_unmapped=bool(_unmapped_subway_routes(app.state)),
-        njt_schedule_behind=njt_feed.behind_past_hold(_njt_behind_run(app.state)),
+        # Any of the three witnesses' runs held past its hold, under the generation held
+        # (Q8, Q9; static_refresh.read_evidence reads them as /api/status njt_evidence does).
+        njt_schedule_behind=bool(static_refresh.read_evidence(app.state).raised_by()),
+        static_refresh_failing=bool(_static_refresh_failing(app.state, now)),
     )
     reasons = [_HEALTH_REASONS[code] for code in codes if code in HEALTH_GATING_CODES]
     # The service-alerts feed is deliberately NOT a health input. Alerts are a

@@ -104,9 +104,12 @@ logger = logging.getLogger(__name__)
 # module loggers (feeds, bus_static, static_data) would be invisible. Give
 # root a handler if nothing else has; keep root at WARNING so third-party
 # INFO noise (e.g. httpx per-request lines) stays out, and opt our modules in.
+# static_refresh too (the seventh review round on PR #165, F1): the README's runbook reads
+# the NJ Transit checks before the last in its log, one INFO line a check, which at root's
+# WARNING production never wrote.
 if not logging.getLogger().handlers:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s:     %(message)s")
-for _mod in (__name__, "feeds", "bus_static", "static_data"):
+for _mod in (__name__, "feeds", "bus_static", "static_data", "static_refresh"):
     logging.getLogger(_mod).setLevel(logging.INFO)
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -279,6 +282,15 @@ async def lifespan(app: FastAPI):
     # /healthz raises njt-schedule-behind from; a failed poll, and a decode with too few
     # trains to say, leave it alone.
     app.state.njt_behind_run = None
+    # THE TWO WITNESSES' RUNS (Release 2, Step 2; feeds.njt.MissRun and StopRun), None from
+    # the start, moved only by a decode the witnesses read (pollers._read_witnesses): the
+    # MISS run of trip ids the schedule lacks and the stop run of stop ids it lacks or
+    # impossible speeds. With the behind run, the evidence the refresh triggers on, and
+    # what /healthz widens njt-schedule-behind from. And the last witness fault, so it is
+    # logged once per change rather than every poll.
+    app.state.njt_miss_run = None
+    app.state.njt_stop_run = None
+    app.state.njt_witness_fault = None
     # WHICH GENERATION THE LIVE NJ TRANSIT ROWS WERE DECODED UNDER (3.1's live-state rule):
     # the trains in feed_cache["njt"], njt_arrivals, njt_feed_health and njt_behind_run,
     # all written with it in one block of the trains poll. A board names its rows from

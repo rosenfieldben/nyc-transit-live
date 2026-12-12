@@ -61,6 +61,7 @@ drift into two versions.
 
 from __future__ import annotations
 
+import math
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -72,6 +73,7 @@ from feeds.shared import (
     _DROP_STOP_RELATIONSHIPS,
     _DROP_TRIP_RELATIONSHIPS,
     _STOP_SR,
+    _TRIP_SR,
     ARRIVALS_PER_DIRECTION,
     MAX_FUTURE_FIRST_STOP_S,
     _header_timestamp,
@@ -714,43 +716,530 @@ def count_trip_updates(raw: bytes) -> int:
     return sum(1 for entity in parse_feed(raw).entity if entity.HasField("trip_update"))
 
 
-def holds_candidate_back(live: IdentityReport, candidate: IdentityReport) -> bool:
+def holds_candidate_back(
+    live: IdentityReport,
+    candidate: IdentityReport,
+    live_witness: WitnessCounts,
+    candidate_witness: WitnessCounts,
+) -> bool:
     """Q21's interlock: keep the live generation, because the trains are in step under it
     and not under the candidate.
 
-    The live decode can judge (checked at least the floor, can_judge_schedule) and is in step
-    (schedule_behind does not hold for it), AND the candidate's decode is behind (the same
-    rule holds for it) or joins fewer of the body's trips than the live decode by at least
-    the floor and by at least one in four of the live decode's joined. The floor and the
-    share are the behind rule's own (SCHEDULE_BEHIND_MIN_MISMATCHES, SCHEDULE_BEHIND_ONE_IN),
-    so a difference that rule calls noise is noise here too; whole numbers, as
-    schedule_disagrees compares them. The margin is provisional (the second ruling), and
-    Step 2 replaces "joins fewer" with Q9's count of misses that are not ADDED.
+    THE LIVE SIDE, AS STEP 1 HAD IT: the live decode can judge (checked at least the floor,
+    can_judge_schedule) and is not behind (schedule_behind does not hold for it). Its own
+    misses do not take it off this side: they are the baseline the candidate is compared
+    against. THE CANDIDATE IS HELD BACK when its decode is behind, or when its misses that are
+    not ADDED exceed the live decode's by at least MISS_RUN_MIN (Q9's trigger, 3), so a
+    candidate no worse than the live generation by that margin passes; and, from ruling N
+    (Claude's sixth pass on PR #165, in place of ruling M's comparison of verdicts), when on
+    the one body the candidate leaves more calls at stop ids it lacks than the live decode
+    does, by more, from ruling P (Claude's seventh pass), than the trains it restores.
+    `live_witness` and `candidate_witness` are each decode's whole WitnessCounts, read by the
+    worker on that body.
 
-    WHAT IT DOES NOT HOLD. A live decode that cannot judge, or one that is itself behind,
-    holds nothing back: the trains are not in step with what is serving. Neither decode
-    able to judge is the other hold, bounded by one timer period, which the refresh owns
+    WHY A MARGIN AND NOT A LIMIT ON THE LIVE SIDE (Claude's pass on PR #165, item 1). Step 2
+    first read the live side as "and its own misses are under Q9's trigger", so three trip
+    ids the live schedule lacked let through a candidate that lacked every one: live 83
+    joined, 3 missed; candidate 0 joined, 86 missed; promoted, where Step 1 held it. A
+    train that misses both schedules counts on both sides and cancels in the difference.
+
+    WHAT THIS REPLACED. Step 1 read the candidate's arm as "joins fewer of the body's trips
+    than the live decode by at least the floor and one in four", because Q9's count did not
+    exist yet (the design's 3.2: "Step 2 replaces 'joins fewer' with Q9's count of misses
+    that are not ADDED"). A trip that joins neither decode is either ADDED, which misses
+    both alike and counts here for neither, or a trip id one schedule lacks, which is a
+    miss: so the new arm counts exactly the trains the old one inferred from a difference,
+    without the ADDED ones in it. The margin is provisional, as Q9's numbers are.
+
+    WHAT IT DOES NOT HOLD. A live decode that cannot judge (2026-11-03's shape, where the
+    live schedule has none of the trains' trip ids) or one that is itself behind holds
+    nothing back: the trains are not in step with what is serving. Neither decode able to
+    judge is the other hold, bounded by one timer period, which the refresh owns
     (neither_can_judge)."""
-    live_mismatches = len(live.of_kind(NUMBER_MISMATCH))
-    if not can_judge_schedule(live.checked) or schedule_behind(live_mismatches, live.checked):
+    return interlock_holds_back(
+        live_checked=live.checked,
+        live_mismatches=len(live.of_kind(NUMBER_MISMATCH)),
+        live_missed=live_witness.missed,
+        live_absent_calls=live_witness.absent_stop_calls,
+        candidate_checked=candidate.checked,
+        candidate_mismatches=len(candidate.of_kind(NUMBER_MISMATCH)),
+        candidate_missed=candidate_witness.missed,
+        candidate_absent_calls=candidate_witness.absent_stop_calls,
+    )
+
+
+def interlock_holds_back(
+    *,
+    live_checked: int,
+    live_mismatches: int,
+    live_missed: int,
+    live_absent_calls: int,
+    candidate_checked: int,
+    candidate_mismatches: int,
+    candidate_missed: int,
+    candidate_absent_calls: int,
+) -> bool:
+    """Q21's interlock over counts alone, the rule holds_candidate_back states over two
+    decodes: the live side can judge and is not behind, and the candidate is behind, or
+    leaves more calls at absent stop ids than the live side by more than the trains it
+    restores, or misses at least MISS_RUN_MIN more that are not ADDED than the live side.
+
+    ONE RULE, TWO READERS (Claude's second pass on PR #165, item 1). The worker asks it of
+    its two decodes of one body (holds_candidate_back); the contract monitor asks it of each
+    FAIL on production:njt-schedule, by either arm, to say whether the run vouches for its
+    download, with the run's own decode of it as the candidate and the live side read at
+    its strongest: the run's own checked, 0 mismatches, 0 missed, 0 calls at an absent stop
+    id (rulings E, I, J and N, Claude's third to sixth passes on PR #165). Production's counts
+    are of another trip-update body than the run's, so none of them is read there; the
+    strongest live side is the one beside which the rule holds the most back, so the run
+    vouches for nothing the worker would hold back, at the cost of not vouching for some
+    downloads the worker would promote. It is still the strongest under ruling P: beside a
+    live side missing none a candidate restores none, so any call holds it and the monitor's
+    answer is as it was (ruling P (b)). What it vouches for licenses nothing: a Redeploy
+    for NJ Transit's refresh is Ben's recorded decision (ruling L, his, Claude's fifth pass).
+    Keyword arguments, so neither reader can hand a live count in a candidate's place.
+
+    THE STOP ARM IS ONE COMPARISON OF COUNTS (ruling N, Claude's sixth pass on PR #165, on
+    the sixth review round's F1 and the sixth outside review's first finding, in place of
+    ruling M's comparison of verdicts). With the live side in step, the candidate is held
+    back where, on the one body, it leaves more calls at stop ids it lacks than the live
+    side does: candidate_absent_calls greater than live_absent_calls, which ruling P weighs
+    against the trains the candidate restores (below). A threshold is for
+    raising an alarm on one schedule (stop_past_threshold stays the stop run's, the code's
+    and the monitor's own read); the interlock sets two schedules against each other on one
+    body, where the same trip updates are read twice and any difference is the schedules',
+    and under the committed schedule the committed capture reads 0 calls at an absent stop
+    id, so one more is a difference and not noise. Ruling M's verdicts let through a
+    candidate worse than a live side already short (Penn's 109 missing from both, Hoboken's
+    63 from the candidate too: 42 calls beside 78), a station under the threshold (stop 54,
+    4 calls), and a hold let go when a station's calls fell under five; and the share of
+    fast pairs, which is no longer in the rule, kept a valid repair out for a day.
+
+    THE STOP ARM WEIGHS WHAT THE CANDIDATE RESTORES (ruling P, Claude's seventh pass on PR
+    #165, on the seventh review round's F2). The calls the candidate adds are held against
+    the trains it restores: candidate_absent_calls less live_absent_calls greater than the
+    larger of 0 and live_missed less candidate_missed. Under ruling N a candidate that
+    restored 4 trains the live schedule misses and left 1 call at stop 46 was held, with no
+    bound and nothing named, where `main` takes it; and one call the feed kept making at a
+    stop id only the live schedule has would have held every later publication the same way.
+    The larger of 0: a candidate that misses more restores none, and its calls are weighed
+    against none. The MISS arm after it is unchanged. WHAT IT COUNTS AS A TRAIN RESTORED is
+    `missed` alone, whether a running train's trip id is in the schedule: a trip id the
+    candidate carries under another train's number counts as restored, and a refuted join it
+    corrects does not; and a train restored reads on every board and the map as it did
+    unjoined, where a call lost is a board row (the eighth review round's F1 to F3, pinned as
+    built and left for a ruling).
+
+    THE TRADES, named so each can be contested (ruling N (d)): equal counts are not held, so
+    a gap both schedules share passes, and so does a candidate that leaves fewer calls at
+    absent stop ids than the live side while losing another station (Penn restored, 42
+    calls, Hoboken lost, 36); where no trip in the body calls at the lost station nothing is
+    compared and the candidate passes; and stations whose ids are exchanged are not seen at
+    all (owed to a branch of its own). Ruling P (c) names three more: a call and a train are
+    weighed one for one; a candidate that restores no train is still held for one call for
+    as long as the feed makes it, a judged hold having no bound (ruling O), since nothing
+    measured says it is better and it is no worse for riders than the schedule held (a judged
+    hold that lasts, named, is owed to the alarms branch); and the MISS arm still holds a
+    candidate that misses three more trains whatever calls it restores, accepted.
+
+    THE PRECEDENCE IS STEP 1'S, a trade named so it can be contested: a live side that
+    cannot judge, or is behind by its numbers, is protected from nothing, so a candidate
+    that cures a schedule behind is promoted even one stop short, and the stop run it opens
+    keeps the code named and the evidence's rungs checking."""
+    if not can_judge_schedule(live_checked) or schedule_behind(live_mismatches, live_checked):
         return False
-    if schedule_behind(len(candidate.of_kind(NUMBER_MISMATCH)), candidate.checked):
+    if schedule_behind(candidate_mismatches, candidate_checked):
         return True
-    fewer = live.joined - candidate.joined
-    return fewer >= SCHEDULE_BEHIND_MIN_MISMATCHES and fewer * SCHEDULE_BEHIND_ONE_IN >= live.joined
+    # Ruling P: the calls the candidate adds are weighed against the trains it restores, one
+    # for one, and a candidate that restores none is weighed against none.
+    if candidate_absent_calls - live_absent_calls > max(0, live_missed - candidate_missed):
+        return True
+    return candidate_missed - live_missed >= MISS_RUN_MIN
 
 
 def neither_can_judge(live: IdentityReport, candidate: IdentityReport) -> bool:
     """Whether neither decode checked enough trips to judge by: the interlock's bounded hold
-    (Q21), at most one timer period from the candidate's first hold."""
+    (Q21), at most one timer period from the candidate's first hold in an unbroken run of
+    holds no decode could judge (ruling O, Claude's sixth pass on PR #165; the seventh review
+    round's F7: this said from the candidate's first hold of any kind, the rule ruling O
+    replaced). A hold the interlock judged ends that run and has no bound."""
     return not can_judge_schedule(live.checked) and not can_judge_schedule(candidate.checked)
 
 
-def interlock_counts(report: IdentityReport) -> dict[str, int]:
+def interlock_counts(report: IdentityReport, witness: WitnessCounts) -> dict[str, int | bool]:
     """One decode's entry in static_archives.njt.interlock_counts: three of the five keys of
-    IdentityReport.counts(), under the names njt_feeds publishes them by (the third ruling)."""
+    IdentityReport.counts(), under the names njt_feeds publishes them by (the third ruling),
+    and from Step 2 Q9's count, `missed`, by which the interlock now judges (the design's
+    6.2: "so the counts the interlock serves stay the ones it judges by"); and from ruling M
+    the stop witness's counts its threshold reads, `absent_stop_trips`, `measured_pairs` and
+    `fast_pairs`, and whether it is past that threshold (`stop_past`), so a hold whose
+    numbers and misses are equal says why, by either of the threshold's arms (the sixth
+    review round's F6: with the absent stop ids alone, a hold by the share of fast pairs
+    read as absent_stop_trips 0 beside stop_past true, and no count said what held it); and
+    from ruling N the count the interlock now judges by, `absent_stop_calls`."""
     counts = report.counts()
-    return {key: counts[key] for key in ("joined", "checked", "number_mismatches")}
+    picked: dict[str, int | bool] = {
+        key: counts[key] for key in ("joined", "checked", "number_mismatches")
+    }
+    return {
+        **picked,
+        "missed": witness.missed,
+        "absent_stop_trips": witness.absent_stop_trips,
+        "absent_stop_calls": witness.absent_stop_calls,
+        "measured_pairs": witness.measured_pairs,
+        "fast_pairs": witness.fast_pairs,
+        "stop_past": stop_past_threshold(witness),
+    }
+
+
+# ---------------------------------------------------------------------------
+# The two witnesses (Release 2, Step 2; the design's 3.8, Q8 and Q9)
+# ---------------------------------------------------------------------------
+#
+# READ APART FROM THE DECODE. decode_njt_trip_updates is the rider's: its trains and
+# arrivals are what the map and the boards show. These counts are the operator's and the
+# refresh's, read by the trains poll in a step of their own (pollers._read_witnesses), so a
+# fault in them costs no poll: the decode's products are then exactly what they were
+# before Step 2, no run starts or ends, and the fault is published on njt_feeds
+# (witness_error). Step 2's condition 6. They parse the body a second time to stay apart;
+# a body is about a hundred trip updates.
+
+# Q9 (provisional): 3 or more misses that are not ADDED in one decode start a MISS run,
+# which triggers a check. 5 or more making 10% or more of the running trip updates, held
+# 600 s, raise njt-schedule-behind. The counts are served so the numbers can be revisited.
+MISS_RUN_MIN = 3
+MISS_CODE_MIN = 5
+MISS_CODE_ONE_IN = 10
+
+# Q8 (provisional, on one snapshot, n = 1): 5 or more trips in one decode calling at a stop
+# id the held table lacks, or 5 or more measured pairs above 250 km/h making 25% or more of
+# its measured pairs, start a stop run, which triggers a check and, held 600 s, raises
+# njt-schedule-behind. 250 km/h is also the per-trip mark that withholds a refuted or
+# unjoined train's last-stop name. Measured for the design (2.6b) on the committed capture:
+# 8 of 1,130 pairs above 250 km/h under the right table; 556 of 919 under 2026-11-03's
+# renumbered one, with calls at absent ids dropped first, as this decoder drops them.
+#
+# THE FLOOR OF 5 FAST PAIRS (Claude's pass on PR #165, item 3, on the review round's F3).
+# Without it one pair above 250 km/h on a quiet body, one of one or one of four, started a
+# run and a check; the absent-stop arm and Q9's code each ask for 5, and so does this. The
+# floor governs starting a run and meeting the threshold, never ending one: a decode at or
+# past 25% on fewer than 5 fast pairs cannot say, and a run still ends only as Q8 has it.
+STOP_RUN_MIN_TRIPS = 5
+STOP_SPEED_KMH = 250.0
+STOP_FAST_ONE_IN = 4
+STOP_FAST_MIN = 5
+
+# A train the schedule does not have by design: ADDED, which NJ Transit sends, and NEW, the
+# relationship later GTFS-realtime versions give an extra trip in ADDED's place. Neither is a
+# miss whatever trip id it carries; getattr, since older bindings have no NEW.
+_EXTRA_TRIP_RELATIONSHIPS = frozenset({_TRIP_SR.ADDED, getattr(_TRIP_SR, "NEW", _TRIP_SR.ADDED)})
+
+# The sphere 2.6b's measurement used (speed_witness.py), so the counts are its counts.
+EARTH_RADIUS_M = 6371008.8
+
+
+@dataclass(frozen=True)
+class WitnessCounts:
+    """What the two witnesses read off one trip-update body under one held generation.
+
+    THE MISS (3.8, Q9). `running` counts the trip updates kept after CANCELED and DELETED
+    are dropped, as the decode keeps them. `added` counts those marked ADDED (or NEW, its
+    successor in later GTFS-realtime versions) by their own schedule_relationship.
+    `missed` counts the rest whose trip id is PRESENT and absent from the held trips: a
+    miss that is not ADDED. An ADDED trip is told by its relationship,
+    not by its empty id, so one that carries a trip id is still `added`; and an update
+    with an empty id that is not marked ADDED is no miss either, since there is no trip id
+    for the schedule to lack (the empty id "checked beside" the relationship, 4.3).
+
+    THE STOP WITNESS (3.8, Q8). `absent_stop_calls` counts the calls a running trip makes
+    (SKIPPED and NO_DATA dropped, as the decode drops them, and a call that names no stop)
+    whose stop id the held table lacks, which _ordered_calls drops before anything else
+    sees it; `absent_stop_trips` the trips with at least one. `measured_pairs` counts the
+    consecutive calls _ordered_calls keeps, in its order, that carry a time on each side
+    (the first call's departure or arrival, the second's arrival or departure) a positive
+    interval apart; `fast_pairs` those whose implied speed under the held table's places
+    exceeds STOP_SPEED_KMH. That is 2.6b's decoder-order arm, `speed_witness.py`'s
+    `pred_dep_arr` timing.
+
+    `marked` is the keys (the rows' trip_id, _trip_key's) of the trips with a call at an
+    absent stop id or a fast pair: the trips whose last-stop name withhold_names withholds
+    where the row is refuted or unjoined (Q8: "on either of that trip's marks")."""
+
+    running: int
+    added: int
+    missed: int
+    absent_stop_trips: int
+    absent_stop_calls: int
+    measured_pairs: int
+    fast_pairs: int
+    marked: frozenset[str] = field(default=frozenset(), compare=False, repr=False)
+
+    def counts(self) -> dict[str, int]:
+        """The counts as /api/status publishes them on njt_feeds (models.NjtFeedHealth)."""
+        return {
+            "running": self.running,
+            "added": self.added,
+            "missed": self.missed,
+            "absent_stop_trips": self.absent_stop_trips,
+            "absent_stop_calls": self.absent_stop_calls,
+            "measured_pairs": self.measured_pairs,
+            "fast_pairs": self.fast_pairs,
+        }
+
+
+# The counts njt_feeds carries for the witnesses, null where no witness read the body (a
+# failed poll, a report built by hand, a witness that raised).
+WITNESS_COUNT_KEYS = (
+    "running",
+    "added",
+    "missed",
+    "absent_stop_trips",
+    "absent_stop_calls",
+    "measured_pairs",
+    "fast_pairs",
+)
+
+
+def _distance_m(a: dict, b: dict) -> float | None:
+    """The great-circle distance between two held stops, or None where their coordinates
+    cannot be read as a place: the pair is then unmeasured.
+
+    A VALUE NO PUBLISHER HAS SENT STOPS NOTHING. The gate accepts any float a stop row
+    parses to, so a NaN or an infinite coordinate reaches here. An infinite one makes
+    math.sin raise; a NaN carries through to h. EITHER IS UNMEASURED (Claude's pass on PR
+    #165, item 7): a pair with no place is no evidence either way, so it must not count in
+    measured_pairs, where it would thin the share and, as a decode's only pair, end a stop
+    run (the clamp below used to turn a NaN h into 0 m, a slow measured pair). This is the
+    backend's third finite check, pinned by file in audit F09's census, which stays open:
+    it reads a place for the witness, never one the map draws. h is held to [0, 1] because
+    rounding can carry it a hair past 1 near the antipode and a latitude past 90 can carry
+    it below 0, where asin and sqrt raise."""
+    try:
+        lat1, lon1 = math.radians(a["lat"]), math.radians(a["lon"])
+        lat2, lon2 = math.radians(b["lat"]), math.radians(b["lon"])
+        h = (
+            math.sin((lat2 - lat1) / 2) ** 2
+            + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+        )
+        if not math.isfinite(h):
+            return None
+        return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, max(0.0, h))))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _pair_speeds(calls: list[dict], stops: dict[str, dict]) -> tuple[int, int]:
+    """(measured pairs, pairs above STOP_SPEED_KMH) over one trip's ordered calls. A pair
+    with no time on a side, no positive interval, or no place (_distance_m's None, a
+    coordinate that is not a finite number among them) is left out of both."""
+    measured = fast = 0
+    for a, b in zip(calls, calls[1:], strict=False):
+        start = a["departure"] if a["departure"] is not None else a["arrival"]
+        end = b["arrival"] if b["arrival"] is not None else b["departure"]
+        if start is None or end is None or not end > start:
+            continue
+        distance = _distance_m(stops[a["stop_id"]], stops[b["stop_id"]])
+        if distance is None:
+            continue
+        measured += 1
+        if distance / (end - start) * 3.6 > STOP_SPEED_KMH:
+            fast += 1
+    return measured, fast
+
+
+def read_witnesses(raw: bytes, stops: dict[str, dict], trips: dict[str, dict]) -> WitnessCounts:
+    """The MISS count and the stop witness for one body under one held generation's stops
+    and trips (WitnessCounts says what each count is). Pure; raises what parse_feed raises
+    on a body it cannot read, and the trains poll, which has already decoded the body,
+    catches anything this raises (pollers._read_witnesses)."""
+    running = added = missed = 0
+    absent_trips = absent_calls = measured = fast = 0
+    marked: set[str] = set()
+    seen: set[str] = set()
+    for position, entity in enumerate(parse_feed(raw).entity):
+        if not entity.HasField("trip_update"):
+            continue
+        tu = entity.trip_update
+        if tu.trip.schedule_relationship in _DROP_TRIP_RELATIONSHIPS:
+            continue
+        running += 1
+        trip_id = tu.trip.trip_id or ""
+        if tu.trip.schedule_relationship in _EXTRA_TRIP_RELATIONSHIPS:
+            added += 1
+        elif trip_id and trip_id not in trips:
+            missed += 1
+        key, _ = _trip_key(trip_id, entity.id, position, seen)
+        absent = sum(
+            1
+            for stu in tu.stop_time_update
+            if stu.schedule_relationship not in _DROP_STOP_RELATIONSHIPS
+            and stu.stop_id
+            and stu.stop_id not in stops
+        )
+        trip_measured, trip_fast = _pair_speeds(_ordered_calls(tu, stops), stops)
+        absent_calls += absent
+        absent_trips += 1 if absent else 0
+        measured += trip_measured
+        fast += trip_fast
+        if absent or trip_fast:
+            marked.add(key)
+    return WitnessCounts(
+        running, added, missed, absent_trips, absent_calls, measured, fast, frozenset(marked)
+    )
+
+
+def withhold_names(
+    trains: list[dict],
+    arrivals: dict[str, list[dict]],
+    marked: frozenset[str],
+    lines: dict[str, str],
+) -> tuple[list[dict], dict[str, list[dict]]]:
+    """The decode's products with the last-stop name withheld from every refuted or unjoined
+    row whose trip the stop witness marks (Q8): such a row reads its line and number,
+    _fallback_destination's name, the one a row reads where its last stop cannot be named.
+
+    A clean join keeps its headsign: the mark withholds only what _destination named from
+    the held table for a train the schedule cannot speak for. New lists of new rows, so a
+    caller that catches a fault here still holds the decode's own, untouched."""
+    if not marked:
+        return trains, arrivals
+
+    def named(row: dict) -> dict:
+        if row.get("trip_id") in marked and row.get("identity") in (REFUTED, UNJOINED):
+            return {
+                **row,
+                "headsign": _fallback_destination(lines, row.get("route_id"), row.get("train_num")),
+            }
+        return row
+
+    return (
+        [named(row) for row in trains],
+        {stop: [named(row) for row in rows] for stop, rows in arrivals.items()},
+    )
+
+
+class MissRun(NamedTuple):
+    """A MISS run (3.2, 3.8, Q9): the first and the latest decode whose misses that are not
+    ADDED reached MISS_RUN_MIN, with no decode between that ended it; and, inside it, the
+    first and the latest decode that also met the code's threshold (miss_meets_code), None
+    until one has. Decodes that could not end it may stand between."""
+
+    since: float
+    latest: float
+    code_since: float | None
+    code_latest: float | None
+
+
+def miss_meets_code(counts: WitnessCounts) -> bool:
+    """Q9's code threshold: 5 or more misses that are not ADDED, making 10% or more of the
+    running trip updates. Whole numbers, as schedule_disagrees compares them."""
+    return counts.missed >= MISS_CODE_MIN and counts.missed * MISS_CODE_ONE_IN >= counts.running
+
+
+def miss_run(
+    run: MissRun | None, counts: WitnessCounts, checked: int, now: float
+) -> MissRun | None:
+    """The MISS run after one more decode the witness read, or None when this decode ends it.
+
+    It STARTS at the first decode whose misses that are not ADDED reach Q9's trigger, and
+    then HOLDS until a decode says otherwise (3.2), so a count moving about the trigger
+    starts one run, not one per crossing. It ENDS only at a decode that can judge (`checked`,
+    the decode's IdentityReport's, at least SCHEDULE_BEHIND_MIN_MISMATCHES) and counts no miss
+    that is not ADDED. Any other decode returns the run as it found it, as behind_run does
+    for a decode that cannot say.
+
+    THE CODE'S OWN RUN, inside it, is held the way the behind run is (Q9: "held 600 s"): it
+    starts at a decode that meets the code's threshold, lengthens at each that does, and
+    ENDS at a decode that can judge and does not, as a decode that can judge and is under
+    the behind rule's share ends a behind run; a decode that cannot judge leaves it. So the
+    code needs 600 s of decodes that all met it or could not say (the review round's F2: it
+    used to end only with the whole MISS run, so two decodes that met it three hours apart,
+    with judged decodes under it between, raised it)."""
+    if counts.missed >= MISS_RUN_MIN:
+        meets = miss_meets_code(counts)
+        code_since = run.code_since if run is not None else None
+        code_latest = run.code_latest if run is not None else None
+        if meets:
+            code_since = code_since if code_since is not None else now
+            code_latest = now
+        elif can_judge_schedule(checked):
+            code_since = code_latest = None
+        return MissRun(run.since if run is not None else now, now, code_since, code_latest)
+    if can_judge_schedule(checked) and counts.missed == 0:
+        return None
+    if run is not None and can_judge_schedule(checked):
+        # One or two misses at a decode that can judge: under the trigger and the code, so
+        # the code's run ends here while the MISS run holds (it ends only at none).
+        return run._replace(code_since=None, code_latest=None)
+    return run
+
+
+def miss_past_hold(run: MissRun | None) -> bool:
+    """Whether a MISS run's code threshold has held long enough for /healthz to name it."""
+    return (
+        run is not None
+        and run.code_since is not None
+        and run.code_latest is not None
+        and run.code_latest - run.code_since >= SCHEDULE_BEHIND_HOLD_S
+    )
+
+
+class StopRun(NamedTuple):
+    """A stop run (3.2, 3.8, Q8): the first and the latest decode past Q8's threshold
+    (stop_past_threshold), with no decode between that ended it."""
+
+    since: float
+    latest: float
+
+
+def stop_share_past(counts: WitnessCounts) -> bool:
+    """Q8's share arm, for starting a run and meeting the threshold: STOP_FAST_MIN (5) or
+    more measured pairs above STOP_SPEED_KMH, making 25% or more of the measured pairs. A
+    decode that measured none has no share, and five fast pairs are five measured."""
+    return (
+        counts.fast_pairs >= STOP_FAST_MIN
+        and counts.fast_pairs * STOP_FAST_ONE_IN >= counts.measured_pairs
+    )
+
+
+def stop_share_under(counts: WitnessCounts) -> bool:
+    """Q8's share, for ending a run: under 25% of at least one measured pair above
+    STOP_SPEED_KMH. NO FLOOR HERE: a decode at or past 25% on fewer than five fast pairs is
+    neither past (stop_share_past) nor under, so it cannot say. NO SHARE OF NO PAIRS: a
+    decode that measured none (an overnight body, a feed of trains with no times) is not
+    under either."""
+    return (
+        counts.measured_pairs > 0 and counts.fast_pairs * STOP_FAST_ONE_IN < counts.measured_pairs
+    )
+
+
+def stop_past_threshold(counts: WitnessCounts) -> bool:
+    """Q8's threshold for the check and the code: 5 or more trips calling at a stop id the
+    held table lacks, or 5 or more measured pairs above STOP_SPEED_KMH making 25% or more of
+    the measured pairs."""
+    return counts.absent_stop_trips >= STOP_RUN_MIN_TRIPS or stop_share_past(counts)
+
+
+def stop_run(run: StopRun | None, counts: WitnessCounts, now: float) -> StopRun | None:
+    """The stop run after one more decode the witness read, or None when this decode ends it.
+
+    It STARTS at the first decode past Q8's threshold and HOLDS until a decode says
+    otherwise. It ENDS only at a decode in which no trip calls at a stop id the held table
+    lacks and under 25% of its measured pairs exceed STOP_SPEED_KMH (Q8, stop_share_under),
+    which takes a measured pair. Any other decode returns the run as it found it, as
+    behind_run does for a decode that cannot judge: one that measured none, one with one to
+    four trips at an absent stop id, and one at or past 25% on fewer than five fast pairs,
+    which the floor keeps from starting a run and does not let end one (item 3)."""
+    if stop_past_threshold(counts):
+        return StopRun(run.since if run is not None else now, now)
+    if counts.absent_stop_trips == 0 and stop_share_under(counts):
+        return None
+    return run
+
+
+def stop_past_hold(run: StopRun | None) -> bool:
+    """Whether a stop run has lasted long enough for /healthz to name it."""
+    return run is not None and run.latest - run.since >= SCHEDULE_BEHIND_HOLD_S
 
 
 def _own_last_stop(tu, stops: dict[str, dict]) -> dict | None:
@@ -772,8 +1261,14 @@ def _own_last_stop(tu, stops: dict[str, dict]) -> dict | None:
     end.
 
     THE NAME IS THE HELD SCHEDULE'S, and that is the one thing here still taken from it.
-    Where NJ Transit renumbers its STOPS too, as it did on 2026-11-03, the name is another
-    station's, like every station name and place this process is serving."""
+    Where NJ Transit renumbers its STOPS too, as it did on 2026-11-03, the held table's
+    name for the last call can be another station's (on 62 of 90 trips of the design's
+    stand-in, 2.6b). So a refuted or unjoined train that the stop witness marks, a call at
+    a stop id the held table lacks or a pair above STOP_SPEED_KMH, does not keep it: the
+    trains poll withholds it after the decode (withhold_names), and the row reads its line
+    and number (_fallback_destination), Q8. Withheld there, not here, so a fault in the
+    witness costs a rider nothing the decode would have shown (the design's 6.2, Step 2's
+    condition 6)."""
     going_to = [stu for stu in tu.stop_time_update if stu.schedule_relationship != _STOP_SR.SKIPPED]
     # A call that names no stop leaves the update unable to say where it ends: nothing puts
     # that call before or after the others.
@@ -810,6 +1305,16 @@ def _destination(
     last = _own_last_stop(tu, stops)
     if last is not None and last["name"]:
         return last["name"]
+    return _fallback_destination(lines, route_id, train_num)
+
+
+def _fallback_destination(
+    lines: dict[str, str], route_id: str | None, train_num: str | None
+) -> str | None:
+    """A train's name where its own last stop is not named: the line and the number, the
+    line alone, or "Train" and the number (_destination). Also what withhold_names gives a
+    row whose last-stop name the stop witness withholds, so a withheld row reads exactly
+    as a train whose last stop the held table could not name."""
     line = lines.get(route_id or "")
     if line and train_num:
         return f"{line} {train_num}"
@@ -932,38 +1437,17 @@ def _identity(
             )
         )
 
-    # THE KEY. Falls through trip_id, entity.id, position: see the docstring for
-    # why each step exists and what each one costs.
-    if trip_id:
-        key = trip_id
-    elif entity_id:
-        key = f"{SYSTEM}:{entity_id}"
-    else:
-        key = f"{SYSTEM}:position-{position}"
-
-    # THE COLLISION CHECK, which is about the only thing the chain above cannot see.
-    # First one in keeps the clean key; a repeat is pushed onto a position-suffixed
-    # one. That suffix is not stable across polls, and neither is anything else here:
-    # two entities the feed made indistinguishable cannot be told apart between
-    # polls by any rule. Losing the animation is the small cost; losing the train is
-    # the one worth refusing. Separated with ":position-", matching the last resort
-    # above and staying URL-safe, since these ids are what a future per-train route
-    # would be keyed on and "#" would be read as a fragment.
-    if key in seen:
+    key, repeated = _trip_key(trip_id, entity_id, position, seen)
+    if repeated:
         warnings.append(
             IdentityWarning(
                 REPEATED_IDENTITY,
-                f"trip_update at position {position} repeats the identity {key!r} of an "
+                f"trip_update at position {position} repeats the identity "
+                f"{_asked_key(trip_id, entity_id, position)!r} of an "
                 "earlier entity in this feed; keyed by position so the two do not "
                 "collapse into one train",
             )
         )
-        key = f"{key}:position-{position}"
-    # Recording the key actually HANDED OUT, not the one asked for. The suffix
-    # already makes it unique (position is), so this is redundant for the shapes
-    # measured; it is what keeps the set meaning "keys in use" rather than "keys
-    # requested", which is the invariant a third duplicate would rely on.
-    seen.add(key)
     mark = REFUTED if refuted else (None if static else UNJOINED)
     fields = {
         "trip_id": key,
@@ -976,6 +1460,44 @@ def _identity(
         "mark": {"identity": mark} if mark else {},
     }
     return fields, warnings
+
+
+def _asked_key(trip_id: str, entity_id: str, position: int) -> str:
+    """THE KEY a trip update asks for. Falls through trip_id, entity.id, position: see
+    _identity's docstring for why each step exists and what each one costs."""
+    if trip_id:
+        return trip_id
+    if entity_id:
+        return f"{SYSTEM}:{entity_id}"
+    return f"{SYSTEM}:position-{position}"
+
+
+def _trip_key(trip_id: str, entity_id: str, position: int, seen: set[str]) -> tuple[str, bool]:
+    """(the key handed out, whether the asked one was already taken) for one running trip
+    update, and the key recorded in `seen`.
+
+    ONE FUNCTION FOR THE DECODE AND THE WITNESS (read_witnesses), so the keys the stop
+    witness marks are the keys the decode's rows carry, by construction and not by two
+    walks kept in step by hand.
+
+    THE COLLISION CHECK, which is about the only thing the chain cannot see. First one in
+    keeps the clean key; a repeat is pushed onto a position-suffixed one. That suffix is not
+    stable across polls, and neither is anything else here: two entities the feed made
+    indistinguishable cannot be told apart between polls by any rule. Losing the animation
+    is the small cost; losing the train is the one worth refusing. Separated with
+    ":position-", matching the last resort and staying URL-safe, since these ids are what a
+    future per-train route would be keyed on and "#" would be read as a fragment.
+
+    Recording the key actually HANDED OUT, not the one asked for. The suffix already makes
+    it unique (position is), so this is redundant for the shapes measured; it is what keeps
+    the set meaning "keys in use" rather than "keys requested", which is the invariant a
+    third duplicate would rely on."""
+    key = _asked_key(trip_id, entity_id, position)
+    repeated = key in seen
+    if repeated:
+        key = f"{key}:position-{position}"
+    seen.add(key)
+    return key, repeated
 
 
 def decode_njt_trip_updates(

@@ -1451,6 +1451,57 @@ def test_the_outside_reviews_stress_case_through_the_scheduler(live):
     assert round(day[-1] - first) == 23 * 3600 + 54 * 60 + 39
 
 
+def _clause_3_voids(record: static_refresh.ArchiveRefresh) -> bool:
+    """The runbook's clause 3 (ruling G, Claude's fourth pass on PR #165), read off
+    static_archives.njt as served: a hold on record, whatever its content, whenever it
+    began, whatever production's last poll reads."""
+    return record.published()["held_back_content"] is not None
+
+
+def _clause_4_voids(record: static_refresh.ArchiveRefresh, generation, *, now: float) -> bool:
+    """The runbook's clause 4 (ruling H), read off what static_archives.njt serves: the
+    refresh is working, and its next check is the cure. Working: last_check unchanged,
+    promoted, held_back or refused, or failed with refresh_failing not naming failures.
+    The licence stands only where the refresh is failing (failed, failures named),
+    deferred, or stopped (next_check_at more than ten minutes past, no check since). A
+    test's reading of the README; the read as a pure function over /api/status and /healthz
+    is owed to a later branch."""
+    served = record.published()
+    due = served["next_check_at"]
+    if due is not None and now - due > 600 and served["last_checked_at"] < due:
+        return False
+    last = served["last_check"]
+    if last in ("unchanged", "promoted", "held_back", "refused"):
+        return True
+    failing = static_refresh.refresh_failing_arms(record, generation, now=now)
+    return last == "failed" and "failures" not in failing
+
+
+def test_clause_4_lets_the_licence_stand_only_on_a_failing_deferred_or_stopped_refresh(live):
+    """Ruling H on the record as finish writes it: one failed check is a refresh working
+    (its own retry, with the interlock, comes first), and so is a refusal, which never
+    licenses; three failed in a row is failing; a deferral is deferred; a next check more
+    than ten minutes past with none since is stopped. Each of the last three lets the
+    licence stand."""
+    record = after_a_timer_check(ended_at=T)
+    assert _clause_4_voids(record, live, now=T + 60)
+    static_refresh.finish(
+        record, "refused", trigger="timer", ended_at=T + 100, error="x", content="R", rand=mid
+    )
+    assert _clause_4_voids(record, live, now=T + 160)
+    static_refresh.finish(record, "failed", trigger="timer", ended_at=T + 200, error="x", rand=mid)
+    assert _clause_4_voids(record, live, now=T + 260), "two in a row: its retry comes first"
+    static_refresh.finish(record, "failed", trigger="timer", ended_at=T + 300, error="x", rand=mid)
+    assert record.consecutive_failures == 3
+    assert not _clause_4_voids(record, live, now=T + 360), "failing: failures named"
+    deferred = after_a_timer_check(ended_at=T)
+    static_refresh.finish(deferred, "deferred", trigger="timer", ended_at=T + 100, rand=mid)
+    assert not _clause_4_voids(deferred, live, now=T + 160), "deferred"
+    stopped = after_a_timer_check(ended_at=T)
+    assert _clause_4_voids(stopped, live, now=T + 21600 + 600)
+    assert not _clause_4_voids(stopped, live, now=T + 21600 + 601), "stopped"
+
+
 async def test_a_working_worker_keeps_out_what_a_cold_start_would_load(live, monkeypatch, tmp_path):
     """Claude's third pass on PR #165, item 1, the outside review's P1, through the real
     worker: a publisher serving A and B in turn. The monitor's run downloads A at D and FAILs
@@ -1483,6 +1534,10 @@ async def test_a_working_worker_keeps_out_what_a_cold_start_would_load(live, mon
         assert served["last_refresh_error"] == static_refresh.TRAINS_NOT_ON_IT
     assert app.state.static["njt"] is held, "the worker kept B out"
     assert worker.njt.published()["held_back_since"] == download - 660
+    # Rulings G and H (Claude's fourth pass): after the third hold, clause 3 (a hold on
+    # record) and clause 4 (the refresh working) each void the licence the FAIL carried.
+    assert _clause_3_voids(worker.njt)
+    assert _clause_4_voids(worker.njt, held, now=clock.now)
 
     monkeypatch.setenv(njt_auth.USERNAME_VAR, "rider")
     monkeypatch.setenv(njt_auth.PASSWORD_VAR, "secret")

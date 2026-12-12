@@ -6,8 +6,9 @@ deploys and before a hand Redeploy, and the rulings that shaped it were each a d
 reason (a cold start loads what the interlock holds back; a publisher refusing at a cold start
 leaves its system dark until the next one; a Redeploy must be licensed by a FAIL that still
 describes production, and since ruling F, Claude's third pass on PR #165, item 1, it waits
-while a hold is on record or the refresh still reaches NJ Transit). So the sentences that
-carry those decisions are pinned here, as literals,
+while a hold is on record or, as Claude's fourth pass on PR #165 words it (rulings G and H),
+the refresh is working; where nothing licenses it, a Redeploy is Ben's recorded decision,
+ruling K). So the sentences that carry those decisions are pinned here, as literals,
 and a change to one fails a test and has to be made on purpose. Whitespace is folded first,
 because the README wraps its lines where an editor likes.
 
@@ -82,11 +83,15 @@ def test_only_a_fail_that_still_describes_production_licenses_the_redeploy():
     """Ruling 1 ("Open at the build", item 9): the newest scheduled run's FAIL, read
     immediately before, and its run recorded. Since Claude's third pass on PR #165, item 1
     (ruling F), the FAIL is necessary and the read decides: four void clauses, and the read
-    before a deploy's conditions 4 and 5 beside them."""
+    before a deploy's conditions 4 and 5 beside them. Since Claude's fourth pass on PR #165,
+    ruling J, the licence is the FAIL that carries the sentence that licenses, as the first
+    line of the rule says: a FAIL without it licenses nothing."""
     runbook = _runbook()
     assert (
         "is licensed by one thing: the newest scheduled monitor run's `FAIL` on "
-        "`production:njt-schedule`"
+        '`production:njt-schedule` that carries "this FAIL licenses the README\'s Redeploy". '
+        "A `FAIL` that does not carry it licenses nothing and says why, and a Redeploy then is "
+        "Ben's recorded decision."
     ) in runbook
     assert (
         "Read `static_archives.njt` and `/healthz` immediately before the Redeploy. The "
@@ -155,63 +160,68 @@ def test_the_first_clause_voids_where_healthz_no_longer_names_the_code():
 
 
 def test_the_third_clause_voids_on_any_hold_on_record():
-    """Ruling F's clause 3: any hold on record, whatever its content and whenever it began,
-    since the worker's next check judges it and a cold start cannot. It replaces the second
-    pass's hold of the FAIL's own publication and the third review round's hold begun after
-    the download, which together left a hold of another publication, begun before the
-    download, licensing a cold start."""
-    assert (
-        "3. A hold is on record: `static_archives.njt.held_back_content` is not null, whatever "
-        "its content and whenever it began. Two exceptions, each a case where the worker's own "
-        "next check promotes what it holds:"
-    ) in _runbook()
-
-
-def test_the_third_clause_excepts_a_production_behind():
-    """Clause 3's first exception: production's last decode behind, against which the
-    interlock holds nothing back, so the worker's next check promotes what it holds."""
-    assert (
-        "production's last decode is behind (`njt_feeds.number_mismatches` 5 or more and a "
-        "quarter or more of `njt_feeds.checked`);"
-    ) in _runbook()
-
-
-def test_the_third_clause_excepts_a_production_that_cannot_judge_past_a_period():
-    """Clause 3's second exception: production cannot judge AND the hold began a period or
-    more before the read, the interlock's bounded hold, which the worker's next check ends.
-    The period is the timer's, named where the operator reads it, and read against the
-    read's own instant. A null `checked`, a failed poll, is no reading (the fourth review
-    round's F9: read as a number it is under 5 in jq, and lifted clause 3)."""
-    assert (
-        "or it cannot judge (`njt_feeds.checked` a number under 5; null, a failed poll, is no "
-        "reading, and the exception does not apply) and the hold began a period or more "
-        "before the read (`held_back_since` at least one timer period, `NJT_REFRESH_PERIOD_S`, "
-        "6 h by default, before the read's own instant)."
-    ) in _runbook()
-
-
-def test_the_fourth_clause_voids_while_the_refresh_reaches_nj_transit():
-    """Ruling F's clause 4: a refresh still reaching NJ Transit is its own cure, so the
-    licence stands only where the refresh is failing, deferred or stopped; and a failure for
-    NJ Transit's usage limit is condition 5's refusal, so the Redeploy waits for it too."""
+    """Ruling F's clause 3 as Claude's fourth pass on PR #165, ruling G, words it: any hold on
+    record, whatever its content, whenever it began, whatever production's last poll reads.
+    The worker's next check judges the hold and a cold start cannot, and the two exceptions
+    the third pass read off production's counts (behind; unable to judge past a period) are
+    gone with production's counts from the licence (ruling I)."""
     runbook = _runbook()
     assert (
-        "4. The refresh is reaching NJ Transit: `last_check` reads `unchanged`, `promoted`, "
-        "`held_back` or `refused`, and `next_check_at` is not more than ten minutes past, read "
-        "against the read's own instant. Then the cure is that check, at most an hour away "
-        "while the evidence holds, which judges what NJ Transit serves with one body and the "
-        "interlock."
+        "3. A hold is on record: `static_archives.njt.held_back_content` is not null. Whatever "
+        "its content, whenever it began, whatever production's last poll reads. 4. "
     ) in runbook
-    assert (
-        "The licence stands only where `last_check` reads `failed` or `deferred`, or "
-        "`next_check_at` is more than ten minutes past with no check since (the worker has "
-        "stopped)."
-    ) in runbook
-    assert (
+
+
+def test_the_fourth_clause_voids_while_the_refresh_is_working():
+    """Clause 4 as Claude's fourth pass on PR #165, ruling H, words it: a refresh that is
+    working is its own cure, a failed check under three in a row included, since its own
+    retry comes first; the operator waits for the check at next_check_at, and no hour is
+    promised. The licence stands only where the refresh is failing, deferred or stopped,
+    each named by what reads so; and a failure for NJ Transit's usage limit is condition 5's
+    refusal, so the Redeploy waits for it too."""
+    runbook = _runbook()
+    for sentence in (
+        "4. The refresh is working, and its next check is the cure: `last_check` reads "
+        "`unchanged`, `promoted`, `held_back` or `refused`; or it reads `failed` and "
+        "`refresh_failing` does not name `failures` (fewer than three in a row: its own retry "
+        "comes first).",
+        "Wait for the check at `next_check_at`.",
+        "The licence stands only where the refresh is failing (`last_check` reads `failed` and "
+        "`refresh_failing` names `failures`), deferred (`last_check` reads `deferred`), or "
+        "stopped (`next_check_at` more than ten minutes past with no check since).",
         "A `last_check` of `failed` for NJ Transit's usage limit (`last_refresh_error` reads "
         '"NJ Transit getGTFS usage limit reached") is condition 5\'s refusal: the Redeploy '
-        "waits."
-    ) in runbook
+        "waits.",
+    ):
+        assert sentence in runbook, sentence
+
+
+def test_the_read_before_the_redeploy_has_no_exception_and_no_count():
+    """Ruling K's summary of rulings G and H: the four clauses read no count of
+    production's and except nothing."""
+    assert (
+        "So the read before the Redeploy is four clauses with no exception and no count."
+    ) in _runbook()
+
+
+def test_ruling_k_makes_an_unlicensed_redeploy_bens_recorded_decision():
+    """Claude's fourth pass on PR #165, ruling K, in place of "not by judgment alone": where
+    a clause voids the licence and the refresh is not curing itself, a Redeploy is Ben's
+    recorded decision, never a session's and never read off the runbook; the two shapes
+    found so far are named; conditions 4 and 5 apply to it; and the day-one record says
+    whether the run's FAIL carried the licence."""
+    runbook = _runbook()
+    for sentence in (
+        "Where a clause voids the licence and the refresh is not curing itself "
+        "(`static-refresh-failing` is named, or the refresh is deferred or stopped), a "
+        "Redeploy is Ben's recorded decision: never a session's, and never read off the "
+        "runbook (Claude's fourth pass on PR #165, ruling K).",
+        "Two shapes have been found so far: a hold on record under a refresh that cannot "
+        "check; and a refusal repeating at every check, a framing refusal a cold start would "
+        "accept among them.",
+        "Conditions 4 and 5 of the read before a deploy apply to it too.",
+    ):
+        assert sentence in runbook, sentence
 
 
 def test_the_clauses_ruling_f_replaced_are_gone():
@@ -232,52 +242,98 @@ def test_the_clauses_ruling_f_replaced_are_gone():
         assert gone.lower() not in runbook, gone
 
 
+def test_the_text_rulings_g_h_and_k_replaced_is_gone():
+    """Claude's fourth pass on PR #165: clause 3's two exceptions and the null reading
+    (ruling G), the hour clause 4 promised (ruling H, with the test that quoted it,
+    test_the_fourth_clause_voids_while_the_refresh_reaches_nj_transit), and "not by judgment
+    alone" (ruling K) are gone, and none comes back by another capital."""
+    runbook = _runbook().lower()
+    for gone in (
+        "Two exceptions",
+        "the exception does not apply",
+        "null, a failed poll, is no reading",
+        "production's last decode is behind",
+        "the hold began a period or more before",
+        "at most an hour away",
+        "The refresh is reaching NJ Transit",
+        "not by judgment alone",
+    ):
+        assert gone.lower() not in runbook, gone
+
+
 def test_the_licence_says_what_turns_it_into_a_warn():
     """Items 1 and 2 of Claude's second pass on PR #165, as the runbook's reader meets them:
-    the FAIL is never issued onto a publication production already holds, nor, by the second
-    arm, onto a download the app's interlock would hold back, which since Claude's third pass
-    on PR #165, item 2 (ruling E) is asked at its strictest."""
+    the FAIL is never issued onto a publication production already holds, nor onto a
+    download this run cannot vouch for, which since Claude's fourth pass on PR #165, rulings
+    I and J, is asked of both arms with production read at its strongest: the second arm's
+    line is then a WARN, and the first arm's a FAIL that licenses nothing."""
     runbook = _runbook()
-    assert (
-        "It shows too that production does not hold the publication the run downloaded and, "
-        "by the second arm, that the app's interlock would not hold that download back: either "
-        "is a `WARN` instead."
-    ) in runbook
-    assert (
-        "The second is the worker's rule asked at its strictest, of this run's decode beside a "
-        "production that misses no train, since production's misses are counted on another "
-        "trip-update body than this run's (Claude's third pass on PR #165, item 2, ruling E)."
-    ) in runbook
+    for sentence in (
+        "It shows too that production does not hold the publication the run downloaded, and "
+        "that the run vouches for its download: its own decode misses fewer than three running "
+        "trains that are not ADDED, so the app's interlock would not hold that download back "
+        "even beside a production in step that misses none.",
+        "Production is read at its strongest there, whatever its counts read, since they are "
+        "of another trip-update body than this run's (Claude's fourth pass on PR #165, rulings "
+        "I and J, completing ruling E).",
+        "Where production holds that publication, or the second arm's run cannot vouch, the "
+        "line is a `WARN`; where the first arm's run cannot vouch, the line stays a `FAIL`, "
+        'production being behind, and says "this FAIL licenses nothing".',
+    ):
+        assert sentence in runbook, sentence
 
 
-def test_the_monitor_section_says_the_interlock_is_asked_at_its_strictest():
-    """Ruling E (Claude's third pass on PR #165, item 2) where the README describes the
-    second arm, since the runbook's licence is that arm's FAIL: the interlock is asked with
-    production missing none, its WARN gives this run's missed alone, and its cost is
-    stated as one (test_contract_monitor pins the line's own words and the cost's row)."""
+def test_the_monitor_section_says_production_is_read_at_its_strongest():
+    """Rulings E and I (Claude's third and fourth passes on PR #165) where the README
+    describes the second arm, since the runbook's licence is that arm's FAIL or the first's:
+    the interlock is asked of this run's decode at its best as the live side, its WARN gives
+    this run's missed alone whatever production's counts read, its two costs are stated as
+    such, and the first arm asks the same question before its licence (ruling J).
+    test_contract_monitor pins the line's own words and both costs' rows."""
     monitor = _contract_monitor()
-    assert (
-        "So, production in step, this run missing three or more running trains that are not "
-        "ADDED is a `WARN` that licenses nothing and gives this run's `missed` alone, whatever "
-        "production's reads. That has a cost, pinned as one: the same four trains missing from "
-        "both schedules and running in both bodies (4 beside 4) is a `WARN` where the worker, "
-        "reading one body, would promote; a `WARN` licenses nothing, so the cost is a licence "
-        "withheld while those trains run, and since the licence is for a refresh that is "
-        "failing, deferred or stopped, no promotion of the worker's comes in its place either."
-    ) in monitor
-    assert "gives both sides' `missed`" not in monitor
-    assert "the cost is a Redeploy waited for" not in monitor
+    for sentence in (
+        "the live side is this run's own decode at its best, its `checked` with no mismatch and "
+        "no train missed, and the candidate is this run's decode as it is.",
+        "So this run missing three or more running trains that are not ADDED is a `WARN` that "
+        "licenses nothing and gives this run's `missed` alone, whatever production's counts "
+        "read: ruling B's rule for the MISS witness is the stop witness's too.",
+        "That has two costs, each pinned as one, each a `WARN` where the worker, reading one "
+        "body, would promote: the same four trains missing from both schedules and running in "
+        "both bodies (4 beside 4), and a production that checks none (86 of 90 missed) beside "
+        "this run's 3. A `WARN` licenses nothing, so each cost is a licence withheld, and since "
+        "the licence is for a refresh that is failing, deferred or stopped, no promotion of the "
+        "worker's comes in its place either.",
+        "The first arm asks the same question before its licence (ruling J): its `FAIL` needs "
+        "production behind and stays a `FAIL`, but licenses only a download this run vouches "
+        "for.",
+        "Where this run cannot vouch the line is still a `FAIL`, since production is behind and "
+        'that alarm stays loud, but in place of the licence it says "this FAIL licenses '
+        "nothing\", why (this run's count, or witnesses that read nothing), and that a Redeploy "
+        "would be Ben's recorded decision; the two instants and two contents still print.",
+    ):
+        assert sentence in monitor, sentence
+    for gone in (
+        "gives both sides' `missed`",
+        "the cost is a Redeploy waited for",
+        "production's last decode as the live side",
+        "So, production in step,",
+        "The first arm need not ask it",
+    ):
+        assert gone not in monitor, gone
 
 
 def test_every_redeploy_is_recorded_in_a_day_one_record_of_the_ledger():
     """Ruling 2 ("Open at the build", item 10): NJ Transit's Redeploy and another archive's
     alike go in a day-one record that opens a docs-only close-out branch; "that merge's pull
-    request" is a deploying merge's place only."""
+    request" is a deploying merge's place only. Since Claude's fourth pass on PR #165, ruling
+    K, a Redeploy that is Ben's decision is recorded there too, with whether the run's FAIL
+    carried the licence."""
     runbook = _runbook()
     assert (
-        "**Record it** in a day-one record in the ledger (`docs/reviews/audit-2026-10-12.md`) "
-        "that opens the deploy's docs-only close-out branch: the licensing run (its number, "
-        "databaseId and `created_at`), the values read, and the choice."
+        "**Record it**, a licensed Redeploy or Ben's decision, in a day-one record in the "
+        "ledger (`docs/reviews/audit-2026-10-12.md`) that opens the deploy's docs-only close-out "
+        "branch: the run (its number, databaseId and `created_at`) and whether its `FAIL` "
+        "carried the licence, the values read, and the choice."
     ) in runbook
     assert (
         "A Redeploy has no pull request; \"that merge's pull request\" is a deploying merge's "

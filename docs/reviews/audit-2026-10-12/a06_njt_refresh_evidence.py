@@ -695,10 +695,10 @@ def counts_text(counts: dict | None) -> str:
 _MONITOR_BUILDS: dict[str, object] = {}
 
 
-def monitor_fresh(fake: FakeNjt):
-    """The monitor run's own decode, beside production's: the fake feed against the
-    publication the fake getGTFS serves, None while getGTFS refuses (the run's download would
-    be refused too) or the publication does not build."""
+def _monitor_generation(fake: FakeNjt):
+    """The publication the fake getGTFS serves, built once per content, as the monitor run
+    downloads it; None while getGTFS refuses (the run's download would be refused too) or the
+    publication does not build."""
     if fake.mode != "serve":
         return None
     key = hashlib.sha256(fake.gtfs).hexdigest()
@@ -707,13 +707,30 @@ def monitor_fresh(fake: FakeNjt):
             _MONITOR_BUILDS[key] = build(fake.gtfs)
         except Exception:  # noqa: BLE001 - a publication the run could not read: no decode
             _MONITOR_BUILDS[key] = None
-    generation = _MONITOR_BUILDS[key]
+    return _MONITOR_BUILDS[key]
+
+
+def monitor_fresh(fake: FakeNjt):
+    """The monitor run's own decode, beside production's: the fake feed against the
+    publication the fake getGTFS serves, None where there is none (_monitor_generation)."""
+    generation = _monitor_generation(fake)
     if generation is None:
         return None
     *_, report = njt_feed.decode_njt_trip_updates(
         fake.tu, generation.stops, generation.trips, CLOCK(), generation.lines
     )
     return report
+
+
+def monitor_own(fake: FakeNjt):
+    """The monitor run's own witness read of the same feed against the same publication's
+    served stops and trips, as the monitor reads it beside its decode (Claude's fourth pass
+    on PR #165: without it the line has nothing to vouch with, and its FAIL licenses
+    nothing)."""
+    generation = _monitor_generation(fake)
+    if generation is None:
+        return None
+    return njt_feed.read_witnesses(fake.tu, generation.stops, generation.trips)
 
 
 class World:
@@ -851,7 +868,9 @@ class World:
         status = (await self.client.get("/api/status")).json()
         probe = await self.client.get("/healthz")
         njt = (status.get("static_archives") or {}).get("njt") or {}
-        result = cm._check_production_njt_schedule(status, monitor_fresh(self.fake))
+        result = cm._check_production_njt_schedule(
+            status, monitor_fresh(self.fake), own=monitor_own(self.fake)
+        )
         arms = static_refresh.refresh_failing_arms(
             self.worker.njt,
             static_refresh.njt_generation(self.app.state),

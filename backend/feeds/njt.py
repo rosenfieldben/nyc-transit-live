@@ -774,14 +774,14 @@ def interlock_holds_back(
 
     ONE RULE, TWO READERS (Claude's second pass on PR #165, item 1). The worker asks it of
     its two decodes of one body (holds_candidate_back); the contract monitor asks it before
-    any FAIL on production:njt-schedule, production's last decode as the live side and the
-    run's own decode of its download as the candidate. The worker's two counts are of one
-    body; production's is of another than the run's (the third review round's F2), so the
-    monitor asks the rule at its strictest, its live side's missed 0 (ruling E, Claude's
-    third pass on PR #165, item 2): the most the worker could set against the download's
-    misses on the run's own body is nothing, so the monitor licenses nothing the worker
-    would hold back, at the cost of withholding some licences the worker would grant.
-    Keyword arguments, so neither reader can hand a live count in a candidate's place."""
+    any licence on production:njt-schedule, by either arm, with the run's own decode of its
+    download as the candidate and the live side read at its strongest: the run's own checked,
+    0 mismatches, 0 missed (rulings E, I and J, Claude's third and fourth passes on PR #165).
+    Production's counts are of another trip-update body than the run's, so none of them is
+    read there; the strongest live side is the one beside which the rule holds the most
+    back, so the monitor licenses nothing the worker would hold back, at the cost of
+    withholding some licences the worker would grant. Keyword arguments, so neither reader
+    can hand a live count in a candidate's place."""
     if not can_judge_schedule(live_checked) or schedule_behind(live_mismatches, live_checked):
         return False
     if schedule_behind(candidate_mismatches, candidate_checked):

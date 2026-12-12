@@ -3278,19 +3278,31 @@ _TIMES_NOT_PUBLISHED = (
 )
 
 
+# What _schedule_line hands as this run's own witness read where a test names none: the
+# committed capture's (_OWN_CAPTURE), missing no train, beside any decode. run_all hands a
+# decode with its witness read, and since Claude's fourth pass on PR #165, ruling J, the
+# mismatch arm's FAIL licenses only a download that read vouches for, so a test of anything
+# else about that FAIL (the refresh's fields, the instants, the contents) is handed one that
+# vouches. A test of a read that is absent passes own=None.
+_A_CLEAN_READ = object()
+
+
 def _schedule_line(
     fresh,
     *,
-    own=None,
+    own=_A_CLEAN_READ,
     refused=False,
     downloaded_at=_DOWNLOADED_AT,
     content=None,
     **status_overrides,
 ):
     """production:njt-schedule as check_production reads it, handed this run's own decode
-    (`fresh`), its own witnesses' counts (`own`), whether the app's gate refused its
+    (`fresh`), its own witnesses' counts (`own`: the committed capture's beside a decode,
+    none without one, unless a test says otherwise), whether the app's gate refused its
     download, when that download completed and its content digest (none unless a test says
     otherwise), as run_all hands them."""
+    if own is _A_CLEAN_READ:
+        own = _witness_counts() if fresh is not None else None
     results = cm.check_production(
         _healthy_prod(**status_overrides),
         NO_SLEEP,
@@ -4576,13 +4588,17 @@ def test_a_stop_witness_that_cannot_say_leaves_a_miss_witness_under_its_fail():
     )
 
 
-def test_both_witnesses_judged_each_on_its_own_the_worse_wins():
-    """The MISS witness past on both sides (WARN, at odds) and the stop witness past in
-    production alone (FAIL): each judged by its own counts, both clauses printed, the worse
-    the line's. Production missing 86 of 90 running trains joins none of them and checks none
-    (the fourth review round's F5: this fixture used to check 86 beside 86 missed, a
-    production no decode makes, and so read the interlock's WARN), so it cannot judge, and
-    the interlock, asked at its strictest, holds nothing back from it (ruling E)."""
+def test_ruling_i_costs_a_warn_beside_a_production_that_checks_none():
+    """Ruling I's second cost (Claude's fourth pass on PR #165), pinned as a cost beside
+    ruling E's 4 and 4. Production missing 86 of 90 running trains joins and checks none, so
+    the worker, its live side unable to judge, holds nothing back and would promote this
+    run's download, which misses 3. The line reads production at its strongest instead:
+    the MISS witness past on both sides (WARN, at odds) and the stop witness past in
+    production alone beside this run under it, which the interlock row, asked beside a
+    production in step that misses none, turns into a WARN licensing nothing. Each witness
+    is still judged by its own counts and both clauses print. Before ruling I this read
+    FAIL and licensed the Redeploy (the fourth review round's F5 fixture: production 0
+    checked)."""
     production = {**_witnessed(0, 0, **_PROD_MISS, **_PROD_STOP), "joined": 0}
     line = _schedule_line(
         _fresh(86),
@@ -4591,22 +4607,52 @@ def test_both_witnesses_judged_each_on_its_own_the_worse_wins():
         static_archives=_refreshed(),
     )
     assert (line.status, line.detail) == (
-        cm.FAIL,
+        cm.WARN,
         "0 of 0 checked trips contradict the schedule's train number (0 joined, 0 with no "
         "identity, 0 repeated): too few to judge, beside 86 this run checked against the "
         "schedule it downloaded, so production's schedule may not have these trips; NJ "
         "Transit's realtime feed is at odds with its own schedule, so a redeploy would load a "
         "schedule the trains are not on either: the MISS witness (86 of 90 running trains "
         "carry a trip id production's schedule lacks and are not marked ADDED; 3 of 90 against "
-        "the schedule this run downloaded); the refresh did not take: production's schedule is "
-        "not the one NJ Transit's trains run to, by the stop witness (85 trips call at a stop "
-        "id production's schedule lacks, 556 of 919 measured pairs above 250 km/h; 0 trips and "
-        "8 of 1130 pairs against the schedule this run downloaded), and static_archives.njt "
-        "reads last_check unchanged at 2025-12-10T20:33:19+00:00, no error; this FAIL licenses "
-        "the README's Redeploy; this run's NJ Transit download completed at "
-        "2026-12-10T02:38:30+00:00 and "
-        "production's generation was promoted at 2026-12-09T20:33:20+00:00; the download's "
-        "content is not recorded and the generation's is not published",
+        "the schedule this run downloaded); production's schedule is not the one NJ Transit's "
+        "trains run to, by the stop witness (85 trips call at a stop id production's schedule "
+        "lacks, 556 of 919 measured pairs above 250 km/h; 0 trips and 8 of 1130 pairs against "
+        "the schedule this run downloaded), but this run's download lacks the trip ids of 3 "
+        "running trains not marked ADDED, 3 or more, and the app's interlock would hold such a "
+        "download back beside a production in step that misses none, so this run cannot vouch "
+        "that the app would take it: licensing nothing",
+    )
+    # The worker, its live side the production that checks none, would promote it.
+    assert not cm.njt_feed.interlock_holds_back(
+        live_checked=0,
+        live_mismatches=0,
+        live_missed=86,
+        candidate_checked=86,
+        candidate_mismatches=0,
+        candidate_missed=3,
+    )
+
+
+def test_ruling_i_productions_unreadable_checked_withholds_nothing():
+    """Ruling I retires the row for production's checked and number_mismatches not being two
+    counts (and its test, test_an_interlock_that_cannot_be_asked_licenses_nothing): the
+    witness arm no longer reads them. The mismatch arm still says it cannot judge by them;
+    the stop witness, past in production and under in this run, whose decode misses none,
+    FAILs and licenses, as it does beside a production that reads them."""
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(),
+        njt_feeds={**_ONE_STOP_SHORT, "checked": "86"},
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        "njt_feeds' checked and number_mismatches are not two counts; the refresh did not "
+        "take: production's schedule is not the one NJ Transit's trains run to, "
+        f"{_BY_THE_STOP_WITNESS}, and static_archives.njt reads last_check unchanged at "
+        "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
+        "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
+        "generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
 
 
@@ -4636,7 +4682,10 @@ def test_a_mismatch_arm_warn_beside_a_witness_fail_is_a_fail_with_both():
 
 def test_a_mismatch_arm_fail_beside_a_witness_warn_is_a_fail_with_both():
     """The other way about: the incident's mismatch FAIL, and the MISS witness past on both
-    sides (WARN). The FAIL stands, and the witness arm's WARN is printed after it."""
+    sides (WARN). The FAIL stands, and the witness arm's WARN is printed after it. This run
+    misses three, so since Claude's fourth pass on PR #165, ruling J, the FAIL licenses
+    nothing and says why, as the witness arm's WARN beside it says NJ Transit is at odds
+    with itself."""
     line = _schedule_line(
         _fresh(51),
         own=_witness_counts(missed=3),
@@ -4647,7 +4696,9 @@ def test_a_mismatch_arm_fail_beside_a_witness_warn_is_a_fail_with_both():
         cm.FAIL,
         "the refresh did not take: production's schedule is behind NJ Transit's publication, "
         "and static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
-        "error; this FAIL licenses the README's Redeploy (37 of 37 checked trips contradict "
+        "error; this FAIL licenses nothing: this run's download lacks the trip ids of 3 "
+        "running trains not marked ADDED, 3 or more, so by the README's runbook a Redeploy "
+        "would be Ben's recorded decision (37 of 37 checked trips contradict "
         "the schedule's train number (38 joined, 0 with no identity, 0 repeated); 0 of 51 "
         "against the schedule this run downloaded); this run's NJ Transit download completed "
         "at 2026-12-10T02:38:30+00:00 and production's generation was promoted at "
@@ -5472,18 +5523,24 @@ def _licensed_by_the_stop_witness(content):
     )
 
 
-def _held_back_by_the_interlock(missed):
-    """The witness arm's interlock row on _ONE_STOP_SHORT beside a download this run misses
-    `missed` of the feed's trains against. Since ruling E (Claude's third pass on PR #165,
-    item 2) it gives this run's count alone: the rule is asked with production missing none,
-    so production's missed is not what held the download back, and it is not printed."""
+def _interlock_row(missed, by=_BY_THE_STOP_WITNESS):
+    """The witness arm's interlock clause, `by` the witness production is past, beside a
+    download this run misses `missed` of the feed's trains against. Since ruling E (Claude's
+    third pass on PR #165, item 2) it gives this run's count alone, and since ruling I (the
+    fourth pass) the rule is asked beside production at its strongest whatever its counts
+    read, so no count of production's held the download back, and none is printed."""
     return (
-        f"{_ONE_STOP_SHORT_IN_STEP}; production's schedule is not the one NJ Transit's trains "
-        f"run to, {_BY_THE_STOP_WITNESS}, but this run's download lacks the trip ids of {missed} "
-        "running trains not marked ADDED, 3 or more, and the app's interlock would hold such a "
-        "download back even beside a production in step that misses none, so this run cannot "
-        "vouch that the app would take it: licensing nothing"
+        f"production's schedule is not the one NJ Transit's trains run to, {by}, but this "
+        f"run's download lacks the trip ids of {missed} running trains not marked ADDED, 3 or "
+        "more, and the app's interlock would hold such a download back beside a production in "
+        "step that misses none, so this run cannot vouch that the app would take it: licensing "
+        "nothing"
     )
+
+
+def _held_back_by_the_interlock(missed):
+    """The witness arm's interlock row on _ONE_STOP_SHORT, after the mismatch arm's PASS."""
+    return f"{_ONE_STOP_SHORT_IN_STEP}; {_interlock_row(missed)}"
 
 
 # The witness arm's licensing FAIL on _ONE_STOP_SHORT as _schedule_line reads it, which hands
@@ -5560,35 +5617,13 @@ def test_the_licence_never_contradicts_the_interlock(
     assert (line.status, line.detail) == (getattr(cm, status), detail)
 
 
-def test_the_mismatch_arm_asks_no_interlock_since_its_fail_needs_production_behind():
-    """Item 1 (c): the mismatch arm's FAIL needs production behind (schedule_behind), and the
-    interlock holds nothing back from a live generation that is behind (Step 1's rule). So
-    with production's counts from that arm's FAIL fixture as the live side, the rule reads
-    False whatever either side missed and whatever the candidate checked: asked there, it
-    could never turn a FAIL into a WARN."""
-    feeds = _njt_feeds(37, 37)
-    assert _schedule_line(_fresh(51), njt_feeds=feeds).status == cm.FAIL
-    assert cm.njt_feed.schedule_behind(feeds["number_mismatches"], feeds["checked"])
-    for checked, mismatches in ((51, 0), (86, 0), (5, 0), (0, 0), (51, 41)):
-        for live_missed in range(91):
-            for candidate_missed in range(91):
-                assert not cm.njt_feed.interlock_holds_back(
-                    live_checked=feeds["checked"],
-                    live_mismatches=feeds["number_mismatches"],
-                    live_missed=live_missed,
-                    candidate_checked=checked,
-                    candidate_mismatches=mismatches,
-                    candidate_missed=candidate_missed,
-                )
-
-
-def test_the_interlock_is_asked_of_production_as_the_live_side():
-    """The live side is production's last decode by its checked and number_mismatches, and
-    the candidate this run's. Since ruling E (Claude's third pass on PR #165, item 2) the
-    live side misses none whatever production's missed reads, so production missing three
-    beside this run's none still holds nothing back (the worker would promote this download)
-    and the witness arm's FAIL stands; this run missing three beside production's none is the
-    hold, and its WARN gives this run's count alone."""
+def test_the_interlock_is_asked_of_this_runs_decode_at_its_best_as_the_live_side():
+    """The live side is this run's own decode at its best, its checked with no mismatch and no
+    miss, and the candidate this run's decode as it is (Claude's fourth pass on PR #165,
+    ruling I, completing ruling E). So production missing three beside this run's none still
+    holds nothing back (the worker would promote this download) and the witness arm's FAIL
+    stands; this run missing three beside production's none is the hold, and its WARN gives
+    this run's count alone."""
     production = {**_ONE_STOP_SHORT, "missed": 3}
     line = _schedule_line(
         _fresh(86), own=_witness_counts(), njt_feeds=production, static_archives=_refreshed()
@@ -5659,37 +5694,46 @@ def test_ruling_e_leaves_one_or_two_lost_a_fail(production_missed, own_missed):
 
 
 @pytest.mark.parametrize(
-    "production,mismatch_arm",
+    "production,status,mismatch_arm",
     [
         pytest.param(
             {**_ONE_STOP_SHORT, "joined": 4, "checked": 4},
+            "WARN",
             "0 of 4 checked trips contradict the schedule's train number (4 joined, 0 with no "
             "identity, 0 repeated): too few to judge, beside 86 this run checked against the "
             "schedule it downloaded, so production's schedule may not have these trips; ",
             id="production-cannot-judge",
         ),
+        # Ruling J: the mismatch arm's FAIL stands, production being behind, and licenses
+        # nothing, since this run misses three.
         pytest.param(
             {**_ONE_STOP_SHORT, "number_mismatches": 30},
+            "FAIL",
             "the refresh did not take: production's schedule is behind NJ Transit's "
             "publication, and static_archives.njt reads last_check unchanged at "
-            "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy (30 "
-            "of 86 checked trips contradict the schedule's train number (86 joined, 0 with no "
-            "identity, 0 repeated); 0 of 86 against the schedule this run downloaded); this "
-            "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
-            "production's generation was promoted at 2026-12-09T20:33:20+00:00; the download's "
-            "content is not recorded and the generation's is not published; ",
+            "2025-12-10T20:33:19+00:00, no error; this FAIL licenses nothing: this run's "
+            "download lacks the trip ids of 3 running trains not marked ADDED, 3 or more, so by "
+            "the README's runbook a Redeploy would be Ben's recorded decision (30 of 86 checked "
+            "trips contradict the schedule's train number (86 joined, 0 with no identity, 0 "
+            "repeated); 0 of 86 against the schedule this run downloaded); this run's NJ "
+            "Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
+            "generation was promoted at 2026-12-09T20:33:20+00:00; the download's content is "
+            "not recorded and the generation's is not published; ",
             id="production-behind",
         ),
     ],
 )
-def test_ruling_e_still_reads_productions_checked_and_mismatches(production, mismatch_arm):
-    """The fourth review round's F5: since ruling E the interlock reads only production's
-    checked and number_mismatches, and no test varied them. Beside this run missing 3, a
-    production that cannot judge (4 checked) or is behind (30 of 86) is a live side the rule
-    holds nothing back from (Step 1's rule), so the stop witness FAILs and licenses; a
-    production in step holds this download back (test_ruling_e_asks_the_interlock_at_its_strictest).
-    Whether a production too thin to judge on its own poll should be read at the strictest
-    too, as its missed is, is left for a ruling."""
+def test_ruling_i_reads_neither_productions_checked_nor_its_mismatches(
+    production, status, mismatch_arm
+):
+    """Claude's fourth pass on PR #165, ruling I, on the fourth review round's F5. Ruling E
+    read only production's checked and number_mismatches, and beside this run missing 3 a
+    production that cannot judge (4 checked) or is behind (30 of 86) was a live side the
+    rule holds nothing back from, so the stop witness FAILed and licensed. Ruling I reads
+    neither: production's side is read at its strongest throughout, so beside this run's 3
+    the witness arm's interlock row is the WARN whatever production's counts read. Beside a
+    production that cannot judge the line is that WARN; beside one behind, the mismatch
+    arm's FAIL stands (the alarm stays loud) and, by ruling J, licenses nothing."""
     line = _schedule_line(
         _fresh(86),
         own=_witness_counts(missed=3),
@@ -5697,16 +5741,68 @@ def test_ruling_e_still_reads_productions_checked_and_mismatches(production, mis
         static_archives=_refreshed(),
     )
     assert (line.status, line.detail) == (
-        cm.FAIL,
-        mismatch_arm
-        + "the refresh did not take: production's schedule is not the one NJ Transit's trains "
-        "run to, by the stop witness (42 trips call at a stop id production's schedule lacks, 8 "
-        "of 1090 measured pairs above 250 km/h; 0 trips and 8 of 1130 pairs against the "
-        "schedule this run downloaded), and static_archives.njt reads last_check unchanged at "
-        "2025-12-10T20:33:19+00:00, no error; this FAIL licenses the README's Redeploy; this "
-        "run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
-        "production's generation was promoted at 2026-12-09T20:33:20+00:00; the download's "
-        "content is not recorded and the generation's is not published",
+        getattr(cm, status),
+        mismatch_arm + _interlock_row(3),
+    )
+    assert "licenses the README's Redeploy" not in line.detail
+
+
+def test_ruling_i_the_reviews_first_case_is_a_warn():
+    """Ruling I, the review's first case: eight scheduled trains in each sample. Production's
+    last poll checked 4 of them, joined 4 and missed the other 4 (under the MISS code's
+    five), and its stop witness is past (5 trips at absent stop ids). This run's decode
+    joined 5, checked 5, contradicted none and missed 3, its stop witness under. Asked of
+    production's 4 checked the rule held nothing back from a live side that cannot judge,
+    and the stop witness FAILed and licensed a Redeploy onto a download missing three;
+    asked beside production at its strongest (this run's 5 checked, no mismatch, no miss)
+    it holds the download back, and the line is the interlock row's WARN."""
+    production = _njt_feeds(
+        4,
+        0,
+        joined=4,
+        running=8,
+        added=0,
+        missed=4,
+        absent_stop_trips=5,
+        absent_stop_calls=5,
+        measured_pairs=10,
+        fast_pairs=0,
+        witness_error=None,
+    )
+    own = _witness_counts(
+        running=8,
+        added=0,
+        missed=3,
+        absent_stop_trips=0,
+        absent_stop_calls=0,
+        measured_pairs=10,
+        fast_pairs=0,
+    )
+    line = _schedule_line(
+        cm.njt_feed.IdentityReport(5, 5, []),
+        own=own,
+        njt_feeds=production,
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (
+        cm.WARN,
+        "0 of 4 checked trips contradict the schedule's train number (4 joined, 0 with no "
+        "identity, 0 repeated): too few to judge; production's schedule is not the one NJ "
+        "Transit's trains run to, by the stop witness (5 trips call at a stop id production's "
+        "schedule lacks, 0 of 10 measured pairs above 250 km/h; 0 trips and 0 of 10 pairs "
+        "against the schedule this run downloaded), but this run's download lacks the trip ids "
+        "of 3 running trains not marked ADDED, 3 or more, and the app's interlock would hold "
+        "such a download back beside a production in step that misses none, so this run cannot "
+        "vouch that the app would take it: licensing nothing",
+    )
+    # What ruling E asked, production's 4 checked as the live side: no hold, so a licence.
+    assert not cm.njt_feed.interlock_holds_back(
+        live_checked=4,
+        live_mismatches=0,
+        live_missed=0,
+        candidate_checked=5,
+        candidate_mismatches=0,
+        candidate_missed=3,
     )
 
 
@@ -5735,32 +5831,260 @@ def test_ruling_e_costs_a_warn_where_the_worker_would_promote():
     )
 
 
+# ---------------------------------------------------------------------------
+# production:njt-schedule's mismatch arm licenses only a download this run vouches for
+# (Claude's fourth pass on PR #165, ruling J)
+# ---------------------------------------------------------------------------
+
+# The review's second case: production's last poll read 5 of 10 checked trips contradicting
+# its schedule, behind by the app's own threshold (five, and a quarter). It publishes no
+# witness counts, so the line is the mismatch arm's alone.
+_FIVE_OF_TEN = _njt_feeds(10, 5, joined=10)
+
+
+def _decode_of_five(missed):
+    """This run's own witness read beside a decode that joined and checked 5 and contradicted
+    none, `missed` more running trains carrying a trip id its download lacks, none ADDED, no
+    stop absent and no measured pair fast."""
+    return _witness_counts(
+        running=5 + missed,
+        added=0,
+        missed=missed,
+        absent_stop_trips=0,
+        absent_stop_calls=0,
+        measured_pairs=10,
+        fast_pairs=0,
+    )
+
+
+def _five_of_ten_line(own, **overrides):
+    """production:njt-schedule on _FIVE_OF_TEN, refreshed, beside this run's clean decode of
+    5 and its witness read `own`."""
+    return _schedule_line(
+        cm.njt_feed.IdentityReport(5, 5, []),
+        own=own,
+        njt_feeds=_FIVE_OF_TEN,
+        **{"static_archives": _refreshed(), **overrides},
+    )
+
+
+def test_ruling_j_the_reviews_second_case_fails_without_the_licence():
+    """The review's second case: production 5 of 10 behind, beside this run's decode of 5
+    checked, 0 mismatches and 5 missed. The mismatch arm read that decode as clean and
+    licensed the Redeploy, though the decode misses five trains the interlock would hold
+    back. The FAIL stays (production is behind, and that alarm stays loud), and its last
+    clause says it licenses nothing, why, and that a Redeploy would be Ben's recorded
+    decision; the two instants and two contents still print for his record."""
+    line = _five_of_ten_line(_decode_of_five(5))
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        "the refresh did not take: production's schedule is behind NJ Transit's publication, "
+        "and static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
+        "error; this FAIL licenses nothing: this run's download lacks the trip ids of 5 "
+        "running trains not marked ADDED, 3 or more, so by the README's runbook a Redeploy "
+        "would be Ben's recorded decision (5 of 10 checked trips contradict the schedule's "
+        "train number (10 joined, 0 with no identity, 0 repeated); 0 of 5 against the "
+        "schedule this run downloaded); this run's NJ Transit download completed at "
+        "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        "2026-12-09T20:33:20+00:00; the download's content is not recorded and the "
+        "generation's is not published",
+    )
+
+
+# The two openings and the common tail of the review's second case, for the cases below.
+_FIVE_OF_TEN_TOOK = (
+    "the refresh did not take: production's schedule is behind NJ Transit's publication, and "
+    "static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no error; "
+)
+_FIVE_OF_TEN_COUNTS = (
+    "(5 of 10 checked trips contradict the schedule's train number (10 joined, 0 with no "
+    "identity, 0 repeated); 0 of 5 against the schedule this run downloaded)"
+)
+_FIVE_OF_TEN_TIMES = (
+    "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
+    "generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS
+)
+
+
 @pytest.mark.parametrize(
-    "unreadable",
+    "missed,detail",
     [
-        pytest.param({"checked": "86"}, id="checked-text"),
-        # The third review round's F5: more mismatches than trips checked is no decode either,
-        # and read as counts it is a live side behind, which the rule never holds back.
-        pytest.param({"number_mismatches": 90}, id="mismatches-over-checked"),
+        *[
+            pytest.param(
+                missed,
+                _FIVE_OF_TEN_TOOK
+                + "this FAIL licenses the README's Redeploy "
+                + _FIVE_OF_TEN_COUNTS
+                + _FIVE_OF_TEN_TIMES,
+                id=f"{missed}-licenses",
+            )
+            for missed in (0, 1, 2)
+        ],
+        *[
+            pytest.param(
+                missed,
+                _FIVE_OF_TEN_TOOK
+                + f"this FAIL licenses nothing: this run's download lacks the trip ids of {missed} "
+                "running trains not marked ADDED, 3 or more, so by the README's runbook a "
+                "Redeploy would be Ben's recorded decision "
+                + _FIVE_OF_TEN_COUNTS
+                + _FIVE_OF_TEN_TIMES,
+                id=f"{missed}-licenses-nothing",
+            )
+            for missed in (3, 4)
+        ],
     ],
 )
-def test_an_interlock_that_cannot_be_asked_licenses_nothing(unreadable):
-    """Production's checked and number_mismatches not two counts, beside witness counts it can
-    read: the rule has no live side to be asked of, so the witness arm issues no licence the
-    rule might contradict. The mismatch arm says why it cannot judge either."""
-    line = _schedule_line(
-        _fresh(86),
-        own=_witness_counts(),
-        njt_feeds={**_ONE_STOP_SHORT, **unreadable},
-        static_archives=_refreshed(),
-    )
+def test_ruling_j_licenses_only_under_three_missed(missed, detail):
+    """The same production beside this run's decode missing 0, 1 or 2 is FAIL with the
+    licence, as ruling B has a download that loses one or two; at 3, Q9's trigger, the
+    interlock's own rule holds the download back, so the FAIL licenses nothing."""
+    line = _five_of_ten_line(_decode_of_five(missed))
+    assert (line.status, line.detail) == (cm.FAIL, detail)
+
+
+def test_ruling_j_this_runs_witnesses_unread_fail_without_the_licence():
+    """This run's own witnesses read nothing (run_all hands None beside a decode where the
+    read faulted): no count of its misses to vouch by, so the FAIL licenses nothing and
+    says that is why."""
+    line = _five_of_ten_line(None)
     assert (line.status, line.detail) == (
-        cm.WARN,
-        "njt_feeds' checked and number_mismatches are not two counts; production's schedule "
-        f"is not the one NJ Transit's trains run to, {_BY_THE_STOP_WITNESS}, but njt_feeds' "
-        "checked and number_mismatches are not two counts, so the app's interlock cannot be "
-        "asked of this run's download: licensing nothing",
+        cm.FAIL,
+        _FIVE_OF_TEN_TOOK + "this FAIL licenses nothing: this run's own witnesses read nothing, "
+        "so by the README's runbook a Redeploy would be Ben's recorded decision "
+        + _FIVE_OF_TEN_COUNTS
+        + _FIVE_OF_TEN_TIMES,
     )
+
+
+@pytest.mark.parametrize(
+    "own,why",
+    [
+        pytest.param(
+            "five",
+            "this run's download lacks the trip ids of 5 running trains not marked ADDED, 3 or "
+            "more",
+            id="five-missed",
+        ),
+        pytest.param(None, "this run's own witnesses read nothing", id="witnesses-unread"),
+    ],
+)
+def test_ruling_j_the_old_words_lose_redeploy_where_this_run_cannot_vouch(own, why):
+    """A production that publishes no refresh fields (a release before Release 2) keeps its
+    old opening, but its "redeploy" was its licence: where this run cannot vouch, the same
+    no-licence clause stands in its place."""
+    line = _five_of_ten_line(_decode_of_five(5) if own == "five" else None, static_archives={})
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        f"production's schedule is behind NJ Transit's publication; this FAIL licenses nothing: "
+        f"{why}, so by the README's runbook a Redeploy would be Ben's recorded decision "
+        + _FIVE_OF_TEN_COUNTS
+        + "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
+        "production's generation was promoted at not published" + _NO_CONTENTS,
+    )
+    assert ": redeploy" not in line.detail and "redeploy (" not in line.detail
+    vouched = _five_of_ten_line(_decode_of_five(0), static_archives={})
+    assert (vouched.status, vouched.detail) == (
+        cm.FAIL,
+        "production's schedule is behind NJ Transit's publication: redeploy "
+        + _FIVE_OF_TEN_COUNTS
+        + "; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 and "
+        "production's generation was promoted at not published" + _NO_CONTENTS,
+    )
+
+
+@pytest.mark.parametrize("own", [None, "five"], ids=["witnesses-unread", "five-missed"])
+def test_ruling_j_leaves_the_mismatch_arms_other_rows_as_they_read(own):
+    """The mismatch arm's other rows come first and read as they did whatever this run's
+    witnesses read: the gate refusing the download, production's counts of another
+    generation, one publication on both sides, a decode that disagrees with its own
+    schedule, and nothing to set beside production. Each is a WARN that licenses nothing."""
+    read = _witness_counts(missed=5) if own == "five" else None
+    gate = _schedule_line(
+        _fresh(51), own=read, refused=True, njt_feeds=_njt_feeds(37, 37), static_archives={}
+    )
+    assert (gate.status, gate.detail) == (
+        cm.WARN,
+        "production's schedule is behind NJ Transit's publication, and the app's gate refuses "
+        "that publication (njt-static), so a redeploy would serve no NJ Transit: wait for one "
+        f"it accepts ({_INCIDENT_COUNTS})",
+    )
+    generation = _schedule_line(
+        _fresh(51),
+        own=read,
+        njt_feeds=_decoded_under(_njt_feeds(37, 37), _MEADOWLANDS_CONTENT),
+        static_archives=_holding(_COMMITTED_CONTENT),
+    )
+    assert (generation.status, generation.detail) == (
+        cm.WARN,
+        "production's last poll read its schedule as behind NJ Transit's publication "
+        f"({_INCIDENT_COUNTS}), but {_ANOTHER_GENERATION}",
+    )
+    publication = _schedule_line(
+        _fresh(51),
+        own=read,
+        njt_feeds=_njt_feeds(37, 37),
+        static_archives=_holding(_COMMITTED_CONTENT),
+        content=_COMMITTED_CONTENT,
+    )
+    assert (publication.status, publication.detail) == (
+        cm.WARN,
+        "production's last poll read its schedule as behind NJ Transit's publication "
+        f"({_INCIDENT_COUNTS}), but production holds the publication this run downloaded "
+        "(content 04e33689746a6607), so the two reads differ by the feed's own movement "
+        "between them and a redeploy would load the schedule production already holds: "
+        "licensing nothing",
+    )
+    disagrees = _schedule_line(_fresh(45, 41), own=read, njt_feeds=_njt_feeds(44, 40))
+    assert (disagrees.status, disagrees.detail) == (
+        cm.WARN,
+        "NJ Transit's realtime feed disagrees with its own schedule, so a redeploy would "
+        "load one that disagrees too: 40 of 44 checked trips contradict the schedule's train "
+        "number (45 joined, 0 with no identity, 0 repeated); 41 of 45 against the schedule "
+        "this run downloaded",
+    )
+    thin = _schedule_line(_fresh(4), own=read, njt_feeds=_njt_feeds(37, 37))
+    assert (thin.status, thin.detail) == (
+        cm.WARN,
+        "37 of 37 checked trips contradict the schedule's train number (38 joined, 0 with no "
+        "identity, 0 repeated); this run has nothing to set beside it (its own decode checked "
+        "4 of 7 joined), so it cannot say whether production's schedule is behind or NJ "
+        "Transit disagrees with itself",
+    )
+
+
+def _production_results(own):
+    """Every production line check_production reads off a production behind by 5 of 10,
+    refreshed, beside this run's clean decode of 5 and its witness read `own`, as run_all
+    hands them to the alarm."""
+    return cm.check_production(
+        _healthy_prod(njt_feeds=_FIVE_OF_TEN, static_archives=_refreshed()),
+        NO_SLEEP,
+        1000.0,
+        _PROD_BASE,
+        upstream_njt_identity=cm.njt_feed.IdentityReport(5, 5, []),
+        upstream_njt_witness=own,
+        upstream_njt_downloaded_at=_DOWNLOADED_AT,
+    )
+
+
+def test_ruling_j_leaves_the_alarm_as_it_was():
+    """Ruling J changes what the FAIL licenses and nothing the alarm reads: the line is a FAIL
+    with the licence or without it, so the run's FAIL count, the push's hand-off and the job
+    summary's alarm line are the same either way, the detail aside."""
+    licensed = _production_results(_decode_of_five(0))
+    unlicensed = _production_results(_decode_of_five(5))
+    for results, licence in (
+        (licensed, "this FAIL licenses the README's Redeploy"),
+        (unlicensed, "this FAIL licenses nothing"),
+    ):
+        verdict = cm.upstream_only(results, None, {}, 1000.0)
+        body = json.loads(cm.push_file_body(results, verdict))
+        assert [r.name for r in results if r.status == cm.FAIL] == ["production:njt-schedule"]
+        assert cm.alarm_line(results, verdict) == "Alarm: loud, a high-priority push: 1 FAIL\n"
+        assert body["counts"] == {"fail": 1, "warn": 1, "checks": 11}
+        assert [fail["name"] for fail in body["fails"]] == ["production:njt-schedule"]
+        assert licence in body["fails"][0]["detail"]
 
 
 # Two content digests the committed fixtures give, as archive_content_digest computes them:

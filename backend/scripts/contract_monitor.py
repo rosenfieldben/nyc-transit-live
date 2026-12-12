@@ -4280,7 +4280,9 @@ def _check_production_njt_schedule(
     FAILs, and ruling 1's licence for the Redeploy could not be issued for the shape the
     witnesses were built to see. The witness arm reads production's MISS and stop counts as
     the mismatch arm reads its mismatch count, row for row, and its FAIL licenses the
-    Redeploy as the mismatch arm's does.
+    Redeploy as the mismatch arm's does: each only onto a download this run vouches for
+    (_interlock_would_hold, _cannot_vouch; Claude's fourth pass on PR #165, rulings I and
+    J), which is why this run's own witness read is handed to both.
 
     NO HOLD OF ITS OWN, as the mismatch arm has none: it sets one reading beside another
     made in the same minutes. A FAIL read in the minute before production's own check
@@ -4303,7 +4305,7 @@ def _check_production_njt_schedule(
     moved, and what failed is the rider's side: the last-stop names the stop witness marks
     were not withheld. Production's counts are published for the second, so the witness arm
     reads them."""
-    result = _judge_production_njt_schedule(data, fresh, refused, downloaded_at, content)
+    result = _judge_production_njt_schedule(data, fresh, refused, downloaded_at, content, own)
     witnesses = _judge_production_witnesses(
         data, fresh, own, refused, downloaded_at, own_fault, content
     )
@@ -4453,13 +4455,11 @@ def _judge_production_witnesses(
       * this run under, and production holding the very publication this run downloaded
         (_one_publication, Claude's second pass on PR #165, item 2): WARN, licensing
         nothing, since the two reads differ by the feed's own movement between them;
-      * this run under, and the app's interlock holding this run's download back from
-        production (_interlock_would_hold, item 1: njt_feed.interlock_holds_back with
-        production's last decode as the live side and this run's as the candidate, asked at
-        its strictest, live_missed 0, by ruling E): WARN, licensing nothing, saying so with
-        this run's missed alone, since a Redeploy would load the publication the worker
-        keeps out. Where production's checked and number_mismatches are not two counts the
-        rule cannot be asked, and that is a WARN too;
+      * this run under, and the app's interlock holding this run's download back beside
+        production read at its strongest (_interlock_would_hold, item 1, ruling E and
+        Claude's fourth pass on PR #165, ruling I): WARN, licensing nothing, saying so with
+        this run's missed alone, since this run cannot vouch that the app would take the
+        download;
       * this run under: FAIL, "the refresh did not take", naming the witness, both sides'
         counts and what the refresh last did (_refresh_did_not_take, or the old words
         against a production publishing none), licensing the README's Redeploy, with
@@ -4470,21 +4470,24 @@ def _judge_production_witnesses(
     Claude, production one stop id short of the committed schedule (86 joined, 86 checked, 0
     mismatches, 0 missed, 42 trips at the absent id) beside downloads restoring the stop and
     lacking 0, 1, 2, 3 or 81 of the feed's trip ids read FAIL five times, while the worker
-    held the last two back; now the last two are WARN. THE RULE IS ASKED AT ITS STRICTEST
-    (Claude's third pass on PR #165, item 2, ruling E on the third review round's F2):
-    live_missed 0, not production's missed, which is of another trip-update body than this
-    run's. Asked with it, a train missing from both schedules that ran in one body and not
-    the other moved this arm's difference and not the worker's: production 6 beside this
-    run's 8 read FAIL where the worker, on either body (0 beside 8, 6 beside 14), held the
-    download back. Now production in step, this run missing three or more that are not
-    ADDED is the WARN, whatever production missed, and its words give this run's count
-    alone. Its cost, pinned as one: the same four trains missing from both schedules in
-    both bodies (4 beside 4) is a WARN where the worker would promote. The two decodes are
-    still of two bodies, so the worker on its own may hold back a download this run's body
-    passes; the runbook's third and fourth void clauses (a hold on record, a refresh still
-    reaching NJ Transit) leave that to the worker's own next check. The MISS witness's own
-    read is ruling B's (item 6, at `reads`), and it stands beside ruling E: a download that
-    loses one or two trip ids on a clean decode still licenses.
+    held the last two back; now the last two are WARN.
+
+    PRODUCTION'S SIDE IS READ AT ITS STRONGEST THROUGHOUT (Claude's fourth pass on PR #165,
+    ruling I, completing ruling E). Ruling E set production's missed to 0, since it is of
+    another trip-update body than this run's; ruling I does the same for its checked and
+    number_mismatches, which are of that body too. The rule is asked with the live side as
+    this run's own decode has it at its best: this run's checked, no mismatch, no miss. So
+    the witness arm never licenses a download whose own decode misses three or more that
+    are not ADDED, whatever production's counts read: ruling B's rule for the MISS witness
+    (`reads` below) is the stop witness's too. Read off production, a production behind or
+    unable to judge was a live side the rule holds nothing back from, and this run's three
+    misses beside it licensed a Redeploy onto a download this run could not vouch for (the
+    review's first case: production 4 checked, this run 5 of 8 with 3 missed). TWO COSTS,
+    each pinned as one: the same four trains missing from both schedules in both bodies (4
+    beside 4, ruling E's), and a production that checks none (86 of 90 missed) beside this
+    run's 3 (ruling I's), are each a WARN where the worker, reading one body, would
+    promote. The runbook's third and fourth void clauses (a hold on record, a refresh
+    working) leave what the worker holds back on its own body to its own next check.
 
     Each row is one clause naming every witness that reads so; the arm's verdict is the
     worst of them. A fault in this run's own witness read never crashes the run."""
@@ -4540,8 +4543,9 @@ def _judge_production_witnesses(
         # that download starts no MISS run and cannot meet the code. So this run at three or
         # more is NJ Transit at odds with itself (WARN); at two or fewer, with production past
         # the code, it can license. And where the stop witness is the one under, the
-        # interlock, asked below at its strictest (ruling E), withholds the licence wherever
-        # this run misses three or more, whatever production missed.
+        # interlock, asked below beside production at its strongest (rulings E and I),
+        # withholds the licence wherever this run misses three or more, whatever
+        # production's counts read.
         "miss": _OWN_PAST if own.missed >= njt_feed.MISS_RUN_MIN else _OWN_UNDER,
         "stop": _own_stop_read(own),
     }
@@ -4566,10 +4570,9 @@ def _judge_production_witnesses(
         )
     # THE ROWS THAT TURN THIS ARM'S FAIL INTO A WARN, in item 2's order (Claude's second pass on
     # PR #165), the first that applies naming itself; each licenses nothing. The interlock is
-    # asked last, of production's last decode as the live side and this run's as the
-    # candidate, at its strictest (ruling E, the docstring's): production's missed is of
-    # another body, so it is not set against this run's.
-    holds = _interlock_would_hold(data, fresh, own) if under else False
+    # asked last, of this run's decode beside production read at its strongest (rulings E and
+    # I, the docstring's): production's counts are all of another body, so none of them is
+    # set against this run's.
     if under and refused:
         verdicts.append(WARN)
         clauses.append(
@@ -4589,25 +4592,21 @@ def _judge_production_witnesses(
             "production's last poll read its schedule as not the one NJ Transit's trains run "
             f"to, by {under}, but {_same_publication(content)}"
         )
-    elif under and holds is None:
-        verdicts.append(WARN)
-        clauses.append(
-            f"production's schedule is not the one NJ Transit's trains run to, by {under}, but "
-            "njt_feeds' checked and number_mismatches are not two counts, so the app's "
-            "interlock cannot be asked of this run's download: licensing nothing"
-        )
-    elif under and holds:
-        # This run's count alone: the rule was asked with production missing none (ruling E),
-        # so production's missed is not what held the download back and is not printed here.
-        # The decode is not behind (schedule_disagrees returned above), so its misses are what
-        # the rule held it back for.
+    elif under and _interlock_would_hold(fresh, own):
+        # This run's count alone: the rule was asked beside production at its strongest
+        # (rulings E and I), so no count of production's held the download back and none is
+        # printed here. The decode is not behind (schedule_disagrees returned above), so its
+        # misses are what the rule held it back for. The words stay true whatever
+        # production's counts read, behind or unable to judge included: they say what the
+        # interlock does beside a production in step that misses none, which is production
+        # at its strongest, and that this run cannot vouch, not that the worker would refuse.
         verdicts.append(WARN)
         clauses.append(
             f"production's schedule is not the one NJ Transit's trains run to, by {under}, but "
             f"this run's download lacks the trip ids of {own.missed} running trains not marked "
             f"ADDED, {njt_feed.MISS_RUN_MIN} or more, and the app's interlock would hold such a "
-            "download back even beside a production in step that misses none, so this run "
-            "cannot vouch that the app would take it: licensing nothing"
+            "download back beside a production in step that misses none, so this run cannot "
+            "vouch that the app would take it: licensing nothing"
         )
     elif under:
         verdicts.append(FAIL)
@@ -4627,60 +4626,76 @@ def _judge_production_witnesses(
     return _worst(verdicts), "; ".join(clauses)
 
 
-def _interlock_would_hold(
-    data: dict,
-    fresh: njt_feed.IdentityReport,
-    own: njt_feed.WitnessCounts,
-) -> bool | None:
-    """Whether the app's interlock would hold this run's download back from production
-    (Claude's second pass on PR #165, item 1): njt_feed.interlock_holds_back ITSELF, never a
-    copy of its rule, asked of production's last decode as the live side (njt_feeds' checked
-    and number_mismatches, with no train missed) and this run's own decode of its download
-    as the candidate (its checked and mismatches, and its witnesses' missed).
+def _interlock_would_hold(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessCounts) -> bool:
+    """Whether the app's interlock would hold this run's download back beside production read
+    at its strongest (Claude's fourth pass on PR #165, ruling I): njt_feed.interlock_holds_back
+    ITSELF, never a copy of its rule, asked with the live side as this run's own decode has
+    it at its best (this run's checked, no mismatch, no miss) and this run's own decode of
+    its download as the candidate (its checked and mismatches, and its witnesses' missed).
 
-    WHY THE WITNESS ARM ASKS IT. The worker promotes a download only where the rule does not
-    hold it back, and a cold start has no interlock (the README's runbook), so a licence the
-    rule contradicts sends a Redeploy onto the very publication the worker would keep out.
-    Reproduced by Claude: production one stop id short (42 trips at it, 0 missed) beside a
-    download lacking three of the feed's trip ids read FAIL, and the worker held that
-    download back.
+    ONE QUESTION, BOTH ARMS. The witness arm asks it before its FAIL (a WARN where it holds)
+    and the mismatch arm before its licence (a FAIL that licenses nothing where it holds,
+    _cannot_vouch), so the two arms license only a download this run vouches for, and by the
+    same words of the same rule.
 
-    ASKED AT ITS STRICTEST (Claude's third pass on PR #165, item 2, ruling E on the third
-    review round's F2). The worker sets the live decode's misses against the candidate's on
-    ONE trip-update body. Production's missed is of another, its last poll, so set against
-    this run's it let a train running in one body and not the other move the difference
-    (production 6 beside this run's 8 read FAIL where the worker, on either body, held the
-    download back). On this run's own body the most the worker could set against the
-    download's misses is nothing, so live_missed is 0: production in step, this run missing
-    MISS_RUN_MIN or more that are not ADDED is held back. THE COST, pinned as one: the same
-    four trains missing from both schedules in both bodies (4 beside 4) reads held back here
-    where the worker, reading one body, would promote. A WARN licenses nothing, so the cost
-    is a licence withheld while those trains run (the fourth review round's F6): the licence
-    is for a refresh that is failing, deferred or stopped (ruling F), so no promotion of the
-    worker's comes in its place either. Never a Redeploy sent onto a publication the worker
-    keeps out. The WARN's words say what holds in every case it is given, the cost's
-    included: this run cannot vouch that the app would take the download (F7).
+    WHY IT IS ASKED. The worker promotes a download only where the rule does not hold it
+    back, and a cold start has no interlock (the README's runbook), so a licence the rule
+    contradicts sends a Redeploy onto the very publication the worker would keep out.
+    Reproduced by Claude (the second pass's item 1): production one stop id short (42 trips
+    at it, 0 missed) beside a download lacking three of the feed's trip ids read FAIL, and
+    the worker held that download back.
 
-    None where production's checked and number_mismatches are not two counts (the mismatch
-    arm's own test of them): the rule cannot be asked, and a licence it might contradict is
-    not issued."""
-    health = data.get("njt_feeds")
-    checked = health.get("checked") if isinstance(health, dict) else None
-    mismatches = health.get("number_mismatches") if isinstance(health, dict) else None
-    if not (_is_count(checked) and _is_count(mismatches) and mismatches <= checked):
-        return None
+    WHY PRODUCTION'S COUNTS ARE NOT READ. The worker sets the live decode against the
+    candidate's on ONE trip-update body, and production's counts are all of another, its
+    last poll. Ruling E (Claude's third pass on PR #165, item 2) set production's missed to
+    0 for that reason; ruling I does the same for its checked and number_mismatches. Read
+    off production, a production behind or unable to judge was a live side the rule holds
+    nothing back from, so this run's three misses licensed a Redeploy beside it (the
+    review's first case: production 4 checked, this run 5 of 8 with 3 missed). On this
+    run's own body the strongest live side the worker could hold is this run's own decode
+    in step and missing none, so: this run missing MISS_RUN_MIN or more that are not ADDED
+    is held back, whatever production's counts read.
+
+    TWO COSTS, each pinned as one, both a licence withheld where the worker reading one body
+    would promote: the same four trains missing from both schedules in both bodies (4 beside
+    4, ruling E's), and a production that checks none (86 of 90 missed) beside this run's 3
+    (ruling I's). The licence is for a refresh that is failing, deferred or stopped (ruling
+    F), so no promotion of the worker's comes in its place either, and a Redeploy there is
+    Ben's recorded decision (ruling K). Never a Redeploy licensed onto a publication the
+    worker keeps out."""
     return njt_feed.interlock_holds_back(
-        live_checked=checked,
-        live_mismatches=mismatches,
-        # Not production's missed: that is of its last poll's body, not this run's, and on
-        # this run's body the most the worker could set against the download's misses is
-        # none (ruling E). Production's checked and mismatches still decide whether it is in
-        # step, which is where the rule holds anything back at all.
+        # This run's own decode at its best, not production's counts: production's are of
+        # another trip-update body (rulings E and I), and the strongest live side the worker
+        # could set against this download on this run's own body is one that checks what
+        # this run checked, contradicts none of it and misses no train.
+        live_checked=fresh.checked,
+        live_mismatches=0,
         live_missed=0,
         candidate_checked=fresh.checked,
         candidate_mismatches=fresh.counts()["number_mismatches"],
         candidate_missed=own.missed,
     )
+
+
+def _cannot_vouch(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessCounts | None) -> str | None:
+    """Why this run cannot vouch for its download, for the mismatch arm's FAIL (Claude's
+    fourth pass on PR #165, ruling J), or None where it vouches.
+
+    It vouches only where its decode is clean (the mismatch arm asks that before this) and
+    it misses fewer than three that are not ADDED, by the very question ruling I asks of the
+    witness arm (_interlock_would_hold). Where its own witnesses read nothing there is no
+    count of its misses to ask it of, so it cannot vouch either: a licence is issued only on
+    a count, never on the absence of one."""
+    if own is None:
+        return "this run's own witnesses read nothing"
+    if _interlock_would_hold(fresh, own):
+        # The decode is not behind (the mismatch arm returned a WARN where it disagrees with
+        # its own schedule), so its misses are what the rule held it back for.
+        return (
+            f"this run's download lacks the trip ids of {own.missed} running trains not marked "
+            f"ADDED, {njt_feed.MISS_RUN_MIN} or more"
+        )
+    return None
 
 
 # This run's own read of one witness, set beside production's past it.
@@ -4758,6 +4773,7 @@ def _judge_production_njt_schedule(
     refused: bool = False,
     downloaded_at: float | None = None,
     content: str | None = None,
+    own: njt_feed.WitnessCounts | None = None,
 ) -> Result:
     """Is the NJ Transit schedule the deployment holds the one its trains are running?
 
@@ -4775,14 +4791,24 @@ def _judge_production_njt_schedule(
     one in four of its checked trips contradict it. The two together say what neither does
     alone:
 
-      * production over it, this run's decode clean: production's schedule is behind NJ
-        Transit's publication, and the refresh did not take it. FAIL, naming what the
-        refresh last did (static_archives.njt's last_check, last_checked_at and
-        last_refresh_error, _refresh_did_not_take), and that FAIL is what licenses the
-        README's Redeploy (the design's 4.10). Against a production that publishes no
-        refresh fields, a release before Release 2, it keeps the words it had: redeploy.
-        Either FAIL ends with the two instants ruling 1's void clause is read from
-        (_licence_times; Claude's pass on PR #165, item 5).
+      * production over it, this run's decode clean, and this run vouching for its
+        download: production's schedule is behind NJ Transit's publication, and the
+        refresh did not take it. FAIL, naming what the refresh last did
+        (static_archives.njt's last_check, last_checked_at and last_refresh_error,
+        _refresh_did_not_take), and that FAIL is what licenses the README's Redeploy (the
+        design's 4.10). Against a production that publishes no refresh fields, a release
+        before Release 2, it keeps the words it had: redeploy. Either FAIL ends with the two
+        instants ruling 1's void clause is read from (_licence_times; Claude's pass on PR
+        #165, item 5).
+      * that FAIL's case, with this run unable to vouch for its download (_cannot_vouch:
+        its own witnesses read nothing, or it misses three or more that are not ADDED, by
+        the question ruling I asks of the witness arm; Claude's fourth pass on PR #165,
+        ruling J): still FAIL, since production is behind and that alarm stays loud, but
+        its last clause is not the licence. It says this FAIL licenses nothing and why, and
+        that a Redeploy would be Ben's recorded decision (ruling K); the old words'
+        "redeploy" goes with the licence. The two instants and two contents still print:
+        a Redeploy Ben decides on reads clauses 1 and 2 as a licensed one does, and his
+        record in the ledger names the run and its values.
       * that FAIL's case, with production's counts decoded under another generation than
         the one it now holds (_counts_of_another_generation, the second review round's F8):
         WARN, licensing nothing, since the counts describe a schedule it no longer holds.
@@ -4813,10 +4839,11 @@ def _judge_production_njt_schedule(
     THE ROWS THAT TURN THE LICENSING FAIL INTO A WARN are asked in one order (Claude's second
     pass on PR #165, item 2), the first that applies naming itself: the app's gate refuses
     the download, production's counts are of another generation, one publication on both
-    sides. The witness arm asks a fourth, the app's interlock (item 1); this arm need not,
-    and a test says why: its FAIL needs production behind, and the interlock holds nothing
-    back from a live generation that is behind. Every licensing FAIL ends with the two
-    instants and the two contents (_licence_times).
+    sides. The witness arm asks a fourth, the app's interlock (item 1), as a WARN. This arm
+    asks the same question after them (ruling J), not as a WARN, since its FAIL needs
+    production behind and that alarm stays loud, but to decide whether the FAIL carries the
+    licence. Every FAIL of this arm ends with the two instants and the two contents
+    (_licence_times).
 
     NO HOLD OF ITS OWN. The app waits ten minutes before its /healthz code, because it has
     nothing to compare against and upstream's two surfaces do not move at one instant; this
@@ -4889,11 +4916,13 @@ def _judge_production_njt_schedule(
             f"{summary}; this run has nothing to set beside it ({why}), so it cannot say "
             "whether production's schedule is behind or NJ Transit disagrees with itself",
         )
-    own = fresh.counts()
+    # Named apart from `own`, this run's witness read, which ruling J's licence reads below.
+    decoded = fresh.counts()
     beside = (
-        f"{own['number_mismatches']} of {own['checked']} against the schedule this run downloaded"
+        f"{decoded['number_mismatches']} of {decoded['checked']} against the schedule this run "
+        "downloaded"
     )
-    if njt_feed.schedule_disagrees(own["number_mismatches"], own["checked"]):
+    if njt_feed.schedule_disagrees(decoded["number_mismatches"], decoded["checked"]):
         return Result(
             name,
             WARN,
@@ -4922,12 +4951,31 @@ def _judge_production_njt_schedule(
             "production's last poll read its schedule as behind NJ Transit's publication "
             f"({summary}; {beside}), but {_same_publication(content)}",
         )
-    # NO INTERLOCK ROW HERE (Claude's second pass on PR #165, item 1 (c)): this FAIL needs
-    # production behind (schedule_behind above), and the interlock holds nothing back from a
-    # live generation that is behind (njt_feed.interlock_holds_back, Step 1's rule), so asked
-    # here it would read False whatever either side missed.
+    # NO INTERLOCK ROW HERE, AND STILL THE INTERLOCK'S QUESTION (Claude's fourth pass on PR
+    # #165, ruling J). This FAIL needs production behind, so it stays a FAIL: the alarm is
+    # loud whatever this run's download is. But it licenses only a download this run vouches
+    # for, by the question ruling I asks of the witness arm (_interlock_would_hold): asked
+    # of production's own counts the rule held nothing back from a live generation that is
+    # behind, so this run's three or more misses licensed a Redeploy onto a download this run
+    # could not vouch for (the review's second case: 5 of 10 beside a decode missing 5).
     took = _refresh_did_not_take(data)
     times = _licence_times(data, downloaded_at, content)
+    unvouched = _cannot_vouch(fresh, own)
+    if unvouched is not None:
+        # The same no-licence clause in either opening: a production with no refresh fields
+        # keeps its old opening, but not its "redeploy", which was its licence.
+        opening = (
+            "production's schedule is behind NJ Transit's publication"
+            if took is None
+            else "the refresh did not take: production's schedule is behind NJ Transit's "
+            f"publication, and {took}"
+        )
+        return Result(
+            name,
+            FAIL,
+            f"{opening}; this FAIL licenses nothing: {unvouched}, so by the README's runbook "
+            f"a Redeploy would be Ben's recorded decision ({summary}; {beside}); {times}",
+        )
     if took is None:
         return Result(
             name,
@@ -5001,8 +5049,10 @@ def _utc_second(value: object, *, up: bool = False) -> str | None:
 
 def _licence_times(data: dict, downloaded_at: float | None, content: str | None = None) -> str:
     """The two instants ruling 1's void clause is read from, for every FAIL on
-    production:njt-schedule that licenses the Redeploy (Claude's pass on PR #165, item 5):
-    when this run's NJ Transit download completed, and production's
+    production:njt-schedule that licenses the Redeploy (Claude's pass on PR #165, item 5),
+    and for the mismatch arm's FAIL that licenses nothing (Claude's fourth pass on PR #165,
+    ruling J), whose Redeploy, if Ben decides on one, reads the same clauses and records the
+    same values: when this run's NJ Transit download completed, and production's
     static_archives.njt.generation.promoted_at, each UTC to the second. A promotion later
     than the download is one the run did not see, and voids the licence (the README's
     runbook). Production's is "not published" where the payload carries none (no entry, no

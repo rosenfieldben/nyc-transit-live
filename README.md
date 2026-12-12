@@ -1225,16 +1225,21 @@ values read and the choice are recorded in that merge's pull request.
 
 **The Redeploy for NJ Transit's refresh** (Railway's Redeploy, not Restart, whose keeping of
 the data directory is not measured) is licensed by one thing: the newest scheduled monitor
-run's `FAIL` on `production:njt-schedule`, which shows that the run's own download succeeded,
-that the app's gate accepted it, and that the trains decode clean against it while production's
-do not: their train numbers in step where production's contradict its schedule, or, by the
-line's second arm, a MISS or stop witness under its trigger where production's is past its
-threshold. It shows too that production does not hold the publication the run downloaded and,
-by the second arm, that the app's interlock would not hold that download back: either is a
-`WARN` instead. The second is the worker's rule asked at its strictest, of this run's decode
-beside a production that misses no train, since production's misses are counted on another
-trip-update body than this run's (Claude's third pass on PR #165, item 2, ruling E). Not by
-`last_check`, and not by judgment alone. The `FAIL` prints the two values the second clause
+run's `FAIL` on `production:njt-schedule` that carries "this FAIL licenses the README's
+Redeploy". A `FAIL` that does not carry it licenses nothing and says why, and a Redeploy then
+is Ben's recorded decision. The licensing `FAIL` shows that the run's own download
+succeeded, that the app's gate accepted it, and that the trains decode clean against it while
+production's do not: their train numbers in step where production's contradict its schedule,
+or, by the line's second arm, a MISS or stop witness under its trigger where production's is
+past its threshold. It shows too that production does not hold the publication the run
+downloaded, and that the run vouches for its download: its own decode misses fewer than three
+running trains that are not ADDED, so the app's interlock would not hold that download back
+even beside a production in step that misses none. Production is read at its strongest there,
+whatever its counts read, since they are of another trip-update body than this run's (Claude's
+fourth pass on PR #165, rulings I and J, completing ruling E). Where production holds that
+publication, or the second arm's run cannot vouch, the line is a `WARN`; where the first arm's
+run cannot vouch, the line stays a `FAIL`, production being behind, and says "this FAIL
+licenses nothing". Not by `last_check`. The `FAIL` prints the two values the second clause
 below is read from: when that run's NJ Transit download completed (UTC, to the second) and,
 beside it, production's `static_archives.njt.generation.promoted_at`. After the two instants
 the `FAIL` prints two contents: the first 16 hex digits of that run's download's content
@@ -1253,32 +1258,38 @@ Redeploy. The licence is void where any of these four holds:
 2. `static_archives.njt.generation.promoted_at` is later than the download time the `FAIL`
    prints: production promoted after that run's download completed (the refresh took a
    publication), whether the `FAIL` printed it or the read before the Redeploy finds it.
-3. A hold is on record: `static_archives.njt.held_back_content` is not null, whatever its
-   content and whenever it began. Two exceptions, each a case where the worker's own next
-   check promotes what it holds: production's last decode is behind
-   (`njt_feeds.number_mismatches` 5 or more and a quarter or more of `njt_feeds.checked`); or
-   it cannot judge (`njt_feeds.checked` a number under 5; null, a failed poll, is no reading,
-   and the exception does not apply) and the hold began a period or more before
-   the read (`held_back_since` at least one timer period, `NJT_REFRESH_PERIOD_S`, 6 h by
-   default, before the read's own instant).
-4. The refresh is reaching NJ Transit: `last_check` reads `unchanged`, `promoted`,
-   `held_back` or `refused`, and `next_check_at` is not more than ten minutes past, read
-   against the read's own instant. Then the cure is that check, at most an hour away while the
-   evidence holds, which judges what NJ Transit serves with one body and the interlock. The
-   licence stands only where `last_check` reads `failed` or `deferred`, or `next_check_at` is
-   more than ten minutes past with no check since (the worker has stopped). A `last_check`
-   of `failed` for NJ Transit's usage limit (`last_refresh_error` reads "NJ Transit getGTFS
-   usage limit reached") is condition 5's refusal: the Redeploy waits.
+3. A hold is on record: `static_archives.njt.held_back_content` is not null. Whatever its
+   content, whenever it began, whatever production's last poll reads.
+4. The refresh is working, and its next check is the cure: `last_check` reads `unchanged`,
+   `promoted`, `held_back` or `refused`; or it reads `failed` and `refresh_failing` does not
+   name `failures` (fewer than three in a row: its own retry comes first). Wait for the check
+   at `next_check_at`. The licence stands only where the refresh is failing (`last_check`
+   reads `failed` and `refresh_failing` names `failures`), deferred (`last_check` reads
+   `deferred`), or stopped (`next_check_at` more than ten minutes past with no check
+   since). A `last_check` of `failed` for NJ Transit's usage limit (`last_refresh_error`
+   reads "NJ Transit getGTFS usage limit reached") is condition 5's refusal: the Redeploy
+   waits.
+
+So the read before the Redeploy is four clauses with no exception and no count.
 
 Conditions 4 and 5 of the read before a deploy still apply, where the four clauses above
 stand in for its first three: under a mint hold it waits for the hold's end unless Ben
 decides otherwise. A held-back check alone ("the trains are not on this publication yet") is
 never the case: a Redeploy would load the very publication the interlock is keeping out. It
 costs about half a minute to two minutes to the first promotion and one cold mint.
-**Record it** in a day-one record in the ledger
+
+Where a clause voids the licence and the refresh is not curing itself
+(`static-refresh-failing` is named, or the refresh is deferred or stopped), a Redeploy is
+Ben's recorded decision: never a session's, and never read off the runbook (Claude's fourth
+pass on PR #165, ruling K). Two shapes have been found so far: a hold on record under a
+refresh that cannot check; and a refusal repeating at every check, a framing refusal a cold
+start would accept among them. Conditions 4 and 5 of the read before a deploy apply to it too.
+
+**Record it**, a licensed Redeploy or Ben's decision, in a day-one record in the ledger
 (`docs/reviews/audit-2026-10-12.md`) that opens the deploy's docs-only close-out branch: the
-licensing run (its number, databaseId and `created_at`), the values read, and the choice. A
-Redeploy has no pull request; "that merge's pull request" is a deploying merge's place only.
+run (its number, databaseId and `created_at`) and whether its `FAIL` carried the licence, the
+values read, and the choice. A Redeploy has no pull request; "that merge's pull request" is a
+deploying merge's place only.
 
 **For another archive** (the subway, the railroads, PATH, the ferry, the bus index), which a
 running process does not refresh until the design's Step 4: if its publication is good and
@@ -1626,9 +1637,16 @@ request and no mint, is clean: fewer than one in four of its checked trips contr
 Production over it and this run clean is a `FAIL`, "the refresh did not take: production's
 schedule is behind NJ Transit's publication", naming what production's refresh last did
 (`static_archives.njt`'s `last_check`, `last_checked_at` and `last_refresh_error`) and
-saying that this `FAIL` licenses the runbook's Redeploy (Release 2, Step 2). Against a
+saying that this `FAIL` licenses the runbook's Redeploy (Release 2, Step 2), where this run
+vouches for its download: its own witnesses read it, missing fewer than three running trains
+that are not ADDED, by the question the second arm asks below (Claude's fourth pass on
+PR #165, ruling J). Where this run cannot vouch the line is still a `FAIL`, since production is
+behind and that alarm stays loud, but in place of the licence it says "this FAIL licenses
+nothing", why (this run's count, or witnesses that read nothing), and that a Redeploy would
+be Ben's recorded decision; the two instants and two contents still print. Against a
 production that publishes no refresh fields, a release before Release 2, it keeps its old
-words, "production's schedule is behind NJ Transit's publication: redeploy". This run not
+words, "production's schedule is behind NJ Transit's publication: redeploy", and where this
+run cannot vouch drops the "redeploy" for the same clause. This run not
 clean either is a `WARN`: NJ Transit's realtime feed and its own schedule endpoint disagree,
 as run 445 caught them doing on 2026-11-10, and a redeploy would load a schedule that
 disagrees too. Production over it on
@@ -1658,21 +1676,25 @@ and under a quarter of at least one measured pair fast) is a `FAIL`, "the refres
 take", naming the witness, both sides' counts and what the refresh last did, and it licenses
 the Redeploy as the first arm's `FAIL` does, except where the app's own interlock would hold
 this run's download back (Claude's second pass on PR #165, item 1). Before any `FAIL` the arm
-asks the worker's rule itself, at its strictest (Claude's third pass on PR #165, item 2, ruling
-E): production's last decode as the live side by its `njt_feeds` `checked` and
-`number_mismatches`, with no train missed, and this run's as the candidate. Production's
-`missed` is of another trip-update body, its last poll, and on this run's own body the most
-the worker could set against the download's misses is nothing. So, production in step, this
-run missing three or more running trains that are not ADDED is a `WARN` that licenses nothing
-and gives this run's `missed` alone, whatever production's reads. That has a cost, pinned as
-one: the same four trains missing from both schedules and running in both bodies (4 beside 4)
-is a `WARN` where the worker, reading one body, would promote; a `WARN` licenses nothing, so
-the cost is a licence withheld while those trains run, and since the licence is for a refresh
-that is failing, deferred or stopped, no promotion of the worker's comes in its place either. The two decodes are still of two bodies, so the worker on
-its own may hold back a download this run's body passes; the runbook's third and fourth void
-clauses, a hold on record and a refresh still reaching NJ Transit, leave that to the worker's
-own next check. The first arm need not ask it: its `FAIL` needs production behind, and the
-interlock holds nothing back from a live generation that is behind. Both sides past is a `WARN` (NJ Transit at odds with itself), and so
+asks the worker's rule itself, with production read at its strongest throughout (Claude's
+third pass on PR #165, item 2, ruling E, and Claude's fourth pass on PR #165, ruling I): the
+live side is this run's own decode at its best, its `checked` with no mismatch and no train
+missed, and the candidate is this run's decode as it is. Production's counts, its `missed`,
+`checked` and `number_mismatches` alike, are of another trip-update body, its last poll, and
+on this run's own body the strongest live side the worker could hold is one in step that
+misses none. So this run missing three or more running trains that are not ADDED is a `WARN`
+that licenses nothing and gives this run's `missed` alone, whatever production's counts read:
+ruling B's rule for the MISS witness is the stop witness's too. That has two costs, each
+pinned as one, each a `WARN` where the worker, reading one body, would promote: the same four
+trains missing from both schedules and running in both bodies (4 beside 4), and a production
+that checks none (86 of 90 missed) beside this run's 3. A `WARN` licenses nothing, so each
+cost is a licence withheld, and since the licence is for a refresh that is failing, deferred
+or stopped, no promotion of the worker's comes in its place either. The two decodes are still
+of two bodies, so the worker on its own may hold back a download this run's body passes; the
+runbook's third and fourth void clauses, a hold on record and a refresh working, leave that to
+the worker's own next check. The first arm asks the same question before its licence (ruling
+J): its `FAIL` needs production behind and stays a `FAIL`, but licenses only a download this
+run vouches for. Both sides past is a `WARN` (NJ Transit at odds with itself), and so
 are a download the app's gate refuses and a run with nothing to set beside it, which includes a
 stop witness of this run's that cannot say (a trip at an absent stop id, no measured pair, or a
 quarter or more on fewer than five fast pairs) and witnesses of this run's that could not read

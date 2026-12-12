@@ -31,6 +31,7 @@ import importlib.util
 import io
 import json
 import math
+import re
 import socket
 import sys
 import time
@@ -1329,11 +1330,12 @@ async def test_stations_whose_ids_are_exchanged_are_promoted_as_owed(njt_world, 
     assert await _rows_off_their_trips_schedule(njt_world, exchanged) == (11, 12)
 
 
-# RULING P (Claude's seventh pass on PR #165, on the seventh review round's F2): the stop arm
-# weighs what the candidate restores, a call against a train, one for one. Stop 46 is the one
-# stop of the committed capture that a single running trip calls at (2131345), so a candidate
-# renumbering it leaves 1 call at a stop id it lacks; a live schedule with trip ids renamed
-# misses those trains, and a candidate that carries them restores them.
+# RULING R (Claude's eighth pass on PR #165, which withdrew ruling P): the stop arm is ruling
+# N's comparison again, so one call more at a stop id the candidate lacks holds it whatever
+# trains it restores or corrects. Stop 46 is the one stop of the committed capture that a
+# single running trip calls at (2131345), so a candidate renumbering it leaves 1 call at a
+# stop id it lacks; a live schedule with trip ids renamed misses those trains, and a
+# candidate that carries them restores them.
 
 
 def _first_running(count: int) -> set[str]:
@@ -1386,24 +1388,25 @@ _STOP_46_SHORT = {
 
 
 @pytest.mark.parametrize(("restored", "live_checked"), [(1, 85), (4, 82), (8, 78)])
-async def test_a_candidate_that_restores_a_train_for_each_call_it_adds_is_promoted(
+async def test_a_candidate_that_restores_trains_and_leaves_one_call_is_held(
     njt_world, tmp_path, restored, live_checked
 ):
-    """RULING P, THE SEVENTH REVIEW ROUND'S F2 CLOSED (Claude's seventh pass on PR #165, which
-    reproduced it through this path). The live schedule with 4 of the capture's trip ids
-    renamed misses 4 trains and leaves 0 calls at an absent stop id; the replacement misses
-    none and leaves 1 call (stop 46). Ruling N held it for the call, with no bound and
-    nothing named (4 missed is under the code's five), where `main` takes it at its timer.
-    Ruling P weighs the call against the 4 trains restored, and promotes it; so with 8
-    restored (8 of 90, under the code's tenth), and with 1, a call and a train weighed one
-    for one."""
+    """RULING R (c), THE SEVENTH REVIEW ROUND'S F2 AS RULING N'S THIRD TRADE. The live
+    schedule with the capture's first trip ids renamed misses those trains and leaves 0 calls
+    at an absent stop id; the replacement misses none and leaves 1 call (stop 46). It is
+    held, a judged hold with no bound (ruling O), for as long as the feed makes the call: a
+    train restored is no row riders gain
+    (test_four_trains_restored_or_corrected_change_no_row_riders_see) and the call lost is a
+    board row (test_a_call_lost_is_a_board_row). The misses stay under the code's five, and 8
+    under its tenth of 90, so nothing is named: a judged hold that lasts, named, is owed to
+    the alarms branch. Ruling P promoted these; `main` takes them at its timer."""
     outcome, record, kept = await _checked_beside(
         njt_world,
         tmp_path,
         _trips_renamed(members(), _first_running(restored)),
         _renumbered(members(), "46", "9046"),
     )
-    assert (outcome, kept) == ("promoted", False)
+    assert (outcome, kept) == ("held_back", True)
     assert record.interlock_counts == {
         "trip_updates": 112,
         "live": {**_IN_STEP, "joined": live_checked, "checked": live_checked, "missed": restored},
@@ -1412,12 +1415,11 @@ async def test_a_candidate_that_restores_a_train_for_each_call_it_adds_is_promot
 
 
 async def test_a_candidate_that_restores_no_train_is_held_by_its_one_call(njt_world, live):
-    """RULING P (c), ITS SECOND NAMED POINT: a candidate that restores no train is weighed
-    against none, so one call at a stop id only the live schedule has still holds it, for as
-    long as the feed makes it, a judged hold having no bound (ruling O). Nothing measured says
-    it is better, and it is no worse for riders than the schedule held. A judged hold that
-    lasts, named, is owed to the alarms branch (Known gaps at merge); the hold kept as the
-    calls at Hoboken thin to one is the same point by another road
+    """RULING N'S THIRD TRADE, as ruling R (c) has it: one call at a stop id only the live
+    schedule has holds a candidate back for as long as the feed makes it, a judged hold having
+    no bound (ruling O), as `main`'s own judged holds have none. A judged hold that lasts,
+    named, is owed to the alarms branch (Known gaps at merge); the hold kept as the calls at
+    Hoboken thin to one is the same trade by another road
     (test_a_stop_arm_hold_is_kept_when_the_calls_at_the_lost_stop_thin_to_four_and_one)."""
     keep_body(njt_world, TU, TU_NOW)
     record = static_refresh.ArchiveRefresh()
@@ -1431,24 +1433,21 @@ async def test_a_candidate_that_restores_no_train_is_held_by_its_one_call(njt_wo
     }
 
 
-@pytest.mark.parametrize(
-    ("restored", "live_checked", "outcome"),
-    [(4, 82, "held_back"), (35, 51, "held_back"), (36, 50, "promoted")],
-)
-async def test_hobokens_36_calls_are_weighed_against_the_trains_the_candidate_restores(
-    njt_world, tmp_path, restored, live_checked, outcome
+@pytest.mark.parametrize(("restored", "live_checked"), [(4, 82), (35, 51), (36, 50)])
+async def test_hobokens_36_calls_hold_a_candidate_whatever_trains_it_restores(
+    njt_world, tmp_path, restored, live_checked
 ):
-    """RULING P (c), ITS FIRST NAMED POINT, a call and a train weighed one for one: Hoboken's
-    63 renumbered in the candidate (36 calls at a stop id it lacks) beside a live schedule
-    that misses trains the candidate carries. Restoring 4 or 35 is fewer than the 36 calls,
-    so it is held; restoring 36 is as many, so it is promoted."""
-    checked, record, kept = await _checked_beside(
+    """RULING R: Hoboken's 63 renumbered in the candidate (36 calls at a stop id it lacks)
+    beside a live schedule that misses trains the candidate carries, 4, 35 or 36 of them:
+    held each, the calls weighed against nothing (ruling P promoted it at 36, a call and a
+    train weighed one for one)."""
+    outcome, record, kept = await _checked_beside(
         njt_world,
         tmp_path,
         _trips_renamed(members(), _first_running(restored)),
         _hoboken_renumbered(),
     )
-    assert (checked, kept) == (outcome, outcome == "held_back")
+    assert (outcome, kept) == ("held_back", True)
     assert record.interlock_counts == {
         "trip_updates": 112,
         "live": {**_IN_STEP, "joined": live_checked, "checked": live_checked, "missed": restored},
@@ -1457,11 +1456,8 @@ async def test_hobokens_36_calls_are_weighed_against_the_trains_the_candidate_re
 
 
 async def test_a_candidate_that_misses_two_more_and_leaves_one_call_is_held(njt_world, tmp_path):
-    """RULING P: a candidate that misses more restores none, so its call is weighed against
-    none and holds it; the MISS arm alone, 2 more, is under its margin of three and would
-    pass it. It is held with the larger of 0 or without it (1 is more than -2 too): the rule's
-    own table pins the larger of 0, on equal calls and on none (the eighth review round's
-    triage)."""
+    """Ruling N's comparison: one call more holds a candidate whatever it misses; the MISS arm
+    alone, 2 more, is under its margin of three and would pass it."""
     outcome, record, kept = await _checked_beside(
         njt_world,
         tmp_path,
@@ -1476,43 +1472,12 @@ async def test_a_candidate_that_misses_two_more_and_leaves_one_call_is_held(njt_
     }
 
 
-async def test_the_trains_restored_are_net_of_the_candidates_own_misses(njt_world, tmp_path):
-    """RULING P, RESTORED NET OF THE CANDIDATE'S OWN MISSES ("live missed less candidate
-    missed"): both schedules miss trains. The live schedule lacks the capture's first 4; the
-    candidate carries those, lacks the next 2, and has Hackettstown's 54 renumbered (4 calls
-    at a stop id it lacks). It restores 2 trains on balance, fewer than its 4 calls, so it is
-    held; counted by the live side's misses alone (4) it would be promoted."""
-    first_four = _first_running(4)
-    next_two = _first_running(6) - first_four
-    outcome, record, kept = await _checked_beside(
-        njt_world,
-        tmp_path,
-        _trips_renamed(members(), first_four),
-        _trips_renamed(_renumbered(members(), "54", "9054"), next_two),
-    )
-    assert (outcome, kept) == ("held_back", True)
-    assert record.interlock_counts == {
-        "trip_updates": 112,
-        "live": {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
-        "candidate": {
-            "joined": 84,
-            "checked": 84,
-            "number_mismatches": 0,
-            "missed": 2,
-            "absent_stop_trips": 4,
-            "absent_stop_calls": 4,
-            "measured_pairs": 1126,
-            "fast_pairs": 8,
-            "stop_past": False,
-        },
-    }
-
-
 async def test_a_candidate_that_restores_hoboken_and_misses_three_more_is_held(njt_world, tmp_path):
-    """RULING P (c), ITS THIRD NAMED POINT, ACCEPTED: the MISS arm is unchanged, so a
-    candidate that misses three more trains is held whatever calls it restores (the fourth
-    outside review's first case). The live schedule lacks Hoboken's 63 (36 calls); the
-    candidate restores it and misses 3 trains the live schedule carries."""
+    """RULING R (d), NAMED SO IT CAN BE CONTESTED: the MISS arm holds a candidate that misses
+    three more trains whatever calls it restores (the fourth outside review's first case),
+    where riders could go without rows at a stop only the candidate has. The live schedule
+    lacks Hoboken's 63 (36 calls); the candidate restores it and misses 3 trains the live
+    schedule carries."""
     outcome, record, kept = await _checked_beside(
         njt_world,
         tmp_path,
@@ -1527,10 +1492,10 @@ async def test_a_candidate_that_restores_hoboken_and_misses_three_more_is_held(n
     }
 
 
-# THE EIGHTH REVIEW ROUND (Claude's seventh pass on PR #165, over ruling P at 5190996), its
-# findings on ruling P's own terms, each pinned as built through the real check and left for
-# a ruling: what "the trains it restores" counts (`missed`, whether the trip id is there),
-# and what a train restored is worth beside a call lost.
+# THE EIGHTH REVIEW ROUND (Claude's seventh pass on PR #165, over ruling P at 5190996), each
+# finding sorted by ruling R (c): F1 is ruling N's third trade; F2 is closed by ruling P's
+# withdrawal, and its measurement, widened, is the pin of what ruling R rests on; F3 and F5
+# go with the weighing; F4 is ruling N's second trade as it stood before ruling P widened it.
 
 
 def _numbers_moved_on(parts: dict[str, bytes], trip_ids: set[str]) -> dict[str, bytes]:
@@ -1550,16 +1515,18 @@ def _numbers_moved_on(parts: dict[str, bytes], trip_ids: set[str]) -> dict[str, 
 @pytest.mark.parametrize(
     ("refuted", "outcome"), [(4, "held_back"), (21, "held_back"), (22, "promoted")]
 )
-async def test_a_candidate_correcting_trains_the_live_side_refutes_is_held_for_a_call_as_built(
+async def test_a_candidate_correcting_trains_the_live_side_refutes_is_held_for_a_call(
     njt_world, tmp_path, refuted, outcome
 ):
-    """PINNED AS BUILT, LEFT FOR A RULING (the eighth review round's F1): F2's shape with the
-    live side's trains refuted rather than missed. The live schedule carries the capture's
-    first trip ids under other train numbers, so it refutes them, under the behind rule's
-    share up to 21 of 86; the candidate corrects them and leaves 1 call (stop 46). Ruling P
-    credits only trip ids the candidate stops missing, so it restores none, and the call
-    holds it, a judged hold with no bound and nothing named, where `main`, whose candidate
-    joins as many, takes it. At 22 the live side is behind and nothing is protected."""
+    """RULING R (c), THE EIGHTH REVIEW ROUND'S F1 AS RULING N'S THIRD TRADE: the seventh
+    round's F2 with the live side's trains refuted rather than missed. The live schedule
+    carries the capture's first trip ids under other train numbers, so it refutes them, under
+    the behind rule's share up to 21 of 86; the candidate corrects them and leaves 1 call
+    (stop 46), and is held, a judged hold with no bound, whatever trains it corrects. A train
+    corrected is no row riders gain
+    (test_four_trains_restored_or_corrected_change_no_row_riders_see). At 22 the live side is
+    behind and is protected from nothing (Step 1's precedence), so all three, this tip,
+    ruling N's comparison and `main`, promote."""
     checked, record, kept = await _checked_beside(
         njt_world,
         tmp_path,
@@ -1574,123 +1541,256 @@ async def test_a_candidate_correcting_trains_the_live_side_refutes_is_held_for_a
     }
 
 
-def test_a_train_restored_reads_on_every_board_and_the_map_as_it_did_unjoined(tmp_path):
-    """THE MEASUREMENT OF THE EIGHTH REVIEW ROUND'S F2, pinned for the ruling: ruling P weighs
-    a call lost against a train restored, and on the committed capture a train restored is
-    one riders cannot see. Decoded under the committed schedule and under one lacking the
-    capture's first 4 trip ids, the 68 trains and 648 board rows are the same row for row
-    but for the `identity` mark ("unjoined"), which the page never reads: an unjoined train
-    takes its own last stop's name, the feed's number and route. The call lost is a board
-    row: under stop 46 renumbered, 647."""
-
-    def decoded(parts: dict[str, bytes], name: str):
-        generation = build(tmp_path, archive(parts), name)
-        trains, arrivals, _, _ = njt_feed.decode_njt_trip_updates(
-            TU, generation.stops, generation.trips, TU_NOW, generation.lines
-        )
-        return trains, arrivals
-
-    def unmarked(row: dict) -> dict:
-        return {key: value for key, value in row.items() if key != "identity"}
-
-    clean_trains, clean_boards = decoded(members(), "clean.zip")
-    missing_trains, missing_boards = decoded(
-        _trips_renamed(members(), _first_running(4)), "missing.zip"
-    )
-    assert [unmarked(t) for t in missing_trains] == [unmarked(t) for t in clean_trains]
-    assert {stop: [unmarked(r) for r in rows] for stop, rows in missing_boards.items()} == {
-        stop: [unmarked(r) for r in rows] for stop, rows in clean_boards.items()
-    }
-    assert (len(clean_trains), sum(len(rows) for rows in clean_boards.values())) == (68, 648)
-    # The capture's 3 ADDED trains on the map are unjoined under both; the 4 are the rest.
-    assert sum(t.get("identity") == "unjoined" for t in missing_trains) == 7
-    assert sum(t.get("identity") == "unjoined" for t in clean_trains) == 3
-    _, short_boards = decoded(_renumbered(members(), "46", "9046"), "short.zip")
-    assert sum(len(rows) for rows in short_boards.values()) == 647
-
-
-async def test_a_refuted_rejoin_counts_as_a_train_restored_as_built(njt_world, tmp_path):
-    """PINNED AS BUILT, LEFT FOR A RULING (the eighth review round's F3): `missed` asks only
-    whether the trip id is there, so a candidate that carries the 4 trip ids the live
-    schedule lacks under other trains' numbers, refuting each, is credited with 4 trains
-    restored, and they pay for 4 calls at Hackettstown's 54, renumbered: promoted, where
-    ruling N held it. The rows of those trains read alike, refuted or unjoined; `main`
-    promotes it too."""
-    four = _first_running(4)
-    outcome, record, kept = await _checked_beside(
-        njt_world,
-        tmp_path,
-        _trips_renamed(members(), four),
-        _numbers_moved_on(_renumbered(members(), "54", "9054"), four),
-    )
-    assert (outcome, kept) == ("promoted", False)
-    assert record.interlock_counts == {
-        "trip_updates": 112,
-        "live": {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
-        "candidate": {
-            "joined": 86,
-            "checked": 86,
+# The cases ruling P promoted that ruling N's comparison holds again (ruling R (c): the eighth
+# round's F3 and F5 go with the weighing, F4 is ruling N's second trade as it stood, which
+# names only a body with no call at the lost station), and the seventh pass's case of the
+# trains restored net of the candidate's own misses. Each: the live parts, the candidate's,
+# the body, and both sides' counts.
+_HELD_AGAIN = {
+    "F3, 4 refuted re-joins beside 4 calls at 54": (
+        lambda: _trips_renamed(members(), _first_running(4)),
+        lambda: _numbers_moved_on(_renumbered(members(), "54", "9054"), _first_running(4)),
+        lambda: TU,
+        {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
+        {
+            **_IN_STEP,
             "number_mismatches": 4,
-            "missed": 0,
             "absent_stop_trips": 4,
             "absent_stop_calls": 4,
             "measured_pairs": 1126,
-            "fast_pairs": 8,
-            "stop_past": False,
         },
-    }
-
-
-async def test_a_quiet_body_promotes_what_a_busy_one_holds_as_built(njt_world, tmp_path):
-    """PINNED AS BUILT, RECORDED (the eighth review round's F4): the weighing is of the body
-    the check takes, and a promotion is not undone. Hoboken's 63 renumbered beside a live
-    schedule missing 4 trains: held on the committed capture (36 calls, above), promoted on a
-    body whose calls at 63 thin to 4 trains (4 calls, 4 restored). Ruling N's second trade
-    named only the body with no call; ruling P widens it to any body whose calls number no
-    more than the trains restored. `main` promotes at its timer, whatever the hour."""
-    outcome, record, kept = await _checked_beside(
-        njt_world,
-        tmp_path,
-        _trips_renamed(members(), _first_running(4)),
-        _hoboken_renumbered(),
-        body=_calls_kept_on(TU, "63", 4),
-    )
-    assert (outcome, kept) == ("promoted", False)
-    assert record.interlock_counts == {
-        "trip_updates": 112,
-        "live": {
+    ),
+    "F4, a body with 4 calls at Hoboken": (
+        lambda: _trips_renamed(members(), _first_running(4)),
+        _hoboken_renumbered,
+        lambda: _calls_kept_on(TU, "63", 4),
+        {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4, "measured_pairs": 1098},
+        {**_HOBOKEN_SHORT, "absent_stop_trips": 4, "absent_stop_calls": 4, "stop_past": False},
+    ),
+    "F5, 2131345 restored and its call at 46 lost": (
+        lambda: _trips_renamed(members(), {"2131345"}),
+        lambda: _renumbered(members(), "46", "9046"),
+        lambda: TU,
+        {**_IN_STEP, "joined": 85, "checked": 85, "missed": 1},
+        _STOP_46_SHORT,
+    ),
+    "4 restored, 2 others missed and 4 calls at 54": (
+        lambda: _trips_renamed(members(), _first_running(4)),
+        lambda: _trips_renamed(
+            _renumbered(members(), "54", "9054"), _first_running(6) - _first_running(4)
+        ),
+        lambda: TU,
+        {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
+        {
             **_IN_STEP,
-            "joined": 82,
-            "checked": 82,
-            "missed": 4,
-            "measured_pairs": 1098,
-        },
-        "candidate": {
-            **_HOBOKEN_SHORT,
+            "joined": 84,
+            "checked": 84,
+            "missed": 2,
             "absent_stop_trips": 4,
             "absent_stop_calls": 4,
-            "stop_past": False,
+            "measured_pairs": 1126,
         },
-    }
+    ),
+}
 
 
-async def test_the_train_restored_can_be_the_one_whose_call_is_lost_as_built(njt_world, tmp_path):
-    """PINNED AS BUILT, RECORDED (the eighth review round's F5): one train is counted on both
-    sides of the weighing. The live schedule lacks 2131345's trip id, the one train calling
-    at stop 46; the candidate carries it and lacks 46. The train restored pays for its own
-    call lost: 1 beside 1, promoted, where ruling N held it, and its row at 46 goes."""
+@pytest.mark.parametrize("case", list(_HELD_AGAIN))
+async def test_the_cases_ruling_p_promoted_are_held_by_one_call_more(njt_world, tmp_path, case):
+    """RULING R (c): each case ruling P promoted by weighing calls against trains restored is
+    held again by ruling N's comparison, through the real check, one call more being one call
+    more whatever the trains."""
+    live_parts, candidate_parts, body, live_counts, candidate_counts = _HELD_AGAIN[case]
     outcome, record, kept = await _checked_beside(
-        njt_world,
-        tmp_path,
-        _trips_renamed(members(), {"2131345"}),
-        _renumbered(members(), "46", "9046"),
+        njt_world, tmp_path, live_parts(), candidate_parts(), body=body()
     )
-    assert (outcome, kept) == ("promoted", False)
+    assert (outcome, kept) == ("held_back", True)
     assert record.interlock_counts == {
         "trip_updates": 112,
-        "live": {**_IN_STEP, "joined": 85, "checked": 85, "missed": 1},
-        "candidate": _STOP_46_SHORT,
+        "live": live_counts,
+        "candidate": candidate_counts,
     }
+
+
+# THE MEASUREMENT RULING R RESTS ON (the eighth review round's F2, widened by Claude's eighth
+# pass on PR #165): what riders are served, row for row, under a schedule that restores or
+# corrects trains, beside a call lost.
+
+
+async def _riders_served(app, tmp_path, parts: dict[str, bytes], name: str):
+    """What riders are served on the committed capture under a schedule built from `parts`:
+    the trains poll's real fetch, decode, witness read and withheld names
+    (pollers._refresh_njt, _read_witnesses, withhold_names), read through the real endpoints,
+    the map's trains from /api/njt-trains and every board the poll wrote rows for from
+    /api/njt-arrivals. The poll's POST must be answered (_trains_poll_serves)."""
+    # Assigned, not patched: njt_world has patched it once (the pin of PR #130).
+    app.state.static = {"njt": build(tmp_path, archive(parts), name)}
+    await pollers._refresh_njt(app, None)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://riders") as client:
+        response = await client.get("/api/njt-trains")
+        assert response.status_code == 200, response.text
+        trains = response.json()["trains"]
+        boards = {}
+        for stop_id in sorted(app.state.njt_arrivals):
+            response = await client.get(f"/api/njt-arrivals/{stop_id}")
+            assert response.status_code == 200, response.text
+            boards[stop_id] = response.json()["arrivals"]
+    return trains, boards
+
+
+def _rows(served) -> list[tuple[str, dict]]:
+    """Every row served, with where it is served: the map's trains, then each board's rows."""
+    trains, boards = served
+    return [("map", row) for row in trains] + [
+        (stop_id, row) for stop_id in sorted(boards) for row in boards[stop_id]
+    ]
+
+
+def _unmarked(served) -> list[tuple[str, dict]]:
+    """The rows as riders read them: everything served but the `identity` mark."""
+    return [
+        (where, {key: value for key, value in row.items() if key != "identity"})
+        for where, row in _rows(served)
+    ]
+
+
+def _marks(served) -> dict[str, tuple[int, int]]:
+    """Each `identity` mark served, with how many map rows and how many board rows carry it."""
+    rows = [(where, row["identity"]) for where, row in _rows(served) if "identity" in row]
+    return {
+        mark: (
+            sum(1 for where, kind in rows if kind == mark and where == "map"),
+            sum(1 for where, kind in rows if kind == mark and where != "map"),
+        )
+        for mark in sorted({kind for _, kind in rows})
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "schedule", "marks"),
+    [
+        ("unjoined", _trips_renamed, {"unjoined": (7, 35)}),
+        ("refuted", _numbers_moved_on, {"refuted": (4, 21), "unjoined": (3, 14)}),
+    ],
+)
+async def test_four_trains_restored_or_corrected_change_no_row_riders_see(
+    njt_world, tmp_path, monkeypatch, kind, schedule, marks
+):
+    """WHAT RULING R RESTS ON, AT 4 TRAINS. Under the committed schedule riders are served 68
+    trains on the map and 648 rows on 164 boards, the capture's 3 ADDED trains marked
+    unjoined (3 map rows, 14 board rows). Under a schedule lacking the capture's first 4 trip
+    ids (unjoined) or carrying them under other train numbers (refuted), every row is served
+    as it was, in its place, but for the mark, which the 4 trains carry on the map and on 21
+    board rows; and the page does not read the mark
+    (test_the_page_reads_no_rows_identity_mark). So a candidate that restores or corrects
+    those 4 trains gives riders no row, and one call it leaves at a stop id it lacks takes
+    one."""
+    _trains_poll_serves(monkeypatch)
+    clean = await _riders_served(njt_world, tmp_path, members(), "clean.zip")
+    four = await _riders_served(
+        njt_world, tmp_path, schedule(members(), _first_running(4)), "four.zip"
+    )
+    assert (len(clean[0]), len(clean[1]), len(_rows(clean))) == (68, 164, 68 + 648)
+    assert _marks(clean) == {"unjoined": (3, 14)}
+    assert _unmarked(four) == _unmarked(clean)
+    assert _marks(four) == marks
+
+
+_EVERY_TRAIN_RENAMED = {
+    # The 6 trips the stop witness marks, which make the capture's 8 fast pairs, read their
+    # line and number once the schedule cannot speak for them (withhold_names).
+    ("2131698", "Gladstone", "Gladstone Branch 0435"),
+    ("2131923", "Gladstone", "Gladstone Branch 0433"),
+    ("2132007", "Gladstone", "Gladstone Branch 6437"),
+    ("2132029", "Long Branch", "North Jersey Coast Line 3267"),
+    ("2132094", "Bay Head", "North Jersey Coast Line 3363"),
+    ("2132098", "Gladstone", "Gladstone Branch 6431"),
+    # The one whose own last stop is not the schedule's headsign (_destination).
+    ("2134083", "Raritan", "High Bridge"),
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "schedule", "marks"),
+    [
+        ("unjoined", _trips_renamed, {"unjoined": (68, 648)}),
+        ("refuted", _numbers_moved_on, {"refuted": (65, 634), "unjoined": (3, 14)}),
+    ],
+)
+async def test_every_train_unjoined_or_refuted_changes_seven_headsigns_and_no_row(
+    njt_world, tmp_path, monkeypatch, kind, schedule, marks
+):
+    """WHAT RULING R RESTS ON, AT EVERY RUNNING TRAIN: all 86 the committed schedule carries,
+    unjoined or refuted. No row is gone or new and none moves; 7 trains change, on 7 map rows
+    and 72 board rows, in the headsign alone: the 6 the stop witness marks read their line
+    and number, and one reads its own last stop. Every other row is as it was but for the
+    mark. What a train restored or corrected changes for a rider is the destination's words
+    on some rows, and no row (ruling R (d))."""
+    _trains_poll_serves(monkeypatch)
+    clean = _rows(await _riders_served(njt_world, tmp_path, members(), "clean.zip"))
+    served = await _riders_served(
+        njt_world, tmp_path, schedule(members(), _first_running(86)), "every.zip"
+    )
+    every = _rows(served)
+    assert [(where, row["trip_id"]) for where, row in every] == [
+        (where, row["trip_id"]) for where, row in clean
+    ]
+    changed = []
+    for (where, before), (_, after) in zip(clean, every, strict=True):
+        differ = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+        if differ - {"identity"}:
+            assert differ - {"identity"} == {"headsign"}, (where, differ)
+            changed.append((where, before["trip_id"], before["headsign"], after["headsign"]))
+    assert {(trip, was, now) for _, trip, was, now in changed} == _EVERY_TRAIN_RENAMED
+    assert sum(where == "map" for where, *_ in changed) == 7
+    assert sum(where != "map" for where, *_ in changed) == 72
+    assert _marks(served) == marks
+
+
+async def test_a_call_lost_is_a_board_row(njt_world, tmp_path, monkeypatch):
+    """WHAT RULING R RESTS ON, A CALL LOST: under stop 46 renumbered, the one row at 46 (trip
+    2131345's call) is gone and its board with it, 647 rows on 163 boards; every other row,
+    and the map, served as under the committed schedule."""
+    _trains_poll_serves(monkeypatch)
+    clean_trains, clean_boards = await _riders_served(njt_world, tmp_path, members(), "clean.zip")
+    short = await _riders_served(
+        njt_world, tmp_path, _renumbered(members(), "46", "9046"), "short.zip"
+    )
+    assert [row["trip_id"] for row in clean_boards["46"]] == ["2131345"]
+    assert short == (clean_trains, {k: v for k, v in clean_boards.items() if k != "46"})
+    assert (len(short[1]), sum(len(rows) for rows in short[1].values())) == (163, 647)
+
+
+FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
+
+# A row's `identity` read by the page: as a property, by its quoted name or destructured, or
+# its two values named. The endpoints serve the mark (NjtTrain, NjtArrival).
+_READS_THE_MARK = re.compile(
+    r"""\.identity\b|\[\s*["'`]identity["'`]\s*\]|\{[^{}]*\bidentity\b[^{}]*\}\s*[=)]"""
+    r"""|["'`](?:unjoined|refuted)["'`]"""
+)
+
+
+def test_the_page_reads_no_rows_identity_mark():
+    """WHAT RULING R RESTS ON, THE PAGE: the endpoints serve the `identity` mark, so what the
+    trains restored or corrected change for riders (above) holds only while the page does not
+    read it. No source the page loads, its 12 scripts and its document, reads a row's
+    `identity` or names its two values; a page that showed riders a train as unconfirmed
+    would fail here, and the measurement with it."""
+    sources = sorted(
+        path
+        for path in FRONTEND.rglob("*")
+        if path.suffix in {".js", ".html"}
+        and "vendor" not in path.parts
+        and not path.name.endswith(".test.js")
+    )
+    assert len(sources) == 12
+    found = [
+        (path.relative_to(FRONTEND).as_posix(), match.group(0))
+        for path in sources
+        for match in _READS_THE_MARK.finditer(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
 
 
 async def test_a_swap_during_a_poll_starts_no_second_poll(njt_world, live, monkeypatch):

@@ -2393,9 +2393,7 @@ def test_the_stop_arm_compares_the_calls_each_side_leaves_at_absent_stop_ids():
     Hoboken lost, 36). The share of fast pairs is no longer in the rule, so a stop witness
     past by it alone holds nothing back (the sixth outside review's repair kept out a day).
     THE PRECEDENCE IS STEP 1'S: a live side behind by its numbers, or unable to judge, is
-    protected from nothing, so a candidate that cures it is promoted even one stop short. Each
-    row misses alike on both sides, so ruling P, which weighs the calls against the trains the
-    candidate restores, reads every one as ruling N did."""
+    protected from nothing, so a candidate that cures it is promoted even one stop short."""
     in_step, quiet = report(86, 86), _missing(0)
     holds = njt_feed.holds_candidate_back
     assert holds(in_step, in_step, quiet, ONE_STOP_SHORT), "Hoboken lost, 0 beside 36: held"
@@ -2413,57 +2411,54 @@ def test_the_stop_arm_compares_the_calls_each_side_leaves_at_absent_stop_ids():
     assert not holds(report(4, 4), in_step, quiet, ONE_STOP_SHORT), "live cannot judge"
 
 
-def test_the_stop_arm_weighs_the_calls_against_the_trains_the_candidate_restores():
-    """Ruling P (Claude's seventh pass on PR #165, on the seventh review round's F2), the
-    rule's own table: with the live side in step, a candidate is held back for its calls only
-    where they outnumber the trains it restores, a call and a train weighed one for one, on
-    the one body: candidate calls less live calls greater than the larger of 0 and live
-    missed less candidate missed. The seventh round's F2 pinned the first row held, as built
-    under ruling N; it is promoted, as `main` takes it. A candidate that restores no train is
-    weighed against none, so one call still holds it (the larger of 0: one that misses more
-    restores none, and its calls are not weighed against a negative); and the MISS arm after
-    it is unchanged, so a candidate that misses three more is held whatever calls it
-    restores."""
+def test_the_stop_arm_holds_one_call_more_whatever_trains_the_candidate_restores_or_corrects():
+    """Ruling R (Claude's eighth pass on PR #165, which withdrew ruling P), the rule's own
+    table at ruling N's comparison: with the live side in step, a candidate is held back
+    where it leaves more calls at absent stop ids than the live side does, whatever trains it
+    restores or corrects, since the rule holds on any one measure and weighs none against
+    another (ruling R (d)). The seventh review round's F2 (4 restored beside 1 call, and so
+    with 8 and with 1) and the eighth round's F1 (the live side refuting 4, or 21, that the
+    candidate corrects) are held, as ruling N's third trade; at 22 refuted the live side is
+    behind and is protected from nothing. The MISS arm after the stop arm holds a candidate
+    that misses three more whatever calls it restores (ruling R (d)); one that misses two
+    more and leaves no call is promoted."""
     in_step, quiet = report(86, 86), _missing(0)
     holds = njt_feed.holds_candidate_back
     one_call = witnessed(absent_stop_trips=1)
-    assert not holds(in_step, in_step, _missing(4), one_call), "F2: 4 restored beside 1 call"
-    assert not holds(in_step, in_step, _missing(8), one_call), "8 restored beside 1 call"
-    assert not holds(in_step, in_step, _missing(1), one_call), "1 restored beside 1 call"
-    assert holds(in_step, in_step, quiet, one_call), "none restored beside 1 call: held"
-    assert holds(in_step, in_step, _missing(4), ONE_STOP_SHORT), "Hoboken, 4 restored: held"
-    assert holds(in_step, in_step, _missing(35), ONE_STOP_SHORT), "Hoboken, 35 restored: held"
-    assert not holds(in_step, in_step, _missing(36), ONE_STOP_SHORT), "Hoboken, 36 restored"
-    two_more = witnessed(missed=2, absent_stop_trips=1)
-    assert holds(in_step, in_step, quiet, two_more), "2 more missed and 1 call: held"
-    # Restored is net of the candidate's own misses, and calls net of the live side's.
-    assert holds(in_step, in_step, _missing(4), witnessed(missed=2, absent_stop_trips=3))
-    assert not holds(in_step, in_step, _missing(4), witnessed(missed=2, absent_stop_trips=2))
-    penn_short = witnessed(missed=4, absent_stop_trips=42)
-    assert holds(in_step, in_step, penn_short, witnessed(absent_stop_trips=78)), "36 beside 4"
+    assert holds(in_step, in_step, _missing(4), one_call), "F2: 4 restored beside 1 call"
+    assert holds(in_step, in_step, _missing(8), one_call), "8 restored beside 1 call"
+    assert holds(in_step, in_step, _missing(1), one_call), "1 restored beside 1 call"
+    assert holds(in_step, in_step, quiet, one_call), "none restored beside 1 call"
+    assert holds(report(86, 86, 4), in_step, quiet, one_call), "F1: 4 corrected beside 1 call"
+    assert holds(report(86, 86, 21), in_step, quiet, one_call), "21 corrected beside 1 call"
+    assert not holds(report(86, 86, 22), in_step, quiet, one_call), "22: the live side behind"
+    assert holds(in_step, in_step, _missing(4), ONE_STOP_SHORT), "Hoboken, 4 restored"
+    assert holds(in_step, in_step, _missing(35), ONE_STOP_SHORT), "Hoboken, 35 restored"
+    assert holds(in_step, in_step, _missing(36), ONE_STOP_SHORT), "Hoboken, 36 restored"
+    assert holds(in_step, in_step, quiet, witnessed(missed=2, absent_stop_trips=1)), "2 more"
+    assert holds(in_step, in_step, _missing(4), witnessed(missed=2, absent_stop_trips=2))
     penn_short_more = witnessed(missed=36, absent_stop_trips=42)
-    assert not holds(in_step, in_step, penn_short_more, witnessed(absent_stop_trips=78))
-    # The larger of 0: equal calls and two more missed are weighed against none, not -2.
+    assert holds(in_step, in_step, penn_short_more, witnessed(absent_stop_trips=78))
     assert not holds(in_step, in_step, ONE_STOP_SHORT, witnessed(missed=2, absent_stop_trips=36))
     assert not holds(in_step, in_step, quiet, _missing(2)), "no call, 2 more missed: promoted"
-    # The MISS arm unchanged (ruling P (c), accepted): Hoboken restored, three more missed.
     assert holds(in_step, in_step, ONE_STOP_SHORT, _missing(3)), "restores 36 calls, misses 3"
-    # The precedence unchanged: a live side behind or unable to judge protects nothing.
-    assert not holds(report(86, 86, 30), in_step, quiet, one_call), "live behind"
-    assert not holds(report(4, 4), in_step, quiet, one_call), "live cannot judge"
+    assert not holds(report(4, 4), in_step, _missing(4), one_call), "live cannot judge"
 
 
-def test_the_rule_says_what_it_counts_as_a_train_restored():
-    """The eighth review round's F3, the words: ruling P's credit is `missed` alone, which
-    asks whether the trip id is there, so the docstring says that a trip id carried under
-    another train's number counts as restored and a refuted join corrected does not, and
-    that a train restored reads as it did unjoined, beside a call lost that is a board row."""
+def test_the_rule_says_a_call_holds_whatever_trains_the_candidate_restores_or_corrects():
+    """Ruling R's words, which Known gaps at merge repeats for ruling N's third trade: the
+    docstring names the trade and the measurement the ruling rests on (a train restored or
+    corrected adds no row and removes none; a call lost is a board row)."""
     said = " ".join(njt_feed.interlock_holds_back.__doc__.split())
     assert (
-        "WHAT IT COUNTS AS A TRAIN RESTORED is `missed` alone, whether a running train's trip "
-        "id is in the schedule: a trip id the candidate carries under another train's number "
-        "counts as restored, and a refuted join it corrects does not; and a train restored "
-        "reads on every board and the map as it did unjoined, where a call lost is a board row"
+        "one call at a stop id only the live schedule has holds a candidate back for as long "
+        "as the feed makes it, whatever trains the candidate restores or corrects, a judged "
+        "hold having no bound (ruling O), as `main`'s own judged holds have none"
+    ) in said
+    assert (
+        "every running train unjoined or refuted changes the headsign alone of 7 trains, on 7 "
+        "map rows and 72 board rows, and adds or removes none; and a call lost is a board row "
+        "(stop 46 renumbered: 648 rows, 647)"
     ) in said
 
 
@@ -2488,17 +2483,11 @@ def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
         (report(86, 86), report(86, 86), _missing(0), SHARE_PAST, False),
         (report(86, 86), report(86, 86), _missing(0), SHARE_UNDER_FLOOR, False),
         (report(86, 86), report(86, 86), SHARE_PAST, _missing(0), False),
-        # Ruling P's weighing: calls against the trains restored, each net of the other side.
-        (report(86, 86), report(86, 86), _missing(4), witnessed(absent_stop_trips=1), False),
-        (report(86, 86), report(86, 86), _missing(35), ONE_STOP_SHORT, True),
-        (report(86, 86), report(86, 86), _missing(36), ONE_STOP_SHORT, False),
-        (
-            report(86, 86),
-            report(86, 86),
-            _missing(0),
-            witnessed(missed=2, absent_stop_trips=1),
-            True,
-        ),
+        # Ruling R: one call more holds, whatever trains the candidate restores or corrects.
+        (report(86, 86), report(86, 86), _missing(4), witnessed(absent_stop_trips=1), True),
+        (report(86, 86, 21), report(86, 86), _missing(0), witnessed(absent_stop_trips=1), True),
+        (report(86, 86, 22), report(86, 86), _missing(0), witnessed(absent_stop_trips=1), False),
+        (report(86, 86), report(86, 86), _missing(36), ONE_STOP_SHORT, True),
         (
             report(86, 86),
             report(86, 86),

@@ -4643,16 +4643,18 @@ def test_ruling_l_a_production_that_checks_none_beside_three_missed_fails_unvouc
         "production's generation was promoted at 2026-12-09T20:33:20+00:00" + _NO_CONTENTS,
     )
     _assert_instructs_nothing(line)
-    # The worker, its live side the production that checks none, would promote it.
+    # The worker, its live side the production that checks none, would promote it. Since
+    # ruling N (Claude's sixth pass on PR #165) the rule takes each side's calls at absent
+    # stop ids: production's 215 (_PROD_STOP) and this run's 0 (_OWN_CAPTURE).
     assert not cm.njt_feed.interlock_holds_back(
         live_checked=0,
         live_mismatches=0,
         live_missed=86,
-        live_stop_past=True,
+        live_absent_calls=215,
         candidate_checked=86,
         candidate_mismatches=0,
         candidate_missed=3,
-        candidate_stop_past=False,
+        candidate_absent_calls=0,
     )
 
 
@@ -5278,10 +5280,11 @@ def test_a_withhold_fault_publishes_the_counts_and_the_witness_arm_reads_them():
             "a trip id production's schedule lacks and are not marked ADDED; 0 of 30 against "
             "the schedule this run downloaded), and static_archives.njt reads last_check "
             "unchanged at 2025-12-10T20:33:19+00:00, no error; this run does not vouch for its "
-            "download: its own stop witness is past its threshold (30 trips at a stop id its "
-            "schedule lacks, 0 of 0 pairs above 250 km/h); this run's NJ Transit download "
-            "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
-            "at 2026-12-09T20:33:20+00:00; the download's content is 0d040b102cae8221 and the "
+            "download: it leaves 30 calls at a stop id its schedule lacks, and its own stop "
+            "witness is past its threshold (30 trips at a stop id its schedule lacks, 0 of 0 "
+            "pairs above 250 km/h); this run's NJ Transit download completed at "
+            "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+            "2026-12-09T20:33:20+00:00; the download's content is 0d040b102cae8221 and the "
             "generation's is not published",
             ("PASS", "30 trip updates, both feeds decodable (in service)"),
         ),
@@ -5314,8 +5317,9 @@ def test_run_all_hands_its_own_witness_read_and_download_time_to_the_schedule_ch
     reach production:njt-schedule, so its FAIL sets this run's 0 of 30 beside production's
     86 of 90 and prints the instant. The witnesses' stop counts are handed too: the thirty
     trains of the synthetic feed call at stop ids the synthetic archive's served table
-    lacks, so this run's own stop witness is past its threshold, and by ruling M's arm
-    (Claude's fifth pass on PR #165) the FAIL's opening ends with this run not vouching.
+    lacks, 30 calls, so by the interlock's stop arm (ruling N, Claude's sixth pass on PR
+    #165) the FAIL's opening ends with this run not vouching, and since its own stop witness
+    is past its threshold too, by the monitor's own addition, both reasons print.
 
     WHEN, NOT ONLY ONCE (the second review round's F10): the clock is read after the
     archive's response is in hand and before the app's gate is asked of its bytes, so the
@@ -5654,8 +5658,8 @@ def test_the_vouch_never_contradicts_the_interlock(njt_held, monkeypatch, lost, 
 
 def test_the_interlock_is_asked_of_this_runs_decode_at_its_best_as_the_live_side():
     """The live side is this run's own decode at its best, its checked with no mismatch, no
-    miss and its stop witness not past, and the candidate this run's decode as it is
-    (Claude's fourth pass on PR #165, ruling I, completing ruling E; ruling M). So
+    miss and no call at an absent stop id, and the candidate this run's decode as it is
+    (Claude's fourth pass on PR #165, ruling I, completing ruling E; ruling N). So
     production missing three beside this run's none holds nothing back (the worker would
     promote this download) and this run vouches for it; this run missing three beside
     production's none is the hold, and the FAIL's clause says this run does not vouch,
@@ -5704,17 +5708,19 @@ def test_ruling_e_asks_the_interlock_at_its_strictest(production_missed, own_mis
         cm.FAIL,
         _fails_by_the_stop_witness(_does_not_vouch(own_missed)),
     )
-    # The worker on either one body holds the download back, which the clause agrees with.
+    # The worker on either one body holds the download back, which the clause agrees with,
+    # by the misses alone: since ruling N the stop arm sets production's 42 calls at Penn's
+    # absent 109 (_ONE_STOP_SHORT) beside this download's 0, which holds nothing back.
     for live_missed, candidate_missed in ((0, 8), (6, 14)):
         assert cm.njt_feed.interlock_holds_back(
             live_checked=86,
             live_mismatches=0,
             live_missed=live_missed,
-            live_stop_past=False,
+            live_absent_calls=42,
             candidate_checked=86,
             candidate_mismatches=0,
             candidate_missed=candidate_missed,
-            candidate_stop_past=False,
+            candidate_absent_calls=0,
         )
 
 
@@ -5837,16 +5843,17 @@ def test_ruling_l_the_fourth_outside_reviews_first_case_fails_without_vouching()
     )
     _assert_instructs_nothing(line)
     # What ruling E asked, production's 4 checked as the live side: no hold, so the line
-    # called the download good.
+    # called the download good. Each side's calls at absent stop ids since ruling N:
+    # production's 5 and this run's 0.
     assert not cm.njt_feed.interlock_holds_back(
         live_checked=4,
         live_mismatches=0,
         live_missed=0,
-        live_stop_past=True,
+        live_absent_calls=5,
         candidate_checked=5,
         candidate_mismatches=0,
         candidate_missed=3,
-        candidate_stop_past=False,
+        candidate_absent_calls=0,
     )
 
 
@@ -5865,15 +5872,17 @@ def test_ruling_l_four_beside_four_fails_without_vouching():
         static_archives=_refreshed(),
     )
     assert (line.status, line.detail) == (cm.FAIL, _fails_by_the_stop_witness(_does_not_vouch(4)))
+    # Each side's calls at absent stop ids since ruling N: production's 42 at Penn's absent
+    # 109 (_ONE_STOP_SHORT) and this run's 0.
     assert not cm.njt_feed.interlock_holds_back(
         live_checked=86,
         live_mismatches=0,
         live_missed=4,
-        live_stop_past=True,
+        live_absent_calls=42,
         candidate_checked=86,
         candidate_mismatches=0,
         candidate_missed=4,
-        candidate_stop_past=False,
+        candidate_absent_calls=0,
     )
 
 
@@ -6143,15 +6152,41 @@ def test_ruling_l_leaves_the_alarm_as_it_was():
             "it lacks the trip ids of 3 running trains not marked ADDED, 3 or more",
             id="three-missed",
         ),
-        # Ruling M's arm: its own stop witness past its threshold, by absent trips or by the
-        # share of fast pairs, each in this run's own counts.
+        # The rule's stop arm (ruling N, Claude's sixth pass on PR #165): any call at a stop
+        # id its schedule lacks, beside the live side's 0, in this run's own count of calls
+        # (not of trips: two trips leave seven calls), "call" where there is one.
+        pytest.param(
+            _fresh(86),
+            _witness_counts(absent_stop_trips=1, absent_stop_calls=1),
+            "it leaves 1 call at a stop id its schedule lacks",
+            id="one-call",
+        ),
+        pytest.param(
+            _fresh(86),
+            _witness_counts(absent_stop_trips=2, absent_stop_calls=7),
+            "it leaves 7 calls at a stop id its schedule lacks",
+            id="two-trips-seven-calls",
+        ),
+        # Under the stop witness's threshold, which the rule no longer reads (stop 54 lost:
+        # four trips, four calls): the stop arm alone.
+        pytest.param(
+            _fresh(86),
+            _witness_counts(absent_stop_trips=4, absent_stop_calls=4, measured_pairs=1126),
+            "it leaves 4 calls at a stop id its schedule lacks",
+            id="under-the-threshold",
+        ),
+        # Past the threshold by absent trips: the stop arm and the monitor's own addition
+        # both hold, and both print (the choice _vouches names).
         pytest.param(
             _fresh(86),
             _witness_counts(absent_stop_trips=42, absent_stop_calls=42, measured_pairs=1090),
-            "its own stop witness is past its threshold (42 trips at a stop id its schedule "
-            "lacks, 8 of 1090 pairs above 250 km/h)",
+            "it leaves 42 calls at a stop id its schedule lacks, and its own stop witness is "
+            "past its threshold (42 trips at a stop id its schedule lacks, 8 of 1090 pairs "
+            "above 250 km/h)",
             id="one-stop-short",
         ),
+        # Past by the share of fast pairs alone, no call at an absent stop id: the rule
+        # would promote, and the monitor's own addition alone does not vouch.
         pytest.param(
             _fresh(86),
             _witness_counts(measured_pairs=20, fast_pairs=5),
@@ -6159,16 +6194,20 @@ def test_ruling_l_leaves_the_alarm_as_it_was():
             "lacks, 5 of 20 pairs above 250 km/h)",
             id="fast-pairs",
         ),
-        # A stop read that cannot say is not past: the interlock's stop arm does not hold.
+        # A stop read that cannot say, with no call at an absent stop id, is neither: no
+        # arm of the rule holds and the addition does not.
         pytest.param(
             _fresh(86), _witness_counts(measured_pairs=4, fast_pairs=4), None, id="cannot-say"
         ),
+        # Every reason that holds, the rule's in its own order (calls before misses), the
+        # addition last.
         pytest.param(
             _fresh(86),
             _witness_counts(missed=3, absent_stop_trips=5, absent_stop_calls=5),
-            "it lacks the trip ids of 3 running trains not marked ADDED, 3 or more, and its "
-            "own stop witness is past its threshold (5 trips at a stop id its schedule lacks, "
-            "8 of 1130 pairs above 250 km/h)",
+            "it leaves 5 calls at a stop id its schedule lacks, and it lacks the trip ids of 3 "
+            "running trains not marked ADDED, 3 or more, and its own stop witness is past its "
+            "threshold (5 trips at a stop id its schedule lacks, 8 of 1130 pairs above 250 "
+            "km/h)",
             id="both",
         ),
         # Neither arm hands a decode behind its own schedule here (each WARNs first), but the
@@ -6183,10 +6222,11 @@ def test_ruling_l_leaves_the_alarm_as_it_was():
 )
 def test_vouches_names_which_arm_of_the_interlock_held(fresh, own, vouch):
     """Ruling L's one function for both arms (Claude's fifth pass on PR #165, item 2 (a) and
-    (b)): it vouches where its witnesses were read and the interlock, asked beside production
-    at its strongest, would not hold the download back; otherwise it says it does not and
-    names each of the rule's arms that held, in this run's own counts. None here means it
-    vouches."""
+    (b)): it vouches where its witnesses were read, the interlock, asked beside production
+    at its strongest, would not hold the download back, and its own stop witness is not past
+    its threshold (ruling N (c), the monitor's own addition); otherwise it says it does not
+    and names each of the rule's arms that held, in the rule's order, then the addition, in
+    this run's own counts. None here means it vouches."""
     expected = (
         "this run vouches for its download"
         if vouch is None
@@ -6197,23 +6237,28 @@ def test_vouches_names_which_arm_of_the_interlock_held(fresh, own, vouch):
 
 # This run's own witness read of a download one stop short: the committed capture's counts
 # under a schedule that lacks Penn Station New York (109), as _ONE_STOP_SHORT reads them,
-# missing no train.
+# missing no train. Since ruling N (Claude's sixth pass on PR #165) its clause gives the 42
+# calls the interlock's stop arm holds it back by, then the stop witness past its
+# threshold, the monitor's own addition: both hold, and both print.
 _OWN_ONE_STOP_SHORT = _witness_counts(
     absent_stop_trips=42, absent_stop_calls=42, measured_pairs=1090
 )
 _ONE_STOP_SHORT_CLAUSE = (
-    "this run does not vouch for its download: its own stop witness is past its threshold (42 "
-    "trips at a stop id its schedule lacks, 8 of 1090 pairs above 250 km/h)"
+    "this run does not vouch for its download: it leaves 42 calls at a stop id its schedule "
+    "lacks, and its own stop witness is past its threshold (42 trips at a stop id its "
+    "schedule lacks, 8 of 1090 pairs above 250 km/h)"
 )
 
 
-def test_ruling_m_a_download_one_stop_short_is_not_vouched_for_on_either_arm():
-    """The fifth outside review's second finding (ruling M's monitor arm, Claude's fifth pass
-    on PR #165, item 2 (b)): a download that restores ten trip ids, or corrects 22 train
-    numbers, and is itself one stop short. Its misses are under three, so by the misses
-    alone it read as vouched for, where the worker's stop arm would hold it back. Each arm
-    is a FAIL, the refresh not having taken, that does not vouch, in the same words from the
-    one function; and the two together, on a production behind and past the MISS witness."""
+def test_ruling_n_a_download_one_stop_short_is_not_vouched_for_on_either_arm():
+    """The fifth outside review's second finding (Claude's fifth pass on PR #165, item 2
+    (b)), as ruling N decides it (Claude's sixth pass on PR #165): a download that restores
+    ten trip ids, or corrects 22 train numbers, and is itself one stop short. Its misses are
+    under three, so by the misses alone it read as vouched for, where the worker's stop arm
+    would hold it back by its 42 calls at Penn's absent 109 beside the live side's 0. Each
+    arm is a FAIL, the refresh not having taken, that does not vouch, in the same words from
+    the one function, naming the calls and the stop witness past; and the two together, on
+    a production behind and past the MISS witness."""
     restores = _schedule_line(
         _fresh(86),
         own=_OWN_ONE_STOP_SHORT,
@@ -6259,12 +6304,14 @@ def test_ruling_m_a_download_one_stop_short_is_not_vouched_for_on_either_arm():
         _assert_instructs_nothing(line)
 
 
-def test_ruling_m_the_mismatch_arm_reads_this_runs_stop_witness_too():
+def test_ruling_n_the_mismatch_arm_reads_this_runs_stop_witness_too():
     """The fifth review round's F12: the mismatch arm vouched by the misses alone, so beside
     the witness arm's "NJ Transit at odds with itself" for this run's own stop witness it
     called the same download good in the same line. Production behind (30 of 86) and past
     the stop witness, this run clean by its numbers and one stop short: the witness arm's
-    WARN, and the mismatch arm's FAIL saying this run does not vouch, by its stop witness."""
+    WARN, and the mismatch arm's FAIL saying this run does not vouch, by the 42 calls the
+    rule holds it back by and by its stop witness past, the monitor's own addition (ruling
+    N (c), Claude's sixth pass on PR #165)."""
     line = _schedule_line(
         _fresh(86),
         own=_OWN_ONE_STOP_SHORT,
@@ -6284,6 +6331,322 @@ def test_ruling_m_the_mismatch_arm_reads_this_runs_stop_witness_too():
         "either: the stop witness (85 trips call at a stop id production's schedule lacks, 556 "
         "of 919 measured pairs above 250 km/h; 42 trips and 8 of 1090 pairs against the "
         "schedule this run downloaded)",
+    )
+
+
+# ---------------------------------------------------------------------------
+# The vouch by ruling N's counts (Claude's sixth pass on PR #165): the interlock's stop arm
+# asked with the live side's 0 calls at an absent stop id, and the monitor's own addition,
+# its stop witness past its threshold
+# ---------------------------------------------------------------------------
+
+# This run's own witness read leaving one call at a stop id its schedule lacks, one trip
+# making it, and otherwise the committed capture's: under every threshold the stop witness
+# has, so only the rule's comparison of calls can hold it back.
+_OWN_ONE_CALL = _witness_counts(absent_stop_trips=1, absent_stop_calls=1)
+
+# The same one call beside the mismatch arm's decode of five (_decode_of_five's counts).
+_FIVE_WITH_ONE_CALL = _witness_counts(
+    running=5,
+    added=0,
+    missed=0,
+    absent_stop_trips=1,
+    absent_stop_calls=1,
+    measured_pairs=10,
+    fast_pairs=0,
+)
+
+# A read past the stop witness's threshold by its share of fast pairs alone (5 of 20, at
+# item 3's floor of five), leaving no call at an absent stop id: what the rule no longer
+# reads and the monitor's own addition does.
+_OWN_FAST_PAIRS_ONLY = _witness_counts(measured_pairs=20, fast_pairs=5)
+_FIVE_FAST_PAIRS_ONLY = _witness_counts(
+    running=5,
+    added=0,
+    missed=0,
+    absent_stop_trips=0,
+    absent_stop_calls=0,
+    measured_pairs=20,
+    fast_pairs=5,
+)
+
+
+@pytest.mark.parametrize(
+    "own,holds",
+    [
+        pytest.param(_witness_counts(), False, id="0-calls"),
+        pytest.param(_OWN_ONE_CALL, True, id="1-call"),
+        # The rule no longer reads the share of fast pairs (ruling N (a)): past by it alone,
+        # with no call at an absent stop id, the worker would promote.
+        pytest.param(_OWN_FAST_PAIRS_ONLY, False, id="fast-pairs-only"),
+    ],
+)
+def test_interlock_would_hold_asks_ruling_ns_counts_with_the_live_sides_zero(own, holds):
+    """Ruling N (c), Claude's sixth pass on PR #165: _interlock_would_hold asks the worker's
+    rule with the live side leaving 0 calls at an absent stop id, its strongest, so the
+    rule holds back a download that leaves any such call (1 beside 0) and nothing on 0. The
+    stop witness past its threshold is not the rule's question any more, so a read past by
+    the share of fast pairs alone is not held here: _vouches refuses it by the monitor's own
+    addition (test_ruling_n_a_download_past_by_its_share_of_fast_pairs_alone_is_not_vouched_for)."""
+    assert cm._interlock_would_hold(_fresh(86), own) is holds
+
+
+@pytest.mark.parametrize(
+    "arm,own,detail",
+    [
+        pytest.param(
+            "witness",
+            _witness_counts(),
+            "0 of 86 checked trips contradict the schedule's train number (87 joined, 0 with no "
+            "identity, 0 repeated); the refresh did not take: production's schedule is not the "
+            "one NJ Transit's trains run to, by the MISS witness (86 of 90 running trains carry "
+            "a trip id production's schedule lacks and are not marked ADDED; 0 of 90 against "
+            "the schedule this run downloaded), and static_archives.njt reads last_check "
+            "unchanged at 2025-12-10T20:33:19+00:00, no error; this run vouches for its "
+            "download; this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 "
+            "and production's generation was promoted at 2026-12-09T20:33:20+00:00; the "
+            "download's content is not recorded and the generation's is not published",
+            id="witness-0-calls",
+        ),
+        pytest.param(
+            "witness",
+            _OWN_ONE_CALL,
+            "0 of 86 checked trips contradict the schedule's train number (87 joined, 0 with no "
+            "identity, 0 repeated); the refresh did not take: production's schedule is not the "
+            "one NJ Transit's trains run to, by the MISS witness (86 of 90 running trains carry "
+            "a trip id production's schedule lacks and are not marked ADDED; 0 of 90 against "
+            "the schedule this run downloaded), and static_archives.njt reads last_check "
+            "unchanged at 2025-12-10T20:33:19+00:00, no error; this run does not vouch for its "
+            "download: it leaves 1 call at a stop id its schedule lacks; this run's NJ Transit "
+            "download completed at 2026-12-10T02:38:30+00:00 and production's generation was "
+            "promoted at 2026-12-09T20:33:20+00:00; the download's content is not recorded and "
+            "the generation's is not published",
+            id="witness-1-call",
+        ),
+        pytest.param(
+            "mismatch",
+            _decode_of_five(0),
+            "the refresh did not take: production's schedule is behind NJ Transit's publication, "
+            "and static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
+            "error; this run vouches for its download (5 of 10 checked trips contradict the "
+            "schedule's train number (10 joined, 0 with no identity, 0 repeated); 0 of 5 "
+            "against the schedule this run downloaded); this run's NJ Transit download "
+            "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted "
+            "at 2026-12-09T20:33:20+00:00; the download's content is not recorded and the "
+            "generation's is not published",
+            id="mismatch-0-calls",
+        ),
+        pytest.param(
+            "mismatch",
+            _FIVE_WITH_ONE_CALL,
+            "the refresh did not take: production's schedule is behind NJ Transit's publication, "
+            "and static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
+            "error; this run does not vouch for its download: it leaves 1 call at a stop id its "
+            "schedule lacks (5 of 10 checked trips contradict the schedule's train number (10 "
+            "joined, 0 with no identity, 0 repeated); 0 of 5 against the schedule this run "
+            "downloaded); this run's NJ Transit download completed at 2026-12-10T02:38:30+00:00 "
+            "and production's generation was promoted at 2026-12-09T20:33:20+00:00; the "
+            "download's content is not recorded and the generation's is not published",
+            id="mismatch-1-call",
+        ),
+    ],
+)
+def test_ruling_n_vouches_at_0_calls_at_an_absent_stop_id_and_not_at_1(arm, own, detail):
+    """Ruling N's monitor test (Claude's sixth pass on PR #165): the vouch at 0 calls and at
+    1, on both arms. The one call is one trip's, under every threshold the stop witness has
+    (its own read cannot say, which no line here sets beside anything, production being
+    under the stop witness), so under ruling M's verdicts this run vouched for it; the rule
+    now compares calls, and beside the live side's 0 one is a difference, so the FAIL says
+    this run does not vouch and gives the one call, "call" and not "calls". The witness arm's
+    FAIL is production past the MISS witness and this run under it; the mismatch arm's is
+    production behind by 5 of 10 beside this run's clean decode of five."""
+    if arm == "witness":
+        line = _schedule_line(
+            _fresh(86), own=own, njt_feeds=_witnessed(**_PROD_MISS), static_archives=_refreshed()
+        )
+    else:
+        line = _five_of_ten_line(own)
+    assert (line.status, line.detail) == (cm.FAIL, detail)
+    _assert_instructs_nothing(line)
+
+
+def test_ruling_n_a_download_past_by_its_share_of_fast_pairs_alone_is_not_vouched_for():
+    """The monitor's own addition, not the rule's (ruling N (c), Claude's sixth pass on PR
+    #165, for the fifth review round's F12): a download whose own stop witness is past its
+    threshold by the share of fast pairs alone (5 of 20, no call at an absent stop id) is
+    one the worker's rule would promote, and the line does not vouch for it, its reason
+    naming the stop witness and nothing of the rule's, on both arms."""
+    for own in (_OWN_FAST_PAIRS_ONLY, _FIVE_FAST_PAIRS_ONLY):
+        assert cm.njt_feed.stop_past_threshold(own) is True
+        assert own.absent_stop_calls == 0
+    assert cm._interlock_would_hold(_fresh(86), _OWN_FAST_PAIRS_ONLY) is False
+    assert (
+        cm._interlock_would_hold(cm.njt_feed.IdentityReport(5, 5, []), _FIVE_FAST_PAIRS_ONLY)
+        is False
+    )
+    witness = _schedule_line(
+        _fresh(86),
+        own=_OWN_FAST_PAIRS_ONLY,
+        njt_feeds=_witnessed(**_PROD_MISS),
+        static_archives=_refreshed(),
+    )
+    assert (witness.status, witness.detail) == (
+        cm.FAIL,
+        "0 of 86 checked trips contradict the schedule's train number (87 joined, 0 with no "
+        "identity, 0 repeated); the refresh did not take: production's schedule is not the "
+        "one NJ Transit's trains run to, by the MISS witness (86 of 90 running trains carry a "
+        "trip id production's schedule lacks and are not marked ADDED; 0 of 90 against the "
+        "schedule this run downloaded), and static_archives.njt reads last_check unchanged at "
+        "2025-12-10T20:33:19+00:00, no error; this run does not vouch for its download: its "
+        "own stop witness is past its threshold (0 trips at a stop id its schedule lacks, 5 "
+        "of 20 pairs above 250 km/h); this run's NJ Transit download completed at "
+        "2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        "2026-12-09T20:33:20+00:00; the download's content is not recorded and the "
+        "generation's is not published",
+    )
+    mismatch = _five_of_ten_line(_FIVE_FAST_PAIRS_ONLY)
+    assert (mismatch.status, mismatch.detail) == (
+        cm.FAIL,
+        "the refresh did not take: production's schedule is behind NJ Transit's publication, "
+        "and static_archives.njt reads last_check unchanged at 2025-12-10T20:33:19+00:00, no "
+        "error; this run does not vouch for its download: its own stop witness is past its "
+        "threshold (0 trips at a stop id its schedule lacks, 5 of 20 pairs above 250 km/h) (5 "
+        "of 10 checked trips contradict the schedule's train number (10 joined, 0 with no "
+        "identity, 0 repeated); 0 of 5 against the schedule this run downloaded); this run's "
+        "NJ Transit download completed at 2026-12-10T02:38:30+00:00 and production's "
+        "generation was promoted at 2026-12-09T20:33:20+00:00; the download's content is not "
+        "recorded and the generation's is not published",
+    )
+    for line in (witness, mismatch):
+        _assert_instructs_nothing(line)
+
+
+@pytest.mark.parametrize(
+    "lost,counts,vouch",
+    [
+        # Hoboken (63): 36 trips, 36 calls, past the stop witness's threshold. The stop arm
+        # and the monitor's own addition both hold, and both print.
+        pytest.param(
+            "63",
+            {
+                "running": 90,
+                "added": 4,
+                "missed": 0,
+                "absent_stop_trips": 36,
+                "absent_stop_calls": 36,
+                "measured_pairs": 1094,
+                "fast_pairs": 8,
+            },
+            "this run does not vouch for its download: it leaves 36 calls at a stop id its "
+            "schedule lacks, and its own stop witness is past its threshold (36 trips at a stop "
+            "id its schedule lacks, 8 of 1094 pairs above 250 km/h)",
+            id="hoboken-63",
+        ),
+        # Stop 54: four trips, four calls, under the threshold. The stop arm alone.
+        pytest.param(
+            "54",
+            {
+                "running": 90,
+                "added": 4,
+                "missed": 0,
+                "absent_stop_trips": 4,
+                "absent_stop_calls": 4,
+                "measured_pairs": 1126,
+                "fast_pairs": 8,
+            },
+            "this run does not vouch for its download: it leaves 4 calls at a stop id its "
+            "schedule lacks",
+            id="stop-54",
+        ),
+    ],
+)
+def test_ruling_n_a_download_that_lost_a_station_through_the_real_decode(
+    njt_held, lost, counts, vouch
+):
+    """Two of ruling N's cases (Claude's sixth pass on PR #165) through the real decode, the
+    real witnesses, the real rule and the real line: this run's download is the committed
+    njt_gtfs with one station out of its served table, read against the committed capture,
+    which joins and checks every train and misses none. Production holds a schedule missing
+    ten running trip ids (the MISS witness past) and under the stop witness, so the line
+    FAILs by the MISS witness and its clause is the vouch alone. The worker, holding the
+    committed schedule (0 calls at an absent stop id) beside this download, holds it back
+    on both, which the clause agrees with: Hoboken lost, by the stop arm and past the stop
+    witness's threshold, both reasons printing (the choice _vouches names); stop 54 lost,
+    under that threshold, which ruling M's verdicts let through, by the stop arm alone."""
+    import dataclasses
+
+    raw = (FIX / "njt_tu.pb").read_bytes()
+    short = dataclasses.replace(
+        njt_held, stops={stop: row for stop, row in njt_held.stops.items() if stop != lost}
+    )
+    fresh, own = _read_under(short, raw)
+    assert fresh.counts() == {
+        "joined": 86,
+        "checked": 86,
+        "number_mismatches": 0,
+        "no_identity": 0,
+        "repeated_identity": 0,
+    }
+    assert own.counts() == counts
+    live, live_counts = _read_under(njt_held, raw)
+    assert live_counts.counts() == _OWN_CAPTURE
+    assert cm.njt_feed.holds_candidate_back(live, fresh, live_counts, own) is True
+    line = _schedule_line(
+        fresh, own=own, njt_feeds=_witnessed(missed=10), static_archives=_refreshed()
+    )
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        "0 of 86 checked trips contradict the schedule's train number (87 joined, 0 with no "
+        "identity, 0 repeated); the refresh did not take: production's schedule is not the "
+        "one NJ Transit's trains run to, by the MISS witness (10 of 90 running trains carry a "
+        "trip id production's schedule lacks and are not marked ADDED; 0 of 90 against the "
+        "schedule this run downloaded), and static_archives.njt reads last_check unchanged at "
+        f"2025-12-10T20:33:19+00:00, no error; {vouch}; this run's NJ Transit download "
+        "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        "2026-12-09T20:33:20+00:00; the download's content is not recorded and the "
+        "generation's is not published",
+    )
+    _assert_instructs_nothing(line)
+
+
+def test_ruling_n_a_gap_both_schedules_share_fails_without_vouching():
+    """A cost ruling N names (Claude's sixth pass on PR #165, (d): equal counts are not
+    held), read as rulings E and I read production: production's last decode and this run's
+    each leave the same 4 calls at a stop id their schedules lack (stop 54, under the stop
+    witness's threshold on both sides), and production misses ten running trip ids. The
+    worker, setting 4 beside 4 on one body, promotes; the line, asking the rule with the
+    live side's 0, says this run does not vouch, and is the FAIL it would be either way
+    (ruling L), so nothing is withheld."""
+    stop_54 = {"absent_stop_trips": 4, "absent_stop_calls": 4, "measured_pairs": 1126}
+    line = _schedule_line(
+        _fresh(86),
+        own=_witness_counts(**stop_54),
+        njt_feeds=_witnessed(missed=10, **stop_54),
+        static_archives=_refreshed(),
+    )
+    assert (line.status, line.detail) == (
+        cm.FAIL,
+        "0 of 86 checked trips contradict the schedule's train number (87 joined, 0 with no "
+        "identity, 0 repeated); the refresh did not take: production's schedule is not the "
+        "one NJ Transit's trains run to, by the MISS witness (10 of 90 running trains carry a "
+        "trip id production's schedule lacks and are not marked ADDED; 0 of 90 against the "
+        "schedule this run downloaded), and static_archives.njt reads last_check unchanged at "
+        "2025-12-10T20:33:19+00:00, no error; this run does not vouch for its download: it "
+        "leaves 4 calls at a stop id its schedule lacks; this run's NJ Transit download "
+        "completed at 2026-12-10T02:38:30+00:00 and production's generation was promoted at "
+        "2026-12-09T20:33:20+00:00; the download's content is not recorded and the "
+        "generation's is not published",
+    )
+    _assert_instructs_nothing(line)
+    assert not cm.njt_feed.interlock_holds_back(
+        live_checked=86,
+        live_mismatches=0,
+        live_missed=0,
+        live_absent_calls=4,
+        candidate_checked=86,
+        candidate_mismatches=0,
+        candidate_missed=0,
+        candidate_absent_calls=4,
     )
 
 
@@ -6573,6 +6936,29 @@ def test_nothing_production_njt_schedule_can_emit_speaks_of_a_licence():
             static_archives=_refreshed(),
         ),
         _schedule_line(_fresh(86), own=_OWN_ONE_STOP_SHORT, njt_feeds=_witnessed(missed=10)),
+        # Ruling N's clauses (Claude's sixth pass on PR #165): one call at an absent stop id
+        # on either arm, the stop witness past by its share of fast pairs alone, and the
+        # stop arm and the monitor's own addition both printing (Hoboken's 36).
+        _schedule_line(
+            _fresh(86),
+            own=_OWN_ONE_CALL,
+            njt_feeds=_witnessed(**_PROD_MISS),
+            static_archives=_refreshed(),
+        ),
+        _five_of_ten_line(_FIVE_WITH_ONE_CALL),
+        _schedule_line(
+            _fresh(86),
+            own=_OWN_FAST_PAIRS_ONLY,
+            njt_feeds=_witnessed(**_PROD_MISS),
+            static_archives=_refreshed(),
+        ),
+        _five_of_ten_line(_FIVE_FAST_PAIRS_ONLY),
+        _schedule_line(
+            _fresh(86),
+            own=_witness_counts(absent_stop_trips=36, absent_stop_calls=36, measured_pairs=1094),
+            njt_feeds=_witnessed(**_PROD_MISS),
+            static_archives=_refreshed(),
+        ),
         _schedule_line(_fresh(45, 41), njt_feeds=_njt_feeds(44, 40)),
         _schedule_line(_fresh(86, 41), own=_witness_counts(), njt_feeds=_witnessed(**_PROD_MISS)),
         _schedule_line(None, njt_feeds=_njt_feeds(37, 37)),

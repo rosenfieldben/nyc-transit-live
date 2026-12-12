@@ -29,8 +29,9 @@ WHAT IT DOES, IN THE ORDER A CHECK RUNS (the design's 3.2):
      candidate and against the live generation; while the trains are in step under the live
      one and not under the candidate, the check is `held_back` and the live generation
      stays. While neither decode can judge (no body decoded within OBS_MAX_S, or too few
-     trips checked), it holds for at most one timer period from the candidate's first hold,
-     then promotes.
+     trips checked), it holds for at most one timer period from the first of an unbroken
+     run of such holds of that candidate, then promotes; a hold the interlock judged ends
+     that run and has no bound (ruling O, Claude's sixth pass on PR #165).
   5. Q12 (a) again, when the Eastern date moved since the gates judged it: a candidate
      with no service on the new date, where the live generation has, is `refused`.
   6. `promoted`: one assignment, `app.state.static["njt"] = gen`; the poll loop's sleep is
@@ -298,6 +299,9 @@ class ArchiveRefresh:
       - next_check_at: null while a check waits for an event rather than a time
         (`deferred`: the trains poll's next decode, or a token of a different mint).
       - held_back_since, held_back_content: null when no hold is current.
+      - held_unjudged_since: null where the hold on record was judged by the interlock, or
+        where there is none; else the first of the unbroken run of holds of that candidate
+        no decode could judge, from which Q21's bound counts (ruling O).
       - interlock_counts: null when the last check judged nothing (unchanged, refused,
         failed, deferred, a cold start's promotion); set with its three members null when
         the interlock had no usable body.
@@ -312,15 +316,22 @@ class ArchiveRefresh:
     next_check_at: float | None = None
     held_back_since: float | None = None
     held_back_content: str | None = None
+    # THE BOUND COUNTS NOT KNOWING, AND NOTHING ELSE (ruling O, Claude's sixth pass on PR
+    # #165, on the sixth review round's F2 and the sixth outside review's second finding).
+    # Q21's bound exists so that not knowing, neither decode able to judge, cannot keep a
+    # publication out for more than one timer period. A hold the interlock judged is not
+    # that: counted from held_back_since, which a judged hold sets too, a judged hold a
+    # period old was promoted by one stale body or one thin one. So the period runs from
+    # here: the end of the candidate's first hold in an unbroken run of holds no decode could
+    # judge. A judged hold ends the run and clears it, and it is cleared with the hold. It is
+    # also the one record of whether the current hold is that bounded one: no flag beside it
+    # could disagree with it.
+    held_unjudged_since: float | None = None
     interlock_counts: dict | None = None
     last_build_memory: dict | None = None
     # The worker's bookkeeping, not published.
     next_trigger: str = TIMER
     held_rung: int = 0
-    # Whether the current hold is the interlock's bounded one, neither decode able to judge,
-    # which promotes one timer period from the hold's start (Q21): a check that ends without
-    # clearing it must not wait past that (_held_bound).
-    held_neither: bool = False
     waiting: str | None = None  # "decode" or "mint" while deferred
     refused_token: BorrowedToken | None = None
     validity_fired: set[tuple[str | None, str]] = field(default_factory=set)
@@ -361,6 +372,10 @@ class ArchiveRefresh:
             "last_good_at": self.last_good_at,
             "held_back_since": self.held_back_since,
             "held_back_content": self.held_back_content,
+            # Served (ruling O (c)) so the read shows which kind of hold stands and when its
+            # bound falls: null where the hold on record was judged or there is none, which
+            # no bound ends; else the bound promotes at this instant plus the timer period.
+            "held_unjudged_since": self.held_unjudged_since,
             "interlock_counts": _copy_counts(self.interlock_counts),
             "last_build_memory": dict(self.last_build_memory)
             if self.last_build_memory is not None
@@ -415,13 +430,22 @@ def finish(
         content leave both. The hold's rung index goes with them: it climbs at each hold of
         the same content, starts again at another content's, and returns to the first rung
         only where the hold is cleared (item 4 on PR #165).
+      - held_unjudged_since (ruling O, Claude's sixth pass on PR #165): a hold no decode
+        could judge (`neither_could_judge`) sets it to its end where it is null or the hold's
+        content changed, so it stands at the first of an unbroken run of such holds of one
+        candidate; a hold the interlock judged clears it, since the judged hold ends the run
+        and the count. It is cleared wherever the hold is, and the checks that leave the hold
+        (`failed`, `deferred`, a refusal of the same content or of none) leave it: they judge
+        nothing, so they neither end the run nor start one.
       - interlock_counts is the check's own when it judged (`held_back`, a refresh's
         `promoted`, and a `refused` check the assignment's second look refused after the
         interlock judged it), and null otherwise (the third ruling: "at every check in which
         it judges").
       - next_check_at runs from the check's end: the period after any outcome but a hold;
-        a hold's rung, and while neither decode can judge, no later than one period after
-        the hold began, when the bound promotes; null while deferred (the rulings' item 1).
+        a hold's rung, and while the hold is one no decode could judge, no later than one
+        period after held_unjudged_since, when the bound promotes (_held_bound pulls a check
+        that leaves the hold back to the same instant); null while deferred (the rulings'
+        item 1).
       - THE EVIDENCE (Step 2), `evidence`, read at the check's END (the moment it acts,
         under the generation then held, so a promotion's own evidence is the new
         generation's: none until its first decode). While any run holds, an outcome that is
@@ -451,16 +475,27 @@ def finish(
     record.on_evidence = False
     record.usage_limited = usage_limited
     if outcome == HELD_BACK:
-        if record.held_back_content != content or record.held_back_since is None:
+        another = record.held_back_content != content or record.held_back_since is None
+        if another:
             record.held_back_since = ended_at
             record.held_back_content = content
             record.held_rung = 0
         delay = _rung_delay(record.held_rung, rand)
         record.held_rung += 1
         record.next_check_at = ended_at + delay
-        record.held_neither = neither_could_judge
-        if neither_could_judge:
-            record.next_check_at = min(record.next_check_at, record.held_back_since + NJT_PERIOD_S)
+        if not neither_could_judge:
+            # A JUDGED HOLD ENDS THE RUN AND THE COUNT (ruling O (a)): the interlock knew,
+            # so nothing here is the not knowing Q21's bound exists for, and a later hold
+            # that cannot be judged starts a new period of its own.
+            record.held_unjudged_since = None
+        elif another or record.held_unjudged_since is None:
+            record.held_unjudged_since = ended_at
+        if record.held_unjudged_since is not None:
+            # The bound's own check: no later than one period from the run's first hold,
+            # where _decide's `bounded` promotes.
+            record.next_check_at = min(
+                record.next_check_at, record.held_unjudged_since + NJT_PERIOD_S
+            )
         record.next_trigger = trigger
     else:
         clears_hold = outcome in (UNCHANGED, PROMOTED) or (
@@ -475,7 +510,7 @@ def finish(
             record.held_back_since = None
             record.held_back_content = None
             record.held_rung = 0
-            record.held_neither = False
+            record.held_unjudged_since = None
         if outcome == DEFERRED:
             record.next_check_at = None
             record.next_trigger = trigger
@@ -510,14 +545,21 @@ def finish(
 def _held_bound(record: ArchiveRefresh, ended_at: float, at: float) -> float:
     """`at`, or the end of the interlock's bounded hold if that comes first.
 
-    WHY (the second adversarial round on PR #165, F7). While neither decode can judge, the
-    hold promotes one timer period from its start (Q21), and the held_back branch of finish
-    schedules no later than that. A check that ends without clearing the hold, `failed` or a
-    refusal of the same content, used to wait its full period or rung from its own end, so
-    one late failed transfer pushed the bounded promotion up to a period past Q21's bound.
-    Only a check that ends BEFORE the bound is pulled back to it: one that ends at or after
-    it keeps its own wait, so a transfer failing at the bound is not retried at once in a
-    loop.
+    WHY (the second adversarial round on PR #165, F7). While the hold is one no decode could
+    judge, it promotes one timer period from held_unjudged_since (Q21), and the held_back
+    branch of finish schedules no later than that. A check that ends without clearing the
+    hold, `failed` or a refusal of the same content, used to wait its full period or rung
+    from its own end, so one late failed transfer pushed the bounded promotion up to a period
+    past Q21's bound. Only a check that ends BEFORE the bound is pulled back to it: one that
+    ends at or after it keeps its own wait, so a transfer failing at the bound is not retried
+    at once in a loop.
+
+    FROM THE RUN OF HOLDS NO DECODE COULD JUDGE, NOT THE CANDIDATE'S FIRST HOLD (ruling O,
+    Claude's sixth pass on PR #165). The bound exists so that not knowing cannot keep a
+    publication out more than one period. A hold the interlock judged has no bound, and a
+    candidate judged and then not judged is bounded a period from the first hold that could
+    not judge: counted from held_back_since, a judged hold a period old was promoted by the
+    first stale or thin body, and this pull-back brought that check forward to meet it.
 
     NOT A USAGE-LIMIT REFUSAL (Claude's second pass on PR #165, item 3). The bound's
     promotion needs a download, and getGTFS has just refused one: Q2 has such a check wait a
@@ -526,8 +568,8 @@ def _held_bound(record: ArchiveRefresh, ended_at: float, at: float) -> float:
     writes before it asks here and respond_to_evidence reads after."""
     if record.usage_limited:
         return at
-    if record.held_neither and record.held_back_since is not None:
-        bound = record.held_back_since + NJT_PERIOD_S
+    if record.held_unjudged_since is not None:
+        bound = record.held_unjudged_since + NJT_PERIOD_S
         if ended_at < bound:
             return min(at, bound)
     return at
@@ -1070,10 +1112,16 @@ async def _decide(
         if hold:
             return _Ended(HELD_BACK, held)
         if neither:
+            # Q21'S BOUND, COUNTED AS RULING O COUNTS IT (Claude's sixth pass on PR #165):
+            # one timer period from the first of this candidate's unbroken run of holds no
+            # decode could judge. A hold the interlock judged cleared held_unjudged_since, so
+            # a stale or thin body after it starts the period and promotes nothing; counted
+            # from held_back_since, it promoted a candidate the interlock had held for a
+            # reason, by the stop arm, the MISS arm or the behind arm alike.
             bounded = (
                 record.held_back_content == content
-                and record.held_back_since is not None
-                and taken_at - record.held_back_since >= NJT_PERIOD_S
+                and record.held_unjudged_since is not None
+                and taken_at - record.held_unjudged_since >= NJT_PERIOD_S
             )
             if not bounded:
                 return _Ended(HELD_BACK, {**held, "neither_could_judge": True})
@@ -1086,7 +1134,8 @@ async def _decide(
 
 class _Judged(NamedTuple):
     """The interlock's two decodes of one body, and each one's whole witness read (its misses
-    that are not ADDED, Q9, and its stop witness, Q8; ruling M)."""
+    that are not ADDED, Q9, and its stop witness, Q8, whose calls at absent stop ids the
+    interlock compares: ruling N)."""
 
     trip_updates: int
     live: njt_feed.IdentityReport
@@ -1098,8 +1147,8 @@ class _Judged(NamedTuple):
 def _judge(body: njt_feed.TripUpdateBody, live: NjtGeneration, candidate: NjtGeneration) -> _Judged:
     """The interlock's two decodes of one body, with the pure decoder, in the worker's
     thread (3.2), at the instant the trains poll decoded it; and each decode's witness read,
-    kept whole, by whose MISS count (Q9, Q21) and stop witness (Q8, ruling M) the interlock
-    judges."""
+    kept whole, by whose MISS count (Q9, Q21) and calls at absent stop ids (Q8's witness,
+    ruling N) the interlock judges."""
     trip_updates = njt_feed.count_trip_updates(body.raw)
     *_, live_report = njt_feed.decode_njt_trip_updates(
         body.raw, live.stops, live.trips, body.decoded_at, live.lines

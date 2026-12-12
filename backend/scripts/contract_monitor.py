@@ -4547,7 +4547,9 @@ def _judge_production_witnesses(
         # more is NJ Transit at odds with itself (WARN); at two or fewer, with production past
         # the code, the refresh did not take (FAIL). And where the stop witness is the one
         # under, this run missing three or more is a FAIL that does not vouch for its
-        # download (_vouches, beside production at its strongest, rulings E and I).
+        # download (_vouches, beside production at its strongest, rulings E and I); where
+        # the MISS witness is, so is this run leaving any call at a stop id its schedule
+        # lacks (ruling N) or its own stop witness past (the monitor's own addition).
         "miss": _OWN_PAST if own.missed >= njt_feed.MISS_RUN_MIN else _OWN_UNDER,
         "stop": _own_stop_read(own),
     }
@@ -4618,9 +4620,18 @@ def _interlock_would_hold(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessC
     """Whether the app's interlock would hold this run's download back beside production read
     at its strongest (Claude's fourth pass on PR #165, ruling I): njt_feed.interlock_holds_back
     ITSELF, never a copy of its rule, asked with the live side as this run's own decode has
-    it at its best (this run's checked, no mismatch, no miss, its stop witness not past) and
-    this run's own decode of its download as the candidate (its checked and mismatches, and
-    its witnesses' missed and whether its stop witness is past its threshold, ruling M).
+    it at its best (this run's checked, no mismatch, no miss, no call at a stop id its
+    schedule lacks) and this run's own decode of its download as the candidate (its checked
+    and mismatches, and its witnesses' missed and calls at stop ids its schedule lacks).
+
+    THE STOP QUESTION IS RULING N'S COUNTS (Claude's sixth pass on PR #165, in place of
+    ruling M's verdicts): the rule compares the calls each side leaves at stop ids its
+    schedule lacks, so asked with the live side's 0 it holds back a download that leaves any
+    such call, a station under the stop witness's threshold included (stop 54 lost: 4
+    calls). Whether this run's own stop witness is past its threshold is no longer the
+    rule's question, and is not asked here: _vouches asks it beside this one, as the
+    monitor's own addition (ruling N (c), for the fifth review round's F12), so that this
+    function answers only what the worker would do.
 
     ONE QUESTION, BOTH ARMS, asked through _vouches alone: whether this run vouches for its
     download is the clause every FAIL of the line ends its opening with (ruling L, Claude's
@@ -4636,17 +4647,22 @@ def _interlock_would_hold(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessC
     candidate's on ONE trip-update body, and production's counts are all of another, its
     last poll. Ruling E (Claude's third pass on PR #165, item 2) set production's missed to
     0 for that reason; ruling I does the same for its checked and number_mismatches, and
-    ruling M for its stop witness. Read off production, a production behind or unable to
-    judge was a live side the rule holds nothing back from, so this run's three misses read
-    as vouched for beside it (the fourth outside review's first case: production 4 checked,
-    this run 5 of 8 with 3 missed). On this run's own body the strongest live side the
-    worker could hold is this run's own decode in step, missing none and with its stop
-    witness not past, so: this run missing MISS_RUN_MIN or more that are not ADDED, or its
-    own stop witness past its threshold, is held back, whatever production's counts read.
+    ruling N for its calls at absent stop ids. Read off production, a production behind or
+    unable to judge was a live side the rule holds nothing back from, so this run's three
+    misses read as vouched for beside it (the fourth outside review's first case: production
+    4 checked, this run 5 of 8 with 3 missed); and read off production's calls, a
+    production already short a station would let a download short the same station, or
+    another with no more calls, read as vouched for. On this run's own body the strongest
+    live side the worker could hold is this run's own decode in step, missing none and
+    leaving no call at an absent stop id (under the committed schedule the committed capture
+    reads 0, ruling N (a)), so: this run missing MISS_RUN_MIN or more that are not ADDED, or
+    leaving one call or more at a stop id its schedule lacks, is held back, whatever
+    production's counts read.
 
     WHAT IT COSTS IS A CLAUSE, NOT A VERDICT. Where the worker reading one body would promote
     (the same four trains missing from both schedules in both bodies, 4 beside 4; a
-    production that checks none, 86 of 90 missed, beside this run's 3), the line says this
+    production that checks none, 86 of 90 missed, beside this run's 3; and from ruling N a
+    gap both schedules share, the same 4 calls at a stop id each lacks), the line says this
     run does not vouch, and is the FAIL it would be either way (ruling L)."""
     return njt_feed.interlock_holds_back(
         # This run's own decode at its best, not production's counts: production's are of
@@ -4656,14 +4672,15 @@ def _interlock_would_hold(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessC
         live_checked=fresh.checked,
         live_mismatches=0,
         live_missed=0,
-        # The live side's stop witness not past, at its strongest too (ruling M, Claude's
-        # fifth pass on PR #165): the rule then holds back a download whose own stop witness
-        # is past its threshold on this run's body, the worker's stop arm asked here.
-        live_stop_past=False,
+        # The live side with no call at an absent stop id, at its strongest too (ruling N,
+        # Claude's sixth pass on PR #165): production's calls are of another body as its
+        # misses are, and beside 0 the rule holds back a download that leaves any call at a
+        # stop id its own schedule lacks, the worker's stop arm asked here.
+        live_absent_calls=0,
         candidate_checked=fresh.checked,
         candidate_mismatches=fresh.counts()["number_mismatches"],
         candidate_missed=own.missed,
-        candidate_stop_past=njt_feed.stop_past_threshold(own),
+        candidate_absent_calls=own.absent_stop_calls,
     )
 
 
@@ -4680,21 +4697,36 @@ def _vouches(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessCounts | None)
     pass on PR #165, item 2 (a) and (b)): _VOUCHES, or _DOES_NOT_VOUCH and why. Asked of a
     decode both arms have already found clean and able to judge.
 
-    IT VOUCHES where its witnesses were read and the app's interlock, asked beside
-    production at its strongest (_interlock_would_hold), would not hold its download back:
-    so it misses fewer than three running trains that are not ADDED (rulings I and J), and,
-    by ruling M's arm, its own stop witness is not past its threshold (the fifth review
-    round's F12, and the fifth outside review's second finding: a download that restores
-    ten trip ids, or corrects 22 train numbers, and is itself one stop short is not vouched
-    for, on either arm). Where its witnesses read nothing there is no count to ask the rule
-    of, so it does not vouch either: it vouches on a count, never on the absence of one.
+    IT VOUCHES where its witnesses were read, the app's interlock, asked beside production
+    at its strongest (_interlock_would_hold), would not hold its download back, and its own
+    stop witness is not past its threshold. By the rule, it misses fewer than three running
+    trains that are not ADDED (rulings I and J) and leaves no call at a stop id its schedule
+    lacks (ruling N, Claude's sixth pass on PR #165: the rule's counts, asked with the live
+    side's 0). THE STOP WITNESS IS THE MONITOR'S OWN ADDITION, NOT THE RULE'S (ruling N (c),
+    for the fifth review round's F12): the rule no longer reads stop_past_threshold, so a
+    download past it by its share of fast pairs alone, leaving no call at an absent stop id,
+    is one the worker would promote; the line still does not vouch for it, so that it never
+    calls good a download whose own stop witness the witness arm would read as past (F12
+    found the mismatch arm doing so in the line that read the same witness as at odds).
+    Together they keep the fifth outside review's second finding closed: a download that
+    restores ten trip ids, or corrects 22 train numbers, and is itself one stop short is not
+    vouched for, on either arm. Where its witnesses read nothing there is no count to ask
+    the rule of, so it does not vouch either: it vouches on a count, never on the absence of
+    one.
 
-    THE INTERLOCK DECIDES, AND THE REASONS ONLY SAY WHICH OF ITS ARMS HELD, each that holds
-    in the rule's own order and in this run's own counts: a decode behind its own schedule
-    (none reaches here, since both arms WARN on a decode that disagrees, but the rule has
-    the arm and the clause can name it), misses at Q9's trigger or more, a stop witness
-    past its threshold. A reason is never asked in the rule's place, so the clause cannot
-    drift from what the worker would do.
+    THE RULE AND THE ADDITION DECIDE, AND THE REASONS ONLY SAY WHICH HELD, each that holds,
+    in this run's own counts: the rule's arms first, in its own order (interlock_holds_back:
+    a decode behind its own schedule, which none reaches here, since both arms WARN on a
+    decode that disagrees, but the rule has the arm and the clause can name it; calls at a
+    stop id its schedule lacks; misses at Q9's trigger or more), then the addition's, a
+    stop witness past its threshold. WHERE THE STOP ARM AND THE ADDITION BOTH HOLD, BOTH
+    PRINT (a choice, named so it can be contested): Hoboken's 63 lost leaves 36 calls and
+    puts the witness past by 36 trips, and the first reason says the worker would hold the
+    download back while the second gives the trips and the share of fast pairs the addition
+    read, so a reader can tell it from a download under the threshold (stop 54 lost: 4
+    calls, the first alone) and from one past it by the share alone (the second alone). A
+    reason is never asked in the decision's place, so the clause cannot drift from what
+    decided it.
 
     WHAT IT SAYS DECIDES NOTHING. A cold start for NJ Transit's refresh is Ben's recorded
     decision (ruling L), and the README's runbook names a run that does not vouch for its
@@ -4702,20 +4734,31 @@ def _vouches(fresh: njt_feed.IdentityReport, own: njt_feed.WitnessCounts | None)
     read."""
     if own is None:
         return _DOES_NOT_VOUCH + "its own witnesses read nothing"
-    if not _interlock_would_hold(fresh, own):
+    # THE MONITOR'S OWN ADDITION, NOT THE RULE'S (ruling N (c), Claude's sixth pass on PR
+    # #165, for the fifth review round's F12): nor does it vouch for a download whose own stop
+    # witness is past its threshold, its share of fast pairs included, which the rule no
+    # longer reads.
+    if not _interlock_would_hold(fresh, own) and not njt_feed.stop_past_threshold(own):
         return _VOUCHES
     mismatches = fresh.counts()["number_mismatches"]
     why: list[str] = []
+    # The rule's arms in interlock_holds_back's own order, each as _interlock_would_hold
+    # asks it (the live side in step, missing none, leaving no call at an absent stop id).
     if njt_feed.schedule_behind(mismatches, fresh.checked):
         why.append(
             f"its own decode is behind its schedule ({mismatches} of {fresh.checked} checked "
             "trips contradict it)"
         )
+    if own.absent_stop_calls > 0:
+        calls = "call" if own.absent_stop_calls == 1 else "calls"
+        why.append(f"it leaves {own.absent_stop_calls} {calls} at a stop id its schedule lacks")
     if own.missed >= njt_feed.MISS_RUN_MIN:
         why.append(
             f"it lacks the trip ids of {own.missed} running trains not marked ADDED, "
             f"{njt_feed.MISS_RUN_MIN} or more"
         )
+    # The addition last, beside the stop arm where both hold (the docstring's choice): its
+    # trips and share of fast pairs are what it read, which the calls above do not say.
     if njt_feed.stop_past_threshold(own):
         why.append(
             f"its own stop witness is past its threshold ({own.absent_stop_trips} trips at a "
@@ -4822,9 +4865,10 @@ def _judge_production_njt_schedule(
         Transit's publication, and the refresh did not take it. FAIL, naming what the
         refresh last did (static_archives.njt's last_check, last_checked_at and
         last_refresh_error, _refresh_did_not_take), its opening ending with whether this
-        run vouches for its download (_vouches: its own witnesses read, and the app's
-        interlock, asked beside production at its strongest, would not hold it back; ruling
-        L, Claude's fifth pass on PR #165, completing rulings I, J and M). Against a
+        run vouches for its download (_vouches: its own witnesses read, the app's
+        interlock, asked beside production at its strongest, would not hold it back, and its
+        own stop witness is not past its threshold; ruling L, Claude's fifth pass on PR
+        #165, completing rulings I and J, and ruling N in the sixth). Against a
         production that publishes no refresh fields, a release before Release 2, it opens
         with what it reads, "production's schedule is behind NJ Transit's publication", and
         instructs nothing. Either FAIL ends with the two instants and two contents
@@ -4978,7 +5022,9 @@ def _judge_production_njt_schedule(
     # witness arm asks too (_vouches): asked of production's own counts the rule held
     # nothing back from a live generation that is behind, so this run's three or more
     # misses read as vouched for (the review's second case: 5 of 10 beside a decode missing
-    # 5), and by the misses alone a download one stop short did (the fifth round's F12).
+    # 5), and by the misses alone a download one stop short did (the fifth round's F12,
+    # which the rule's calls at absent stop ids and the monitor's own read of its stop
+    # witness now each answer, ruling N).
     took = _refresh_did_not_take(data)
     vouch = _vouches(fresh, own)
     times = _fail_times(data, downloaded_at, content)

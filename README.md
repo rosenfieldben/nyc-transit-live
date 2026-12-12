@@ -858,8 +858,11 @@ Step 1 its `last_promoted_at` is the instant the schedule now serving was swappe
 `service_through`), and its refresh's fields say what the last check did and when the
 next is due (`last_checked_at`, `last_check`, `last_check_trigger`, `last_refresh_error`,
 `consecutive_failures`, `next_check_at`, `held_back_since`, `held_back_content`,
-`interlock_counts`, `last_build_memory`, and since Step 2 `last_good_at` and
-`refresh_failing`); the other archives carry those fields null
+`interlock_counts`, `last_build_memory`, and since Step 2 `last_good_at`, `refresh_failing`
+and `held_unjudged_since`, the end of the first of an unbroken run of holds no decode could
+judge (Q21's bound promotes one timer period after it; null where the hold on record was
+judged or there is none: ruling O, Claude's sixth pass on PR #165)); the other archives carry
+those fields null
 until the design's Step 4. Beside it, `python_version` is the interpreter serving
 (`degraded_members`: the
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
@@ -1242,11 +1245,14 @@ The question arises only where the refresh is not curing itself: `/healthz` name
 stopped (`next_check_at` more than ten minutes past with no check since).
 
 The read, taken twice a minute apart, and again after `last_checked_at` moves where a check
-may be in flight (a deferral re-runs at the next decode: the fifth review round's F10, and the
-outside review's replay of it), and recorded: `/healthz`'s codes; `static_archives.njt`'s
+may be in flight (a deferral re-runs only once a token can be borrowed, so after a refused
+token it waits for a new mint, looked for at each decode and every 60 s, and not for the next
+decode: the fifth review round's F10, the outside review's replay of it, and the sixth outside
+review's P3), and recorded: `/healthz`'s codes; `static_archives.njt`'s
 `last_check`, `last_check_trigger`, `last_checked_at`, `next_check_at`, `last_refresh_error`,
 `consecutive_failures`, `refresh_failing`, `held_back_content`, `held_back_since`,
-`last_good_at`, `interlock_counts`, and `generation`'s `content` and `promoted_at`;
+`held_unjudged_since`, `last_good_at`, `interlock_counts`, and `generation`'s `content` and
+`promoted_at`;
 `njt_feeds`' counts; and the newest scheduled run's `production:njt-schedule` line, with
 whether that run vouches for its download where the line is a `FAIL`, the only verdict that
 says (a `PASS` or `WARN` says nothing of the run's own download, and the record says so).
@@ -1265,7 +1271,11 @@ for the decision and not as clauses:
   bytes before the start or a member named twice, is one a cold start accepts, and then loads
   a file the worker still refuses;
 - `consecutive_failures` that refusals helped reach (the fifth review round's F1: the
-  `failures` arm counts both, so read which the last checks were);
+  `failures` arm counts both, so read which the last checks were): `static_archives.njt`
+  shows the last check only, so two refusals and a failure read there as three failures do,
+  and the checks before the last are read in the worker's log, where each logs
+  `NJ Transit static check (<trigger>): <outcome>` with its error (the sixth outside
+  review's P3);
 - an alarm that has outlasted its trigger: `njt_feeds` no longer reading behind while the code
   is still named (the fourth outside review's second case);
 - counts served by a poll that has stalled (the fourth outside review's smaller finding);
@@ -1633,16 +1643,18 @@ both, "this run vouches for its download" or "this run does not vouch for its do
 why. This run vouches where its decode is clean, its own witnesses were read, and the app's
 interlock, asked beside production at its strongest (the second arm's question, below),
 would not hold its download back: it misses fewer than three running trains that are not
-ADDED (Claude's fourth pass on PR #165, rulings I and J), and its own stop witness is not past
-its threshold (ruling M). Otherwise the clause gives this run's own counts: its misses, its
-stop witness's trips at a stop id its schedule lacks and its fast pairs, or that its
-witnesses read nothing. Either way the line is a `FAIL`, production being behind, and that
-alarm stays loud; the two instants and two contents print. Against a production that
-publishes no refresh fields, a release before Release 2, it opens with what it reads,
-"production's schedule is behind NJ Transit's publication", and the same clause. This run not
-clean either is a `WARN`: NJ Transit's realtime feed and its own schedule endpoint disagree,
-as run 445 caught them doing on 2026-11-10, and a cold start would load a schedule that
-disagrees too. Production over it on
+ADDED (Claude's fourth pass on PR #165, rulings I and J), and it leaves no call at a stop id
+its schedule lacks (ruling N, Claude's sixth pass on PR #165); and, the monitor's own
+addition, its own stop witness is not past its threshold, its share of fast pairs included.
+Otherwise the clause gives this run's own counts, the rule's in the rule's order and then the
+addition's: its calls at a stop id its schedule lacks, its misses, its stop witness's trips at
+such a stop id and its fast pairs, or that its witnesses read nothing. Either way
+the line is a `FAIL`, production being behind, and that alarm stays loud; the two instants
+and two contents print. Against a production that publishes no refresh fields, a release
+before Release 2, it opens with what it reads, "production's schedule is behind NJ Transit's
+publication", and the same clause. This run not clean either is a `WARN`: NJ Transit's
+realtime feed and its own schedule endpoint disagree, as run 445 caught them doing on
+2026-11-10, and a cold start would load a schedule that disagrees too. Production over it on
 a run with nothing to set beside it is a `WARN` that says so. So is production over it when
 the app's own gate refuses the publication the run downloaded (`njt-static` `FAIL`s on
 that, and a cold start onto it would serve no NJ Transit). A production decode too thin to
@@ -1673,12 +1685,14 @@ arm a `WARN`, so with the code named no line failed and no push was sent). The c
 the worker's rule itself, with production read at its strongest throughout (Claude's third
 pass on PR #165, item 2, ruling E, and Claude's fourth pass on PR #165, ruling I): the live
 side is this run's own decode at its best, its `checked` with no mismatch, no train missed
-and its stop witness not past, and the candidate is this run's decode as it is. Production's
-counts, its `missed`, `checked` and `number_mismatches` alike, are of another trip-update
-body, its last poll, and on this run's own body the strongest live side the worker could hold
-is one in step that misses none. So this run missing three or more running trains that are
-not ADDED does not vouch, and the clause gives this run's `missed` alone, whatever
-production's counts read: ruling B's rule for the MISS witness is the stop witness's too. The
+and no call at a stop id its schedule lacks (ruling N), and the candidate is this run's decode
+as it is. Production's counts, its `missed`, `checked` and `number_mismatches` alike, are of
+another trip-update body, its last poll, and on this run's own body the strongest live side
+the worker could hold is one in step that misses none and leaves no call at an absent stop
+id. So this run missing three or more running trains that are not ADDED, or leaving any call
+at a stop id its schedule lacks, does not vouch, and the clause gives this run's own counts
+alone, whatever production's counts read: ruling B's rule for the MISS witness is the stop
+witness's too. The
 fourth outside review's first case (production 4 checked, this run 5 of 8 with 3 missed) is a
 `FAIL` that does not vouch, and so are the two that were costs while the arm withheld its
 `FAIL`: the same four trains missing from both schedules and running in both bodies (4 beside

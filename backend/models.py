@@ -1072,9 +1072,11 @@ class InterlockDecode(BaseModel):
     missed: int | None = None
     # Ruling M (Claude's fifth pass on PR #165): the stop witness the interlock also judges by,
     # its three counts and its verdict, so a hold whose numbers and misses are equal says why
-    # by either arm of the threshold (the sixth review round's F6). Null on a record from
+    # by either arm of the threshold (the sixth review round's F6), and from ruling N
+    # (Claude's sixth pass) the calls at absent stop ids it judges by. Null on a record from
     # before.
     absent_stop_trips: int | None = None
+    absent_stop_calls: int | None = None
     measured_pairs: int | None = None
     fast_pairs: int | None = None
     stop_past: bool | None = None
@@ -1154,6 +1156,12 @@ class StaticArchiveStatus(BaseModel):
     # candidate's content; both null when no hold is current (the design's second ruling).
     held_back_since: float | None = None
     held_back_content: str | None = None
+    # The first of the unbroken run of holds of that candidate no decode could judge, from
+    # which Q21's bound counts: it promotes at this instant plus the timer period (ruling O,
+    # Claude's sixth pass on PR #165). Null where the hold on record was judged, which no
+    # bound ends, or where there is none, so the read shows which kind of hold stands and
+    # when its bound falls. ADDITIVE.
+    held_unjudged_since: float | None = None
     # What the interlock judged by at the last check (the third ruling); its three members
     # null when it had no usable trip-update body (the fourth); null itself when the last
     # check judged nothing.

@@ -35,6 +35,7 @@ import copy
 import io
 import itertools
 import json
+import logging
 import math
 import types
 import warnings
@@ -755,7 +756,7 @@ def test_a_hold_cleared_between_its_checks_begins_its_rungs_again_as_ruled(betwe
     assert len(day) == 49
 
 
-def _neither_hold(record, *, ended_at: float) -> None:
+def _neither_hold(record, *, ended_at: float, content: str = "candidate") -> None:
     """A check that ended held back because neither decode could judge (Q21's bounded hold)."""
     static_refresh.finish(
         record,
@@ -763,7 +764,7 @@ def _neither_hold(record, *, ended_at: float) -> None:
         trigger="timer",
         ended_at=ended_at,
         error=static_refresh.TRAINS_NOT_ON_IT,
-        content="candidate",
+        content=content,
         counts={"trip_updates": None, "live": None, "candidate": None},
         neither_could_judge=True,
         rand=mid,
@@ -801,9 +802,19 @@ def test_a_check_that_keeps_the_bounded_hold_waits_no_later_than_its_bound():
     record = after_a_timer_check()
     _neither_hold(record, ended_at=T)
     _ended(record, "unchanged", ended_at=T + 1000)
-    assert record.held_neither is False
+    assert record.held_unjudged_since is None
     _ended(record, "failed", ended_at=T + 20460)
     assert record.next_check_at == T + 20460 + 21600
+
+
+def _judged_then_unjudged() -> static_refresh.ArchiveRefresh:
+    """A candidate the interlock held back by its judgment at T - 5000, then could not judge
+    at T: held_back_since the judged hold's end, held_unjudged_since the unjudged one's."""
+    record = after_a_timer_check(ended_at=T - 6000)
+    _ended(record, "held_back", ended_at=T - 5000, content="candidate")
+    _neither_hold(record, ended_at=T)
+    assert (record.held_back_since, record.held_unjudged_since) == (T - 5000, T)
+    return record
 
 
 def test_a_usage_limit_refusal_keeps_its_period_through_the_bounded_hold():
@@ -811,10 +822,12 @@ def test_a_usage_limit_refusal_keeps_its_period_through_the_bounded_hold():
     usage-limit refusal 310 minutes into it. Its next check is a whole period after the
     refusal (Q2), not the hold's bound 50 minutes later, since the bound's promotion needs a
     download getGTFS has just refused; with a run open or not. A failed check that was not
-    usage-limited is still pulled back to the bound."""
+    usage-limited is still pulled back to the bound. Since ruling O (Claude's sixth pass on
+    PR #165) that bound is read from held_unjudged_since, so the candidate here was judged
+    and held 5,000 s before the hold no decode could judge: counted from held_back_since, the
+    bound would have passed before the failure, and nothing would pull it back."""
     for evidence in (NO_EVIDENCE, Evidence(behind=behind(T + 18000))):
-        record = after_a_timer_check()
-        _neither_hold(record, ended_at=T)
+        record = _judged_then_unjudged()
         static_refresh.finish(
             record,
             "failed",
@@ -830,10 +843,284 @@ def test_a_usage_limit_refusal_keeps_its_period_through_the_bounded_hold():
         # review round's F6: this step used to respond with no evidence, which could not fail.)
         respond(record, Evidence(stop=stop_run(T + 18700)), now=T + 18700)
         assert (record.evidence_due, record.next_check_at) == (None, T + 18600 + 21600)
-    record = after_a_timer_check()
-    _neither_hold(record, ended_at=T)
+    record = _judged_then_unjudged()
     _ended(record, "failed", ended_at=T + 18600)
     assert record.next_check_at == T + 21600, "not usage-limited: the bound still holds"
+
+
+# RULING O (Claude's sixth pass on PR #165, on the sixth review round's F2 and the sixth
+# outside review's second finding): Q21's bound counts not knowing, and nothing else. Its
+# period runs from held_unjudged_since, the first of a candidate's unbroken run of holds no
+# decode could judge; a judged hold ends that run, and held_back_since stays the first hold of
+# any kind.
+
+
+def test_a_judged_hold_then_unjudged_ones_count_the_bound_from_the_first_unjudged():
+    """Ruling O (a) and (b): a candidate the interlock judged and held at T, then could not
+    judge from T + 30000 on. held_back_since stays T; held_unjudged_since is the first
+    unjudged hold's end, and both pull-backs fall one period after it, at T + 51600: finish's
+    for a hold whose rung runs past it, _held_bound's for a failure a second before it. Not
+    one period after held_back_since, T + 21600, long past, and not a second before."""
+    record = after_a_timer_check(ended_at=T - 1000)
+    _ended(record, "held_back", ended_at=T, content="candidate")
+    assert (record.held_back_since, record.held_unjudged_since, record.next_check_at) == (
+        T,
+        None,
+        T + 600,
+    )
+    _neither_hold(record, ended_at=T + 30000)
+    assert (record.held_back_since, record.held_unjudged_since, record.next_check_at) == (
+        T,
+        T + 30000,
+        T + 31200,
+    )
+    _neither_hold(record, ended_at=T + 49000)
+    assert (record.held_back_since, record.held_unjudged_since, record.next_check_at) == (
+        T,
+        T + 30000,
+        T + 51400,
+    )
+    _neither_hold(record, ended_at=T + 51000)
+    assert record.next_check_at == T + 51600, "the rung, 3600 s, pulled back to the bound"
+    _ended(record, "failed", ended_at=T + 51599)
+    assert record.next_check_at == T + 51600, "a second before the bound: pulled back to it"
+    _ended(record, "failed", ended_at=T + 51600)
+    assert record.next_check_at == T + 51600 + 21600, "at the bound: its own wait"
+
+
+def test_a_judged_hold_between_two_unjudged_runs_starts_the_count_again():
+    """Ruling O (a): a judged hold ends the run and the count, and the next hold that cannot
+    be judged starts a new one. Two unjudged holds from T, a judged one at T + 1800, an
+    unjudged one at T + 4200: the bound is T + 25800, so a failure at T + 25000 waits for it
+    and not for its own period; counted from the first run, T + 21600, it would have passed."""
+    record = after_a_timer_check(ended_at=T - 1000)
+    _neither_hold(record, ended_at=T)
+    _neither_hold(record, ended_at=T + 600)
+    assert (record.held_back_since, record.held_unjudged_since) == (T, T)
+    _ended(record, "held_back", ended_at=T + 1800, content="candidate")
+    assert (record.held_back_since, record.held_unjudged_since, record.next_check_at) == (
+        T,
+        None,
+        T + 4200,
+    )
+    _neither_hold(record, ended_at=T + 4200)
+    assert (record.held_back_since, record.held_unjudged_since, record.next_check_at) == (
+        T,
+        T + 4200,
+        T + 7800,
+    )
+    _ended(record, "failed", ended_at=T + 25000)
+    assert record.next_check_at == T + 25800
+
+
+def test_a_candidate_never_judged_is_bounded_from_its_first_hold_as_before():
+    """Q21 as it stood, for a candidate no decode could ever judge: held_unjudged_since is its
+    first hold's end, as held_back_since is, through every hold of the run, and the bound's
+    check falls one period after it (test_static_generation's
+    test_with_no_usable_body_the_hold_publishes_null_counts promotes there, unchanged)."""
+    record = after_a_timer_check(ended_at=T - 1000)
+    nexts = []
+    for at in (T, T + 600, T + 1800, T + 4200, T + 21000):
+        _neither_hold(record, ended_at=at)
+        assert (record.held_back_since, record.held_unjudged_since) == (T, T)
+        nexts.append(record.next_check_at)
+    assert nexts == [T + 600, T + 1800, T + 4200, T + 7800, T + 21600]
+
+
+def test_another_candidates_unjudged_hold_starts_its_own_run():
+    """A hold of another content is another candidate: its first hold no decode could judge
+    starts its own run, as it starts its own held_back_since (the second ruling)."""
+    record = after_a_timer_check(ended_at=T - 1000)
+    _neither_hold(record, ended_at=T)
+    _neither_hold(record, ended_at=T + 600, content="another")
+    assert (
+        record.held_back_since,
+        record.held_back_content,
+        record.held_unjudged_since,
+        record.next_check_at,
+    ) == (T + 600, "another", T + 600, T + 1200)
+
+
+@pytest.mark.parametrize(
+    "outcome,content,after",
+    [
+        pytest.param("failed", None, (T - 500, "candidate", T), id="failed-leaves-it"),
+        pytest.param("deferred", None, (T - 500, "candidate", T), id="deferred-leaves-it"),
+        pytest.param("refused", "candidate", (T - 500, "candidate", T), id="refused-same"),
+        pytest.param("refused", None, (T - 500, "candidate", T), id="refused-no-content"),
+        pytest.param("unchanged", None, (None, None, None), id="unchanged-clears-it"),
+        pytest.param("promoted", None, (None, None, None), id="promoted-clears-it"),
+        pytest.param("refused", "another", (None, None, None), id="refused-another"),
+    ],
+)
+def test_held_unjudged_since_goes_with_the_hold_and_nothing_unjudged_ends_its_run(
+    outcome, content, after
+):
+    """Ruling O (a): the instant is cleared wherever the hold is, by `unchanged`, `promoted`
+    and a refusal of another content; `failed`, `deferred` and a refusal of the same content
+    or of none judge nothing, so they leave the hold and leave the run as it was. A judged
+    hold at T - 500 first, so held_back_since and held_unjudged_since differ here."""
+    record = after_a_timer_check(ended_at=T - 1000)
+    _ended(record, "held_back", ended_at=T - 500, content="candidate")
+    _neither_hold(record, ended_at=T)
+    _ended(record, outcome, ended_at=T + 100, content=content)
+    assert (record.held_back_since, record.held_back_content, record.held_unjudged_since) == after
+
+
+def test_published_serves_held_unjudged_since_and_null_on_a_judged_hold():
+    """Ruling O (c): static_archives.njt serves the instant, so the read shows which kind of
+    hold stands and when its bound falls (at it plus the timer period): the instant after a
+    hold no decode could judge, null after a judged one, held_back_since kept."""
+    record = after_a_timer_check(ended_at=T - 1000)
+    _neither_hold(record, ended_at=T)
+    assert record.published() == {
+        "last_checked_at": T,
+        "last_check": "held_back",
+        "last_check_trigger": "timer",
+        "last_refresh_error": "the trains are not on this publication yet",
+        "consecutive_failures": 0,
+        "next_check_at": T + 600,
+        "last_good_at": T,
+        "held_back_since": T,
+        "held_back_content": "candidate",
+        "held_unjudged_since": T,
+        "interlock_counts": {"trip_updates": None, "live": None, "candidate": None},
+        "last_build_memory": None,
+    }
+    _ended(record, "held_back", ended_at=T + 600, content="candidate")
+    assert record.published() == {
+        "last_checked_at": T + 600,
+        "last_check": "held_back",
+        "last_check_trigger": "behind",
+        "last_refresh_error": "the reason",
+        "consecutive_failures": 0,
+        "next_check_at": T + 1800,
+        "last_good_at": T + 600,
+        "held_back_since": T,
+        "held_back_content": "candidate",
+        "held_unjudged_since": None,
+        "interlock_counts": {"trip_updates": None, "live": None, "candidate": None},
+        "last_build_memory": None,
+    }
+
+
+async def test_the_checks_bound_counts_from_the_first_hold_it_could_not_judge(live):
+    """Ruling O through static_refresh.check_njt, the MISS arm's hold (the trains' trip ids
+    are not the candidate's: 86 missed beside 0). Judged and held at TU_NOW + 60; a period
+    on, the trains poll's body is still the one decoded at TU_NOW, too old to judge. Counted
+    from held_back_since, that check promoted (the sixth outside review's second finding);
+    now it holds, and starts the period: held a second short of it, promoted at it."""
+    app = world(live)
+    record = static_refresh.ArchiveRefresh()
+    clock = Clock(TU_NOW + 60)
+    io = io_for(clock, body=archive(renamed_trips()))
+    keep_body(app, TU, TU_NOW)
+
+    def hold() -> tuple:
+        return (
+            record.last_check,
+            record.held_back_since,
+            record.held_unjudged_since,
+            record.next_check_at,
+        )
+
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    assert (record.interlock_counts["live"]["missed"], record.interlock_counts["candidate"]) == (
+        0,
+        {
+            "joined": 0,
+            "checked": 0,
+            "number_mismatches": 0,
+            "missed": 86,
+            "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
+            "measured_pairs": 1130,
+            "fast_pairs": 8,
+            "stop_past": False,
+        },
+    )
+    assert hold() == ("held_back", TU_NOW + 60, None, TU_NOW + 660)
+    clock.now = TU_NOW + 60 + PERIOD
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
+    assert hold() == ("held_back", TU_NOW + 60, TU_NOW + 60 + PERIOD, TU_NOW + 60 + PERIOD + 1200)
+    clock.now = TU_NOW + 60 + 2 * PERIOD - 1
+    assert await static_refresh.check_njt(app, record, "timer", io) == "held_back"
+    assert hold() == ("held_back", TU_NOW + 60, TU_NOW + 60 + PERIOD, TU_NOW + 60 + 2 * PERIOD)
+    clock.now = TU_NOW + 60 + 2 * PERIOD
+    assert await static_refresh.check_njt(app, record, "timer", io) == "promoted"
+    assert app.state.static["njt"] is not live
+    assert hold() == ("promoted", None, None, TU_NOW + 60 + 3 * PERIOD)
+
+
+async def test_api_status_serves_held_unjudged_since(live, monkeypatch):
+    """Ruling O (c) on the served surface, through the real worker and /api/status: after a
+    hold no decode could judge (no trip-update body kept), static_archives.njt's
+    held_unjudged_since is that check's end; after a judged hold it is null, held_back_since
+    kept."""
+    clock = Clock(TU_NOW + 60)
+    app, held, worker = held_world(live, clock, body=archive(renamed_trips()))
+    serve_healthz(monkeypatch, held, worker, clock)
+
+    async def njt_entry() -> dict:
+        transport = httpx.ASGITransport(app=app_module.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://status") as client:
+            entry = (await client.get("/api/status")).json()["static_archives"]["njt"]
+        return {key: entry[key] for key in ("last_check", "held_back_since", "held_unjudged_since")}
+
+    clock.advance(1000)
+    assert await worker.check("timer") == "held_back"
+    unjudged = clock.now
+    assert await njt_entry() == {
+        "last_check": "held_back",
+        "held_back_since": unjudged,
+        "held_unjudged_since": unjudged,
+    }
+    clock.advance(600)
+    keep_body(app, TU, clock.now)
+    assert await worker.check("timer") == "held_back"
+    assert await njt_entry() == {
+        "last_check": "held_back",
+        "held_back_since": unjudged,
+        "held_unjudged_since": None,
+    }
+
+
+async def test_two_refusals_and_a_failure_read_as_three_failures_and_the_log_tells_them_apart(
+    live, caplog
+):
+    """The sixth outside review's P3, as the runbook's (e) now states it: static_archives.njt
+    shows the last check only, so two refusals and a failure are served exactly as three
+    failures are, and the checks before the last are read in the worker's log, one line each,
+    "NJ Transit static check (<trigger>): <outcome>" with its error."""
+    failure = njt_auth.NjtUpstreamError("NJ Transit returned HTTP 503")
+
+    async def served_after(bodies) -> dict:
+        app = world(live)
+        record = static_refresh.ArchiveRefresh()
+        clock = Clock(TU_NOW + 60)
+        for body in bodies:
+            await static_refresh.check_njt(app, record, "timer", io_for(clock, body=body))
+            clock.advance(100)
+        return record.published()
+
+    three_failures = await served_after([failure, failure, failure])
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="static_refresh")
+    mixed = await served_after([refused_candidate("A"), refused_candidate("B"), failure])
+    assert mixed == three_failures
+    assert (mixed["last_check"], mixed["consecutive_failures"], mixed["last_refresh_error"]) == (
+        "failed",
+        3,
+        "NjtUpstreamError",
+    )
+    assert [r.getMessage() for r in caplog.records if r.name == "static_refresh"] == [
+        "NJ Transit static check (timer): refused "
+        "(invalid archive: stops.txt yielded no usable stops)",
+        "NJ Transit static check (timer): refused "
+        "(invalid archive: stops.txt yielded no usable stops)",
+        "NJ Transit static check (timer): failed (NjtUpstreamError)",
+    ]
 
 
 # Claude's second pass on PR #165, item 5: the bound restated as what it is. The figures by
@@ -858,9 +1145,10 @@ def _ladder(outcomes, *, cycle: bool, horizon: float) -> list[float]:
     run that starts at 1 and holds throughout, at the shortest jitter, each check ending at
     its own start: `outcomes` in turn, cycled or the last repeated. Holds and same-content
     refusals are of one content, another content's refusal of a second. THE WORKER'S OWN
-    BOUND IS MODELLED: a hold neither decode can judge, of one content, a period after it
-    began, is a promotion (_decide's `bounded`), or the harness would loop on an outcome the
-    worker cannot return. A promotion's own evidence is none, and a run under the new
+    BOUND IS MODELLED: a hold neither decode can judge, of one content, a period after the
+    first of its unbroken run of such holds (held_unjudged_since, ruling O), is a promotion
+    (_decide's `bounded`), or the harness would loop on an outcome the worker cannot
+    return. A promotion's own evidence is none, and a run under the new
     generation starts at its first decode. Pure: finish and respond_to_evidence alone."""
     record = static_refresh.ArchiveRefresh()
     static_refresh.finish(record, "unchanged", trigger="timer", ended_at=0.0, rand=shortest)
@@ -878,8 +1166,8 @@ def _ladder(outcomes, *, cycle: bool, horizon: float) -> list[float]:
         if (
             outcome == "held_back_neither"
             and record.held_back_content == "A"
-            and record.held_back_since is not None
-            and now - record.held_back_since >= static_refresh.NJT_PERIOD_S
+            and record.held_unjudged_since is not None
+            and now - record.held_unjudged_since >= static_refresh.NJT_PERIOD_S
         ):
             outcome = "promoted"
         ended = {"trigger": "stop", "ended_at": now, "rand": shortest}
@@ -943,7 +1231,7 @@ def _most_in_any(times: list[float], span: float) -> int:
             + ["held_back_neither", "failed", "held_back"],
             False,
             86400.0,
-            33,
+            32,
             id="one-candidate-24h-the-outside-reviews-sequence",
         ),
         pytest.param(["held_back", "held_back", "unchanged"], True, 21600.0, 16, id="two-6h"),
@@ -957,18 +1245,28 @@ def _most_in_any(times: list[float], span: float) -> int:
 def test_the_bounds_measured_rows_are_counts_by_shape(outcomes, cycle, horizon, count):
     """Item 5 (a): the bound's table, row by row, as measured counts from the timer check at
     0 (planning estimates by shape, ruling A, not maxima). One candidate: 12 in 6 h (three
-    failures, then holds); 33 in 24 h by the outside review's sequence under a stop run,
-    not 32. Two publications served in turn: 16 in 6 h and 57 in 24 h, not 15 and 49, which
-    are the plain alternation's. The held_back and failed alternation: 11 and 31."""
+    failures, then holds); 32 in 24 h by the outside review's sequence under a stop run since
+    ruling O, 33 before it (the test below says which check went). Two publications served
+    in turn: 16 in 6 h and 57 in 24 h, not 15 and 49, which are the plain alternation's. The
+    held_back and failed alternation: 11 and 31."""
     assert len(_ladder(outcomes, cycle=cycle, horizon=horizon)) == count
 
 
-def test_the_outside_reviews_sequence_reaches_its_33rd_check_at_23_h_51_min_1_s():
+def test_the_outside_reviews_sequence_reaches_its_32nd_check_at_23_h_42_min_1_s():
+    """The outside review's sequence: three failures, a judged hold at 3,781 s, six failures,
+    a hold no decode could judge at 23,761 s, a failure at 24,841 s, then judged holds. It
+    made 33 checks in 24 h, the 33rd at 23 h 51 min 1 s, while the bound counted from
+    held_back_since: the failure was pulled back to a bound a period after the JUDGED hold,
+    25,381 s, one check more. Since ruling O (Claude's sixth pass on PR #165) the bound
+    counts from the unjudged hold, to 45,361 s, and the judged hold after the failure ends
+    that run, so no check falls at 25,381 s and the 32nd, the last, comes at 23 h 42 min 1 s."""
     review = ["failed"] * 3 + ["held_back"] + ["failed"] * 6
     times = _ladder(
         review + ["held_back_neither", "failed", "held_back"], cycle=False, horizon=86400.0
     )
-    assert times[32] == 23 * 3600 + 51 * 60 + 1
+    assert (times[4], times[11], times[12], times[13]) == (3781.0, 23761.0, 24841.0, 28081.0)
+    assert 25381.0 not in times
+    assert (len(times), times[31]) == (32, 23 * 3600 + 42 * 60 + 1)
 
 
 def test_no_check_begins_within_the_first_rungs_shortest_wait_of_the_one_before():
@@ -1010,8 +1308,8 @@ def test_the_worker_does_not_enforce_the_540_s_ceiling_off_the_lattice():
     starts, now = [], 100.0
     while not (
         record.held_back_content == "candidate"
-        and record.held_back_since is not None
-        and now - record.held_back_since >= static_refresh.NJT_PERIOD_S
+        and record.held_unjudged_since is not None
+        and now - record.held_unjudged_since >= static_refresh.NJT_PERIOD_S
     ):
         starts.append(round(now))
         static_refresh.finish(
@@ -1879,6 +2177,7 @@ async def test_the_interlock_holds_back_by_q9s_count_and_publishes_it(live):
             "number_mismatches": 0,
             "missed": 0,
             "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
             "measured_pairs": 1130,
             "fast_pairs": 8,
             "stop_past": False,
@@ -1889,6 +2188,7 @@ async def test_the_interlock_holds_back_by_q9s_count_and_publishes_it(live):
             "number_mismatches": 0,
             "missed": 86,
             "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
             "measured_pairs": 1130,
             "fast_pairs": 8,
             "stop_past": False,
@@ -1950,6 +2250,7 @@ async def test_a_candidate_far_worse_than_a_live_generation_that_misses_three_is
             "number_mismatches": 0,
             "missed": 3,
             "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
             "measured_pairs": 1130,
             "fast_pairs": 8,
             "stop_past": False,
@@ -1960,6 +2261,7 @@ async def test_a_candidate_far_worse_than_a_live_generation_that_misses_three_is
             "number_mismatches": 0,
             "missed": 86,
             "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
             "measured_pairs": 1130,
             "fast_pairs": 8,
             "stop_past": False,
@@ -1987,6 +2289,7 @@ async def test_a_candidate_that_carries_the_three_ids_the_live_one_misses_is_pro
             "number_mismatches": 0,
             "missed": 3,
             "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
             "measured_pairs": 1130,
             "fast_pairs": 8,
             "stop_past": False,
@@ -1997,6 +2300,7 @@ async def test_a_candidate_that_carries_the_three_ids_the_live_one_misses_is_pro
             "number_mismatches": 0,
             "missed": 0,
             "absent_stop_trips": 0,
+            "absent_stop_calls": 0,
             "measured_pairs": 1130,
             "fast_pairs": 8,
             "stop_past": False,
@@ -2016,6 +2320,8 @@ ONE_STOP_SHORT = witnessed(absent_stop_trips=36)
 # A stop witness past its threshold by its other arm, Q8's share: 5 of 20 measured pairs
 # faster than a train runs, at no absent stop id (the 2026-11-03 shape, stop ids reassigned
 # to other places). The sixth review round's F4: no case of the rule's tables read this arm.
+# Since ruling N the rule reads calls at absent stop ids alone, so a witness past by the share
+# holds nothing back, and the monitor alone reads it (its own addition, ruling N (c)).
 SHARE_PAST = njt_feed.WitnessCounts(
     running=90,
     added=0,
@@ -2062,22 +2368,27 @@ def test_holds_candidate_back_compares_the_two_decodes_misses():
     assert not holds(report(4, 4), report(0, 0), 0, 86), "the live decode cannot judge"
 
 
-def test_the_stop_arm_holds_a_candidate_one_stop_short_beside_a_live_side_in_step():
-    """Ruling M (Claude's fifth pass on PR #165), the rule's own table: with the live side in
-    step, a candidate whose stop witness is past its threshold on the one body, where the
-    live side's is not, is held back, though it joins, checks and misses as the live side
-    does. Both sides past is not this arm's. THE PRECEDENCE IS STEP 1'S: a live side behind by
-    its numbers, or unable to judge, is protected from nothing, so a candidate that cures it
-    is promoted even one stop short (the stop run it opens keeps the code named)."""
+def test_the_stop_arm_compares_the_calls_each_side_leaves_at_absent_stop_ids():
+    """Ruling N (Claude's sixth pass on PR #165), the rule's own table: with the live side in
+    step, a candidate is held back where, on the one body, it leaves more calls at stop ids
+    it lacks than the live side does, one more included; equal counts are not held (a gap
+    both schedules share), nor is a candidate that leaves fewer (Penn restored, 42 calls,
+    Hoboken lost, 36). The share of fast pairs is no longer in the rule, so a stop witness
+    past by it alone holds nothing back (the sixth outside review's repair kept out a day).
+    THE PRECEDENCE IS STEP 1'S: a live side behind by its numbers, or unable to judge, is
+    protected from nothing, so a candidate that cures it is promoted even one stop short."""
     in_step, quiet = report(86, 86), _missing(0)
     holds = njt_feed.holds_candidate_back
-    assert holds(in_step, in_step, quiet, ONE_STOP_SHORT), "one stop short: held"
-    assert not holds(in_step, in_step, ONE_STOP_SHORT, ONE_STOP_SHORT), "both sides past"
+    assert holds(in_step, in_step, quiet, ONE_STOP_SHORT), "Hoboken lost, 0 beside 36: held"
+    penn_short = witnessed(absent_stop_trips=42)
+    penn_and_hoboken = witnessed(absent_stop_trips=78)
+    assert holds(in_step, in_step, penn_short, penn_and_hoboken), "42 beside 78: held"
+    assert holds(in_step, in_step, quiet, witnessed(absent_stop_trips=4)), "0 beside 4: held"
+    assert holds(in_step, in_step, quiet, witnessed(absent_stop_trips=1)), "0 beside 1: held"
+    assert not holds(in_step, in_step, ONE_STOP_SHORT, ONE_STOP_SHORT), "36 beside 36: equal"
+    assert not holds(in_step, in_step, penn_short, ONE_STOP_SHORT), "42 beside 36: fewer"
     assert not holds(in_step, in_step, ONE_STOP_SHORT, quiet), "the candidate cures the stop"
-    short_by_four = witnessed(absent_stop_trips=4)
-    assert not holds(in_step, in_step, quiet, short_by_four), "four trips: under Q8's threshold"
-    assert holds(in_step, in_step, quiet, SHARE_PAST), "past by the share of fast pairs: held"
-    assert not holds(in_step, in_step, quiet, SHARE_UNDER_FLOOR), "four fast: under the floor"
+    assert not holds(in_step, in_step, quiet, SHARE_PAST), "past by the share alone: promoted"
     assert not holds(in_step, in_step, SHARE_PAST, SHARE_PAST), "both past by the share"
     assert not holds(report(86, 86, 30), in_step, quiet, ONE_STOP_SHORT), "live behind: cured"
     assert not holds(report(4, 4), in_step, quiet, ONE_STOP_SHORT), "live cannot judge"
@@ -2086,7 +2397,7 @@ def test_the_stop_arm_holds_a_candidate_one_stop_short_beside_a_live_side_in_ste
 def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
     """Claude's second pass on PR #165, item 1 (a): one rule, two readers. The rule over the
     counts reads as holds_candidate_back does over the decodes and witness reads that carry
-    them, case for case, ruling M's stop arm among them."""
+    them, case for case, ruling N's stop arm among them."""
     cases = [
         (report(86, 86), report(0, 0), _missing(3), _missing(86), True),
         (report(86, 86), report(86, 86), _missing(3), _missing(0), False),
@@ -2099,7 +2410,9 @@ def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
         (report(86, 86), report(86, 86), _missing(0), ONE_STOP_SHORT, True),
         (report(86, 86), report(86, 86), ONE_STOP_SHORT, ONE_STOP_SHORT, False),
         (report(86, 86, 30), report(86, 86), _missing(0), ONE_STOP_SHORT, False),
-        (report(86, 86), report(86, 86), _missing(0), SHARE_PAST, True),
+        (report(86, 86), report(86, 86), _missing(0), witnessed(absent_stop_trips=1), True),
+        (report(86, 86), report(86, 86), witnessed(absent_stop_trips=42), ONE_STOP_SHORT, False),
+        (report(86, 86), report(86, 86), _missing(0), SHARE_PAST, False),
         (report(86, 86), report(86, 86), _missing(0), SHARE_UNDER_FLOOR, False),
         (report(86, 86), report(86, 86), SHARE_PAST, _missing(0), False),
     ]
@@ -2111,11 +2424,11 @@ def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
             live_checked=live.checked,
             live_mismatches=len(live.of_kind(njt_feed.NUMBER_MISMATCH)),
             live_missed=live_witness.missed,
-            live_stop_past=njt_feed.stop_past_threshold(live_witness),
+            live_absent_calls=live_witness.absent_stop_calls,
             candidate_checked=candidate.checked,
             candidate_mismatches=len(candidate.of_kind(njt_feed.NUMBER_MISMATCH)),
             candidate_missed=candidate_witness.missed,
-            candidate_stop_past=njt_feed.stop_past_threshold(candidate_witness),
+            candidate_absent_calls=candidate_witness.absent_stop_calls,
         )
         assert counts is held
 
@@ -2127,6 +2440,7 @@ def test_interlock_counts_carries_missed_and_the_stop_witness_for_each_decode():
         "number_mismatches": 0,
         "missed": 3,
         "absent_stop_trips": 0,
+        "absent_stop_calls": 0,
         "measured_pairs": 0,
         "fast_pairs": 0,
         "stop_past": False,
@@ -2139,6 +2453,7 @@ def test_interlock_counts_carries_missed_and_the_stop_witness_for_each_decode():
         "number_mismatches": 0,
         "missed": 0,
         "absent_stop_trips": 0,
+        "absent_stop_calls": 0,
         "measured_pairs": 20,
         "fast_pairs": 5,
         "stop_past": True,
@@ -2149,6 +2464,7 @@ def test_interlock_counts_carries_missed_and_the_stop_witness_for_each_decode():
         "number_mismatches": 0,
         "missed": 0,
         "absent_stop_trips": 36,
+        "absent_stop_calls": 36,
         "measured_pairs": 0,
         "fast_pairs": 0,
         "stop_past": True,

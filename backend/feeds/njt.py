@@ -823,7 +823,12 @@ def interlock_holds_back(
     bound and nothing named, where `main` takes it; and one call the feed kept making at a
     stop id only the live schedule has would have held every later publication the same way.
     The larger of 0: a candidate that misses more restores none, and its calls are weighed
-    against none. The MISS arm after it is unchanged.
+    against none. The MISS arm after it is unchanged. WHAT IT COUNTS AS A TRAIN RESTORED is
+    `missed` alone, whether a running train's trip id is in the schedule: a trip id the
+    candidate carries under another train's number counts as restored, and a refuted join it
+    corrects does not; and a train restored reads on every board and the map as it did
+    unjoined, where a call lost is a board row (the eighth review round's F1 to F3, pinned as
+    built and left for a ruling).
 
     THE TRADES, named so each can be contested (ruling N (d)): equal counts are not held, so
     a gap both schedules share passes, and so does a candidate that leaves fewer calls at

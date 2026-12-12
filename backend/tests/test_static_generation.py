@@ -1355,14 +1355,14 @@ def _first_running(count: int) -> set[str]:
     return set(picked[:count])
 
 
-async def _checked_beside(njt_world, tmp_path, live_parts, candidate_parts):
+async def _checked_beside(njt_world, tmp_path, live_parts, candidate_parts, body=TU):
     """One timer check of `candidate_parts` beside a live generation built from `live_parts`,
-    on the committed capture: its outcome, the record it wrote, and whether the generation
-    serving after it is still the live one."""
+    on `body`, the committed capture unless told otherwise: its outcome, the record it
+    wrote, and whether the generation serving after it is still the live one."""
     beside = build(tmp_path, archive(live_parts), "beside.zip")
     # Assigned, not patched: njt_world has patched it once (the pin of PR #130).
     njt_world.state.static = {"njt": beside}
-    keep_body(njt_world, TU, TU_NOW)
+    keep_body(njt_world, body, TU_NOW)
     record = static_refresh.ArchiveRefresh()
     io = io_for(Clock(TU_NOW + 60), body=archive(candidate_parts))
     outcome = await static_refresh.check_njt(njt_world, record, "timer", io)
@@ -1458,8 +1458,10 @@ async def test_hobokens_36_calls_are_weighed_against_the_trains_the_candidate_re
 
 async def test_a_candidate_that_misses_two_more_and_leaves_one_call_is_held(njt_world, tmp_path):
     """RULING P: a candidate that misses more restores none, so its call is weighed against
-    none (the larger of 0 and live missed less candidate missed) and holds it; the MISS arm
-    alone, 2 more, is under its margin of three and would pass it."""
+    none and holds it; the MISS arm alone, 2 more, is under its margin of three and would
+    pass it. It is held with the larger of 0 or without it (1 is more than -2 too): the rule's
+    own table pins the larger of 0, on equal calls and on none (the eighth review round's
+    triage)."""
     outcome, record, kept = await _checked_beside(
         njt_world,
         tmp_path,
@@ -1522,6 +1524,172 @@ async def test_a_candidate_that_restores_hoboken_and_misses_three_more_is_held(n
         "trip_updates": 112,
         "live": _HOBOKEN_SHORT,
         "candidate": {**_IN_STEP, "joined": 83, "checked": 83, "missed": 3},
+    }
+
+
+# THE EIGHTH REVIEW ROUND (Claude's seventh pass on PR #165, over ruling P at 5190996), its
+# findings on ruling P's own terms, each pinned as built through the real check and left for
+# a ruling: what "the trains it restores" counts (`missed`, whether the trip id is there),
+# and what a train restored is worth beside a call lost.
+
+
+def _numbers_moved_on(parts: dict[str, bytes], trip_ids: set[str]) -> dict[str, bytes]:
+    """A schedule with the train number of each of `trip_ids` one higher (trip_short_name
+    and block_id): those trips still join, and the feed's own number refutes each."""
+    rows = parts["trips.txt"].decode("utf-8").split("\r\n")
+    out = [rows[0]]
+    for line in rows[1:]:
+        cells = line.split(",")
+        if len(cells) > 6 and cells[0] in trip_ids and cells[4].isdigit():
+            cells[4] = str(int(cells[4]) + 1)
+            cells[6] = cells[4]
+        out.append(",".join(cells))
+    return {**parts, "trips.txt": "\r\n".join(out).encode("utf-8")}
+
+
+@pytest.mark.parametrize(
+    ("refuted", "outcome"), [(4, "held_back"), (21, "held_back"), (22, "promoted")]
+)
+async def test_a_candidate_correcting_trains_the_live_side_refutes_is_held_for_a_call_as_built(
+    njt_world, tmp_path, refuted, outcome
+):
+    """PINNED AS BUILT, LEFT FOR A RULING (the eighth review round's F1): F2's shape with the
+    live side's trains refuted rather than missed. The live schedule carries the capture's
+    first trip ids under other train numbers, so it refutes them, under the behind rule's
+    share up to 21 of 86; the candidate corrects them and leaves 1 call (stop 46). Ruling P
+    credits only trip ids the candidate stops missing, so it restores none, and the call
+    holds it, a judged hold with no bound and nothing named, where `main`, whose candidate
+    joins as many, takes it. At 22 the live side is behind and nothing is protected."""
+    checked, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _numbers_moved_on(members(), _first_running(refuted)),
+        _renumbered(members(), "46", "9046"),
+    )
+    assert (checked, kept) == (outcome, outcome == "held_back")
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "number_mismatches": refuted},
+        "candidate": _STOP_46_SHORT,
+    }
+
+
+def test_a_train_restored_reads_on_every_board_and_the_map_as_it_did_unjoined(tmp_path):
+    """THE MEASUREMENT OF THE EIGHTH REVIEW ROUND'S F2, pinned for the ruling: ruling P weighs
+    a call lost against a train restored, and on the committed capture a train restored is
+    one riders cannot see. Decoded under the committed schedule and under one lacking the
+    capture's first 4 trip ids, the 68 trains and 648 board rows are the same row for row
+    but for the `identity` mark ("unjoined"), which the page never reads: an unjoined train
+    takes its own last stop's name, the feed's number and route. The call lost is a board
+    row: under stop 46 renumbered, 647."""
+
+    def decoded(parts: dict[str, bytes], name: str):
+        generation = build(tmp_path, archive(parts), name)
+        trains, arrivals, _, _ = njt_feed.decode_njt_trip_updates(
+            TU, generation.stops, generation.trips, TU_NOW, generation.lines
+        )
+        return trains, arrivals
+
+    def unmarked(row: dict) -> dict:
+        return {key: value for key, value in row.items() if key != "identity"}
+
+    clean_trains, clean_boards = decoded(members(), "clean.zip")
+    missing_trains, missing_boards = decoded(
+        _trips_renamed(members(), _first_running(4)), "missing.zip"
+    )
+    assert [unmarked(t) for t in missing_trains] == [unmarked(t) for t in clean_trains]
+    assert {stop: [unmarked(r) for r in rows] for stop, rows in missing_boards.items()} == {
+        stop: [unmarked(r) for r in rows] for stop, rows in clean_boards.items()
+    }
+    assert (len(clean_trains), sum(len(rows) for rows in clean_boards.values())) == (68, 648)
+    # The capture's 3 ADDED trains on the map are unjoined under both; the 4 are the rest.
+    assert sum(t.get("identity") == "unjoined" for t in missing_trains) == 7
+    assert sum(t.get("identity") == "unjoined" for t in clean_trains) == 3
+    _, short_boards = decoded(_renumbered(members(), "46", "9046"), "short.zip")
+    assert sum(len(rows) for rows in short_boards.values()) == 647
+
+
+async def test_a_refuted_rejoin_counts_as_a_train_restored_as_built(njt_world, tmp_path):
+    """PINNED AS BUILT, LEFT FOR A RULING (the eighth review round's F3): `missed` asks only
+    whether the trip id is there, so a candidate that carries the 4 trip ids the live
+    schedule lacks under other trains' numbers, refuting each, is credited with 4 trains
+    restored, and they pay for 4 calls at Hackettstown's 54, renumbered: promoted, where
+    ruling N held it. The rows of those trains read alike, refuted or unjoined; `main`
+    promotes it too."""
+    four = _first_running(4)
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _trips_renamed(members(), four),
+        _numbers_moved_on(_renumbered(members(), "54", "9054"), four),
+    )
+    assert (outcome, kept) == ("promoted", False)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
+        "candidate": {
+            "joined": 86,
+            "checked": 86,
+            "number_mismatches": 4,
+            "missed": 0,
+            "absent_stop_trips": 4,
+            "absent_stop_calls": 4,
+            "measured_pairs": 1126,
+            "fast_pairs": 8,
+            "stop_past": False,
+        },
+    }
+
+
+async def test_a_quiet_body_promotes_what_a_busy_one_holds_as_built(njt_world, tmp_path):
+    """PINNED AS BUILT, RECORDED (the eighth review round's F4): the weighing is of the body
+    the check takes, and a promotion is not undone. Hoboken's 63 renumbered beside a live
+    schedule missing 4 trains: held on the committed capture (36 calls, above), promoted on a
+    body whose calls at 63 thin to 4 trains (4 calls, 4 restored). Ruling N's second trade
+    named only the body with no call; ruling P widens it to any body whose calls number no
+    more than the trains restored. `main` promotes at its timer, whatever the hour."""
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _trips_renamed(members(), _first_running(4)),
+        _hoboken_renumbered(),
+        body=_calls_kept_on(TU, "63", 4),
+    )
+    assert (outcome, kept) == ("promoted", False)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {
+            **_IN_STEP,
+            "joined": 82,
+            "checked": 82,
+            "missed": 4,
+            "measured_pairs": 1098,
+        },
+        "candidate": {
+            **_HOBOKEN_SHORT,
+            "absent_stop_trips": 4,
+            "absent_stop_calls": 4,
+            "stop_past": False,
+        },
+    }
+
+
+async def test_the_train_restored_can_be_the_one_whose_call_is_lost_as_built(njt_world, tmp_path):
+    """PINNED AS BUILT, RECORDED (the eighth review round's F5): one train is counted on both
+    sides of the weighing. The live schedule lacks 2131345's trip id, the one train calling
+    at stop 46; the candidate carries it and lacks 46. The train restored pays for its own
+    call lost: 1 beside 1, promoted, where ruling N held it, and its row at 46 goes."""
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _trips_renamed(members(), {"2131345"}),
+        _renumbered(members(), "46", "9046"),
+    )
+    assert (outcome, kept) == ("promoted", False)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "joined": 85, "checked": 85, "missed": 1},
+        "candidate": _STOP_46_SHORT,
     }
 
 

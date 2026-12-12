@@ -2453,6 +2453,20 @@ def test_the_stop_arm_weighs_the_calls_against_the_trains_the_candidate_restores
     assert not holds(report(4, 4), in_step, quiet, one_call), "live cannot judge"
 
 
+def test_the_rule_says_what_it_counts_as_a_train_restored():
+    """The eighth review round's F3, the words: ruling P's credit is `missed` alone, which
+    asks whether the trip id is there, so the docstring says that a trip id carried under
+    another train's number counts as restored and a refuted join corrected does not, and
+    that a train restored reads as it did unjoined, beside a call lost that is a board row."""
+    said = " ".join(njt_feed.interlock_holds_back.__doc__.split())
+    assert (
+        "WHAT IT COUNTS AS A TRAIN RESTORED is `missed` alone, whether a running train's trip "
+        "id is in the schedule: a trip id the candidate carries under another train's number "
+        "counts as restored, and a refuted join it corrects does not; and a train restored "
+        "reads on every board and the map as it did unjoined, where a call lost is a board row"
+    ) in said
+
+
 def test_the_interlocks_rule_over_counts_is_the_one_the_worker_reads():
     """Claude's second pass on PR #165, item 1 (a): one rule, two readers. The rule over the
     counts reads as holds_candidate_back does over the decodes and witness reads that carry

@@ -1473,33 +1473,79 @@ def _clause_4_voids(record: static_refresh.ArchiveRefresh, generation, *, now: f
     last = served["last_check"]
     if last in ("unchanged", "promoted", "held_back", "refused"):
         return True
+    if (
+        last == "failed"
+        and served["last_refresh_error"] == "NJ Transit getGTFS usage limit reached"
+    ):
+        # Condition 5's refusal: the Redeploy waits, failures named or not (the fifth review
+        # round's F6: three usage-limited failures name them).
+        return True
     failing = static_refresh.refresh_failing_arms(record, generation, now=now)
     return last == "failed" and "failures" not in failing
 
 
 def test_clause_4_lets_the_licence_stand_only_on_a_failing_deferred_or_stopped_refresh(live):
-    """Ruling H on the record as finish writes it: one failed check is a refresh working
-    (its own retry, with the interlock, comes first), and so is a refusal, which never
-    licenses; three failed in a row is failing; a deferral is deferred; a next check more
-    than ten minutes past with none since is stopped. Each of the last three lets the
-    licence stand."""
+    """Ruling H on the record as finish writes it: one or two failed checks are a refresh
+    working (its own retry, with the interlock, comes first), and so is a refusal, which never
+    licenses; three failed in a row is failing; a deferral is deferred; a next check more than
+    ten minutes past with none since is stopped, whatever last_check reads. Each of the last
+    three lets the licence stand. Three failures for the usage limit are condition 5's
+    refusal: the Redeploy waits (the fifth review round's F6)."""
     record = after_a_timer_check(ended_at=T)
     assert _clause_4_voids(record, live, now=T + 60)
     static_refresh.finish(
         record, "refused", trigger="timer", ended_at=T + 100, error="x", content="R", rand=mid
     )
     assert _clause_4_voids(record, live, now=T + 160)
-    static_refresh.finish(record, "failed", trigger="timer", ended_at=T + 200, error="x", rand=mid)
-    assert _clause_4_voids(record, live, now=T + 260), "two in a row: its retry comes first"
-    static_refresh.finish(record, "failed", trigger="timer", ended_at=T + 300, error="x", rand=mid)
-    assert record.consecutive_failures == 3
-    assert not _clause_4_voids(record, live, now=T + 360), "failing: failures named"
+    failing = after_a_timer_check(ended_at=T)
+    for k in (1, 2, 3):
+        static_refresh.finish(
+            failing, "failed", trigger="timer", ended_at=T + 100 * k, error="x", rand=mid
+        )
+        if k < 3:
+            assert _clause_4_voids(failing, live, now=T + 100 * k + 60), "its retry comes first"
+    assert failing.consecutive_failures == 3
+    assert not _clause_4_voids(failing, live, now=T + 360), "failing: failures named"
     deferred = after_a_timer_check(ended_at=T)
     static_refresh.finish(deferred, "deferred", trigger="timer", ended_at=T + 100, rand=mid)
     assert not _clause_4_voids(deferred, live, now=T + 160), "deferred"
     stopped = after_a_timer_check(ended_at=T)
     assert _clause_4_voids(stopped, live, now=T + 21600 + 600)
-    assert not _clause_4_voids(stopped, live, now=T + 21600 + 601), "stopped"
+    assert not _clause_4_voids(stopped, live, now=T + 21600 + 601), "stopped, though unchanged"
+    limited = after_a_timer_check(ended_at=T)
+    for k in (1, 2, 3):
+        static_refresh.finish(
+            limited,
+            "failed",
+            trigger="timer",
+            ended_at=T + 100 * k,
+            error="NJ Transit getGTFS usage limit reached",
+            rand=mid,
+            usage_limited=True,
+        )
+    assert static_refresh.refresh_failing_arms(limited, live, now=T + 360) == ("failures",)
+    assert _clause_4_voids(limited, live, now=T + 360), "the usage limit: the Redeploy waits"
+
+
+def test_refusals_count_toward_failing_as_ruling_h_reads_it(live):
+    """The fifth review round's F1, pinned and left for a ruling: clause 4 reads failing off
+    refresh_failing's failures arm, and finish counts a refusal there as it counts a failure
+    (Q4: "three refused or failed in a row"). So two refusals of a publication only the
+    refresh's own gates refuse, then one transient failure, read as failing and let the
+    licence stand, where ruling H says a refusal never licenses."""
+    record = after_a_timer_check(ended_at=T)
+    for k, outcome in enumerate(("refused", "refused", "failed"), start=1):
+        static_refresh.finish(
+            record,
+            outcome,
+            trigger="timer",
+            ended_at=T + 100 * k,
+            error="x",
+            content="X" if outcome == "refused" else None,
+            rand=mid,
+        )
+    assert record.consecutive_failures == 3
+    assert not _clause_4_voids(record, live, now=T + 360)
 
 
 async def test_a_working_worker_keeps_out_what_a_cold_start_would_load(live, monkeypatch, tmp_path):

@@ -444,7 +444,8 @@ _HEALTH_CODE_NOTES = {
         "by the witness named here; riders are shown the trains' own numbers, and a train "
         "the schedule cannot speak for its own last stop or, where the stop witness marks "
         "it, its line and number; production:njt-schedule says whether the refresh has "
-        "taken the publication, and its FAIL is what licenses a Redeploy"
+        "taken the publication, and its FAIL carrying the licence sentence is what licenses "
+        "a Redeploy"
     ),
     "static-refresh-failing": (
         "production's NJ Transit refresh cannot complete its checks: three refused or failed "

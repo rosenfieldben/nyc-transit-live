@@ -42,6 +42,11 @@ def _monitoring() -> str:
     return re.sub(r"\s+", " ", text[start:end])
 
 
+def _readme() -> str:
+    """The whole README, whitespace folded: for a sentence that lives outside the runbook."""
+    return re.sub(r"\s+", " ", README.read_text(encoding="utf-8"))
+
+
 def _contract_monitor() -> str:
     """The contract monitor's section, from its heading to the next heading of any level,
     whitespace folded: where the README says what production:njt-schedule's second arm asks
@@ -177,23 +182,43 @@ def test_the_fourth_clause_voids_while_the_refresh_is_working():
     working is its own cure, a failed check under three in a row included, since its own
     retry comes first; the operator waits for the check at next_check_at, and no hour is
     promised. The licence stands only where the refresh is failing, deferred or stopped,
-    each named by what reads so; and a failure for NJ Transit's usage limit is condition 5's
-    refusal, so the Redeploy waits for it too."""
-    runbook = _runbook()
-    for sentence in (
+    each named by what reads so; a stopped refresh is stopped whatever last_check reads, read
+    against the read's own instant (the fifth review round's F2); a failure for NJ Transit's
+    usage limit is condition 5's refusal, so the Redeploy waits for it too; and a named age
+    or expired arm voids the clause and is ruling K's too (F9). PINNED WHOLE, from "4. " to
+    the sentence after it, so a sentence slipped in anywhere fails (F5)."""
+    assert (
         "4. The refresh is working, and its next check is the cure: `last_check` reads "
         "`unchanged`, `promoted`, `held_back` or `refused`; or it reads `failed` and "
         "`refresh_failing` does not name `failures` (fewer than three in a row: its own retry "
-        "comes first).",
-        "Wait for the check at `next_check_at`.",
-        "The licence stands only where the refresh is failing (`last_check` reads `failed` and "
-        "`refresh_failing` names `failures`), deferred (`last_check` reads `deferred`), or "
-        "stopped (`next_check_at` more than ten minutes past with no check since).",
-        "A `last_check` of `failed` for NJ Transit's usage limit (`last_refresh_error` reads "
-        '"NJ Transit getGTFS usage limit reached") is condition 5\'s refusal: the Redeploy '
-        "waits.",
-    ):
-        assert sentence in runbook, sentence
+        "comes first). Wait for the check at `next_check_at`. The licence stands only where "
+        "the refresh is failing (`last_check` reads `failed` and `refresh_failing` names "
+        "`failures`), deferred (`last_check` reads `deferred`), or stopped (`next_check_at` "
+        "more than ten minutes past with no check since). A refresh whose `next_check_at` is "
+        "more than ten minutes past the read's own instant with no check since has stopped, "
+        "whatever `last_check` reads. A `last_check` of `failed` for NJ Transit's usage limit "
+        '(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached") is condition '
+        "5's refusal: the Redeploy waits. Where `refresh_failing` names `age` or `expired` the "
+        "clause still voids, and the refresh is not curing itself either (ruling K, below). "
+        "So the read before the Redeploy is four clauses"
+    ) in _runbook()
+
+
+def test_only_the_licence_sentence_or_the_old_words_where_vouched_license():
+    """The fifth review round's F7 and F8: the README's copy of the health note says the
+    FAIL carrying the licence sentence licenses, not any FAIL (ruling J); and the old words a
+    production with no refresh fields gets license as the sentence does where this run
+    vouches, the one other way a FAIL licenses."""
+    readme = _readme()
+    assert (
+        "monitor's `production:njt-schedule` `FAIL` carrying the licence sentence is what "
+        "licenses one (the runbook below)."
+    ) in readme
+    assert (
+        "\"production's schedule is behind NJ Transit's publication: redeploy\", which license "
+        "the Redeploy as the sentence does where this run vouches, and where it cannot vouch "
+        'drops the "redeploy" for the same clause.'
+    ) in readme
 
 
 def test_the_read_before_the_redeploy_has_no_exception_and_no_count():

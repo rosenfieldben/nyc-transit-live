@@ -3783,7 +3783,7 @@ _SCHEDULE_BEHIND_NOTE = (
     "the witness named here; riders are shown the trains' own numbers, and a train the "
     "schedule cannot speak for its own last stop or, where the stop witness marks it, its "
     "line and number; production:njt-schedule says whether the refresh has taken the "
-    "publication, and its FAIL is what licenses a Redeploy"
+    "publication, and its FAIL carrying the licence sentence is what licenses a Redeploy"
 )
 
 
@@ -3816,7 +3816,8 @@ def test_the_schedule_code_is_a_warn_on_the_health_line_with_its_note():
         "the trains' own numbers, and a train the schedule cannot speak for its own last "
         "stop or, where the stop witness marks it, its line and number; "
         "production:njt-schedule says whether the refresh has taken the publication, and its "
-        "FAIL is what licenses a Redeploy; /api/status names no witness (no "
+        "FAIL carrying the licence sentence is what licenses a Redeploy; /api/status names no "
+        "witness (no "
         "njt_evidence.raised_by: a release before Step 2)",
     )
     assert line.detail == (

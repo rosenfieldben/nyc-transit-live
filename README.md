@@ -998,7 +998,8 @@ shown the trains' own words meanwhile, and a train the schedule cannot speak for
 stop witness marks reads its line and number rather than a station the held table names.
 The refresh is what loads the current schedule: the start of each run triggers a check at
 once, and the rungs follow while any holds. A Redeploy is not the cure; the contract
-monitor's `production:njt-schedule` `FAIL` is what licenses one (the runbook below). It
+monitor's `production:njt-schedule` `FAIL` carrying the licence sentence is what licenses
+one (the runbook below). It
 never gates: the probe that could refuse a
 build is answered by the process that has just loaded it. A failed poll neither starts,
 lengthens nor clears a run, and nor does a decode too thin to say (for the behind run fewer
@@ -1266,9 +1267,12 @@ Redeploy. The licence is void where any of these four holds:
    at `next_check_at`. The licence stands only where the refresh is failing (`last_check`
    reads `failed` and `refresh_failing` names `failures`), deferred (`last_check` reads
    `deferred`), or stopped (`next_check_at` more than ten minutes past with no check
-   since). A `last_check` of `failed` for NJ Transit's usage limit (`last_refresh_error`
-   reads "NJ Transit getGTFS usage limit reached") is condition 5's refusal: the Redeploy
-   waits.
+   since). A refresh whose `next_check_at` is more than ten minutes past the read's own
+   instant with no check since has stopped, whatever `last_check` reads. A `last_check` of
+   `failed` for NJ Transit's usage limit (`last_refresh_error` reads "NJ Transit getGTFS
+   usage limit reached") is condition 5's refusal: the Redeploy waits. Where `refresh_failing`
+   names `age` or `expired` the clause still voids, and the refresh is not curing itself
+   either (ruling K, below).
 
 So the read before the Redeploy is four clauses with no exception and no count.
 
@@ -1645,8 +1649,9 @@ behind and that alarm stays loud, but in place of the licence it says "this FAIL
 nothing", why (this run's count, or witnesses that read nothing), and that a Redeploy would
 be Ben's recorded decision; the two instants and two contents still print. Against a
 production that publishes no refresh fields, a release before Release 2, it keeps its old
-words, "production's schedule is behind NJ Transit's publication: redeploy", and where this
-run cannot vouch drops the "redeploy" for the same clause. This run not
+words, "production's schedule is behind NJ Transit's publication: redeploy", which license
+the Redeploy as the sentence does where this run vouches, and where it cannot vouch drops the
+"redeploy" for the same clause. This run not
 clean either is a `WARN`: NJ Transit's realtime feed and its own schedule endpoint disagree,
 as run 445 caught them doing on 2026-11-10, and a redeploy would load a schedule that
 disagrees too. Production over it on

@@ -1196,10 +1196,15 @@ async def shape_3(fake: FakeNjt) -> None:
         published = w.reading(e + 9600)
         check(
             f"(3) the publication taken at the next rung, {fmt(e + 11400)}, 60 minutes after the "
-            "last, and not before: the monitor's line FAILs 'the refresh did not take' in between",
+            "last, and not before: the monitor's line FAILs 'the refresh did not take' in between, "
+            "carrying the licence",
             [(c.trigger, c.outcome) for c in promoted] == [("behind", "promoted")]
             and published.monitor_status == "FAIL"
             and "the refresh did not take" in published.monitor
+            # The licence sentence too (the fifth review round on PR #165, F4): since ruling J
+            # a FAIL that licenses nothing opens with the same words, so without this the
+            # run's own witness read (monitor_own) could go missing unseen.
+            and "this FAIL licenses the README's Redeploy" in published.monitor
             and w.reading(e + 11400).archive["generation"]["promoted_at"] == T0 + e + 11400,
         )
         check(

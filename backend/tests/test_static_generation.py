@@ -1543,9 +1543,10 @@ async def test_a_candidate_correcting_trains_the_live_side_refutes_is_held_for_a
 
 # The cases ruling P promoted that ruling N's comparison holds again (ruling R (c): the eighth
 # round's F3 and F5 go with the weighing, F4 is ruling N's second trade as it stood, which
-# names only a body with no call at the lost station), and the seventh pass's case of the
-# trains restored net of the candidate's own misses. Each: the live parts, the candidate's,
-# the body, and both sides' counts.
+# names only a body with no call at the lost station). Each: the live parts, the candidate's,
+# the body, and both sides' counts. The seventh pass's case of the trains restored net of the
+# candidate's own misses is not among them: ruling P held it too, 4 calls beside 2 restored
+# (the ninth review round's F3), and ruling N's own case of stop 54's 4 calls is its pin.
 _HELD_AGAIN = {
     "F3, 4 refuted re-joins beside 4 calls at 54": (
         lambda: _trips_renamed(members(), _first_running(4)),
@@ -1574,31 +1575,14 @@ _HELD_AGAIN = {
         {**_IN_STEP, "joined": 85, "checked": 85, "missed": 1},
         _STOP_46_SHORT,
     ),
-    "4 restored, 2 others missed and 4 calls at 54": (
-        lambda: _trips_renamed(members(), _first_running(4)),
-        lambda: _trips_renamed(
-            _renumbered(members(), "54", "9054"), _first_running(6) - _first_running(4)
-        ),
-        lambda: TU,
-        {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
-        {
-            **_IN_STEP,
-            "joined": 84,
-            "checked": 84,
-            "missed": 2,
-            "absent_stop_trips": 4,
-            "absent_stop_calls": 4,
-            "measured_pairs": 1126,
-        },
-    ),
 }
 
 
 @pytest.mark.parametrize("case", list(_HELD_AGAIN))
 async def test_the_cases_ruling_p_promoted_are_held_by_one_call_more(njt_world, tmp_path, case):
-    """RULING R (c): each case ruling P promoted by weighing calls against trains restored is
-    held again by ruling N's comparison, through the real check, one call more being one call
-    more whatever the trains."""
+    """RULING R (c): each of the eighth review round's cases ruling P promoted by weighing
+    calls against trains restored, F3, F4 and F5, is held again by ruling N's comparison,
+    through the real check, one call more being one call more whatever the trains."""
     live_parts, candidate_parts, body, live_counts, candidate_counts = _HELD_AGAIN[case]
     outcome, record, kept = await _checked_beside(
         njt_world, tmp_path, live_parts(), candidate_parts(), body=body()
@@ -1763,34 +1747,264 @@ async def test_a_call_lost_is_a_board_row(njt_world, tmp_path, monkeypatch):
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 
-# A row's `identity` read by the page: as a property, by its quoted name or destructured, or
-# its two values named. The endpoints serve the mark (NjtTrain, NjtArrival).
-_READS_THE_MARK = re.compile(
-    r"""\.identity\b|\[\s*["'`]identity["'`]\s*\]|\{[^{}]*\bidentity\b[^{}]*\}\s*[=)]"""
-    r"""|["'`](?:unjoined|refuted)["'`]"""
-)
+# The sources the page loads, by their path under frontend/: a moved or renamed page fails
+# here rather than leaving nothing to scan.
+_PAGE_SOURCES = {
+    "helpers.js",
+    "index.html",
+    "map.js",
+    "stations.js",
+    "systems/airtrain.js",
+    "systems/buses.js",
+    "systems/ferry.js",
+    "systems/njt.js",
+    "systems/path.js",
+    "systems/railroad.js",
+    "systems/shared.js",
+    "systems/subway.js",
+}
+
+# Every line of the page's code, comments aside, that holds the word `identity` today: an
+# alert's identity, never a row's mark. Any other line of code holding the word reads the
+# mark, whatever its form (a presence test, a destructured binding of any shape, a key held
+# in a constant), which no pattern of reads could list (the ninth review round's F1).
+_IDENTITY_IN_CODE = {
+    ("helpers.js", "function describeIdentity(identity) {"),
+    ("helpers.js", 'const [source, system] = String(identity).split("|");'),
+}
+
+# The mark named anywhere in a source, comments included: its key quoted or read as a
+# property, or either of its two values quoted.
+_NAMES_THE_MARK = re.compile(r"""\.identity\b|["'`]identity["'`]|["'`](?:unjoined|refuted)["'`]""")
+
+
+def _page_sources(root: Path) -> dict[str, str]:
+    """Every script and document under `root` the page could load, by its path under `root`,
+    module scripts included; the tests and the vendored libraries left out by their place
+    under `root`, so a checkout that itself sits in a directory named vendor is still read
+    (the ninth review round's F2)."""
+    return {
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(root.rglob("*"))
+        if path.suffix in {".js", ".mjs", ".cjs", ".html"}
+        and "vendor" not in path.relative_to(root).parts
+        and not path.name.endswith(".test.js")
+    }
+
+
+def _without_comments(text: str) -> str:
+    """`text` with its block, HTML and line comments blanked and its lines where they were."""
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    return re.sub(r"(^|[\s;{}()])//[^\n]*", r"\1", text, flags=re.M)
+
+
+def _reads_of_the_mark(root: Path) -> list[tuple[str, str]]:
+    """Each place a page source under `root` reads the mark: where it names the mark, and
+    each line of its code that holds the word `identity` and is not one of _IDENTITY_IN_CODE."""
+    found = []
+    for name, text in _page_sources(root).items():
+        found += [(name, match.group(0)) for match in _NAMES_THE_MARK.finditer(text)]
+        found += [
+            (name, line.strip())
+            for line in _without_comments(text).split("\n")
+            if re.search(r"\bidentity\b", line) and (name, line.strip()) not in _IDENTITY_IN_CODE
+        ]
+    return found
 
 
 def test_the_page_reads_no_rows_identity_mark():
     """WHAT RULING R RESTS ON, THE PAGE: the endpoints serve the `identity` mark, so what the
     trains restored or corrected change for riders (above) holds only while the page does not
-    read it. No source the page loads, its 12 scripts and its document, reads a row's
-    `identity` or names its two values; a page that showed riders a train as unconfirmed
-    would fail here, and the measurement with it."""
-    sources = sorted(
-        path
-        for path in FRONTEND.rglob("*")
-        if path.suffix in {".js", ".html"}
-        and "vendor" not in path.parts
-        and not path.name.endswith(".test.js")
+    read it. No source the page loads names the mark, and no line of its code holds the word
+    but the two that name an alert's identity; a page that showed riders a train as
+    unconfirmed, by any ordinary read of the mark
+    (test_every_ordinary_read_of_the_mark_is_found_wherever_the_page_sits), would fail here,
+    and the measurement with it."""
+    assert _PAGE_SOURCES <= set(_page_sources(FRONTEND))
+    assert _reads_of_the_mark(FRONTEND) == []
+
+
+@pytest.mark.parametrize(
+    ("read", "found"),
+    [
+        ("return r.identity ? 1 : 0;", [".identity", "return r.identity ? 1 : 0;"]),
+        ("return r?.identity;", [".identity", "return r?.identity;"]),
+        ('return r["identity"];', ['"identity"', 'return r["identity"];']),
+        ('return "identity" in r;', ['"identity"', 'return "identity" in r;']),
+        (
+            'return Object.hasOwn(r, "identity");',
+            ['"identity"', 'return Object.hasOwn(r, "identity");'],
+        ),
+        (
+            'return r.hasOwnProperty("identity");',
+            ['"identity"', 'return r.hasOwnProperty("identity");'],
+        ),
+        (
+            "for (const { identity } of rows) return identity;",
+            ["for (const { identity } of rows) return identity;"],
+        ),
+        (
+            "return rows.map(({ headsign, identity }, i) => identity || i);",
+            ["return rows.map(({ headsign, identity }, i) => identity || i);"],
+        ),
+        ("const [{ identity }] = rows;", ["const [{ identity }] = rows;"]),
+        (
+            "const { identity, position: { lat } } = r;",
+            ["const { identity, position: { lat } } = r;"],
+        ),
+        (
+            'const MARK = "identity"; return r[MARK];',
+            ['"identity"', 'const MARK = "identity"; return r[MARK];'],
+        ),
+        ('return r.kind === "refuted";', ['"refuted"']),
+        ("return r.kind === 'unjoined';", ["'unjoined'"]),
+        ("return r.kind; // a row's identity, an alert's word", []),
+        ("return r.kind; /* the identity of an alert */", []),
+    ],
+)
+def test_every_ordinary_read_of_the_mark_is_found_wherever_the_page_sits(tmp_path, read, found):
+    """THE NINTH REVIEW ROUND'S F1 AND F2, the page check's reach: each ordinary way a script
+    reads a row's field, a presence test and a destructured binding of every shape among them,
+    is found in a module script the page has never had, under a checkout that itself sits in a
+    directory named vendor; the word in a comment is not a read; and the vendored libraries and
+    the tests under the page are left out."""
+    root = tmp_path / "vendor" / "checkout" / "frontend"
+    (root / "systems").mkdir(parents=True)
+    (root / "vendor").mkdir()
+    (root / "systems" / "extra.mjs").write_text(
+        f"export function label(r, rows) {{\n  {read}\n}}\n", encoding="utf-8"
     )
-    assert len(sources) == 12
-    found = [
-        (path.relative_to(FRONTEND).as_posix(), match.group(0))
-        for path in sources
-        for match in _READS_THE_MARK.finditer(path.read_text(encoding="utf-8"))
+    (root / "vendor" / "library.js").write_text("export const a = (r) => r.identity;\n")
+    (root / "systems" / "extra.test.js").write_text("const b = (r) => r.identity;\n")
+    assert _reads_of_the_mark(root) == [("systems/extra.mjs", each) for each in found]
+
+
+# THE NINTH REVIEW ROUND (Claude's eighth pass on PR #165, over ruling R at e07df48): where the
+# words ruling R rests on reach no further than the committed capture, and the hold's loud
+# case, each pinned as built through the real poll or the real check.
+
+
+def _route_cleared(raw: bytes, trip_id: str) -> bytes:
+    """The capture with the route_id of `trip_id`'s trip update cleared, as a feed that names
+    no route would send it."""
+    feed = pb.FeedMessage.FromString(raw)
+    for entity in feed.entity:
+        if entity.trip_update.trip.trip_id == trip_id:
+            entity.trip_update.trip.ClearField("route_id")
+    return feed.SerializeToString()
+
+
+async def test_a_train_restored_whose_trip_update_names_no_route_takes_its_line_back(
+    njt_world, tmp_path, monkeypatch
+):
+    """THE NINTH REVIEW ROUND'S F4, PINNED AS BUILT AND RECORDED (Known gaps at merge, ruling
+    N's third trade): what a train restored or corrected changes for riders is the
+    destination's words on some rows, and no row, on the committed capture, where every
+    scheduled trip update names its route. A clean join takes the schedule's route where its
+    trip update names none (_identity); an unjoined or refuted one has only the trip update's.
+    With 2131408's route cleared (route 6, the Main Line, to Port Jervis), a schedule lacking
+    its trip id serves its map row and its 2 board rows with no route where the committed
+    schedule serves "6", the headsigns alike: a candidate restoring it gives riders its line
+    on 3 rows, and one leaving a call too is held all the same."""
+    _trains_poll_serves(monkeypatch, _route_cleared(TU, "2131408"))
+    clean = _rows(await _riders_served(njt_world, tmp_path, members(), "clean.zip"))
+    missing = _rows(
+        await _riders_served(
+            njt_world, tmp_path, _trips_renamed(members(), {"2131408"}), "missing.zip"
+        )
+    )
+    changed = []
+    for (where, before), (_, after) in zip(clean, missing, strict=True):
+        differ = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+        if differ - {"identity"}:
+            changed.append((where, before["trip_id"], sorted(differ - {"identity"})))
+            assert (before["route_id"], after["route_id"]) == ("6", None)
+            assert before["headsign"] == after["headsign"] == "Port Jervis"
+    assert changed == [
+        ("map", "2131408", ["route_id"]),
+        ("118", "2131408", ["route_id"]),
+        ("130", "2131408", ["route_id"]),
     ]
-    assert found == []
+
+
+def _without_trips_at(parts: dict[str, bytes], stop_id: str) -> dict[str, bytes]:
+    """A schedule lacking every trip that calls at `stop_id`, in trips.txt and stop_times.txt
+    alike: its generation serves no station there (njt_static.served_stops)."""
+    calls = parts["stop_times.txt"].decode("utf-8").split("\r\n")
+    gone = {line.split(",")[0] for line in calls[1:] if line.split(",")[3:4] == [stop_id]}
+    parts = dict(parts)
+    for name in ("trips.txt", "stop_times.txt"):
+        lines = parts[name].decode("utf-8").split("\r\n")
+        parts[name] = "\r\n".join(
+            [lines[0]] + [line for line in lines[1:] if line.partition(",")[0] not in gone]
+        ).encode("utf-8")
+    return parts
+
+
+async def test_a_stop_only_trains_the_live_side_lacks_serve_comes_back_with_them(
+    njt_world, tmp_path, monkeypatch
+):
+    """THE NINTH REVIEW ROUND'S F5, the words' one exception, which the rule reads: a
+    generation serves only the stops some scheduled trip calls at (njt_static.served_stops),
+    so a live schedule lacking all 4 trips that call at Hackettstown's 54 serves riders no
+    board there and cannot place 2133226: 67 trains and 645 rows on 163 boards. A candidate
+    restoring the 4 trains brings the board, its rows and the train back (68, 648 and 164), so
+    there a train restored is rows riders gain. Their calls at 54 are the live side's calls at
+    a stop id it lacks (4 beside 0), so the rule counts them and promotes it."""
+    _trains_poll_serves(monkeypatch)
+    trains, boards = await _riders_served(
+        njt_world, tmp_path, _without_trips_at(members(), "54"), "without54.zip"
+    )
+    assert (len(trains), len(boards), sum(len(rows) for rows in boards.values())) == (67, 163, 645)
+    assert "54" not in boards
+    assert "2133226" not in {train["trip_id"] for train in trains}
+    outcome, record, kept = await _checked_beside(
+        njt_world, tmp_path, _without_trips_at(members(), "54"), members()
+    )
+    assert (outcome, kept) == ("promoted", False)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {
+            **_IN_STEP,
+            "joined": 82,
+            "checked": 82,
+            "missed": 4,
+            "absent_stop_trips": 4,
+            "absent_stop_calls": 4,
+            "measured_pairs": 1126,
+        },
+        "candidate": _IN_STEP,
+    }
+
+
+async def test_a_candidate_restoring_trains_past_the_code_is_held_as_trains_not_on_it(
+    njt_world, tmp_path
+):
+    """THE NINTH REVIEW ROUND'S F6, PINNED AS BUILT AND RECORDED (Known gaps at merge, ruling
+    N's third trade): the seventh round's F2 at 9 restored, where the live side's misses meet
+    the code (9 of 90 running: five, and a tenth). Held, and published as every hold is, "the
+    trains are not on this publication yet", though the candidate carries 9 trains more; and
+    nothing names stop 46. Production's MISS witness meets the code, so njt-schedule-behind is
+    named and production:njt-schedule FAILs without vouching for as long as the trains call
+    at 46 (test_ruling_n_vouches_at_0_calls_at_an_absent_stop_id_and_not_at_1,
+    test_ruling_l_a_witness_fail_that_does_not_vouch_is_loud), which the operator cannot
+    clear: the runbook's (e) rules a Redeploy out."""
+    live_parts = _trips_renamed(members(), _first_running(9))
+    outcome, record, kept = await _checked_beside(
+        njt_world, tmp_path, live_parts, _renumbered(members(), "46", "9046")
+    )
+    assert (outcome, kept) == ("held_back", True)
+    assert record.last_refresh_error == "the trains are not on this publication yet"
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "joined": 77, "checked": 77, "missed": 9},
+        "candidate": _STOP_46_SHORT,
+    }
+    held = build(tmp_path, archive(live_parts), "held.zip")
+    production = njt_feed.read_witnesses(TU, held.stops, held.trips)
+    assert (production.running, production.missed) == (90, 9)
+    assert njt_feed.miss_meets_code(production)
 
 
 async def test_a_swap_during_a_poll_starts_no_second_poll(njt_world, live, monkeypatch):

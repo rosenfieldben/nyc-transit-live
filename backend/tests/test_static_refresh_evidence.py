@@ -2447,8 +2447,9 @@ def test_the_stop_arm_holds_one_call_more_whatever_trains_the_candidate_restores
 
 def test_the_rule_says_a_call_holds_whatever_trains_the_candidate_restores_or_corrects():
     """Ruling R's words, which Known gaps at merge repeats for ruling N's third trade: the
-    docstring names the trade and the measurement the ruling rests on (a train restored or
-    corrected adds no row and removes none; a call lost is a board row)."""
+    docstring names the trade, the measurement the ruling rests on (a train restored or
+    corrected adds no row and removes none; a call lost is a board row), and the two ways the
+    measurement reaches no further than the capture (the ninth review round's F4 and F5)."""
     said = " ".join(njt_feed.interlock_holds_back.__doc__.split())
     assert (
         "one call at a stop id only the live schedule has holds a candidate back for as long "
@@ -2459,6 +2460,13 @@ def test_the_rule_says_a_call_holds_whatever_trains_the_candidate_restores_or_co
         "every running train unjoined or refuted changes the headsign alone of 7 trains, on 7 "
         "map rows and 72 board rows, and adds or removes none; and a call lost is a board row "
         "(stop 46 renumbered: 648 rows, 647)"
+    ) in said
+    assert (
+        "a trip update that names no route takes its line from the schedule only when it "
+        "joins, so restoring that train gives its rows their line, and a candidate leaving a "
+        "call is held all the same; and a stop the live schedule serves by none of its trips "
+        "has no board, so restoring those trains brings it back, but their calls there are the "
+        "live side's calls at a stop id it lacks, which this arm counts"
     ) in said
 
 

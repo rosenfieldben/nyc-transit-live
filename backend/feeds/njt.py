@@ -816,13 +816,20 @@ def interlock_holds_back(
     WHATEVER TRAINS THE CANDIDATE RESTORES OR CORRECTS (ruling R, Claude's eighth pass on PR
     #165, which withdrew ruling P's weighing of the calls against the trains restored). The
     rule holds on any one measure and weighs none against another, because a train restored
-    or corrected is not a row riders gain. Served by the trains poll and its endpoints on the
-    committed capture, 4 trains unjoined or refuted leave every row as it was but for the
-    `identity` mark, which the page does not read; every running train unjoined or refuted
-    changes the headsign alone of 7 trains, on 7 map rows and 72 board rows, and adds or
-    removes none; and a call lost is a board row (stop 46 renumbered: 648 rows, 647). So a
-    hold for a call beside a candidate that restores or corrects trains keeps riders a row
-    `main` would drop, and the standard reads it as its item 3 working (ruling R (b)).
+    or corrected is, on the committed capture, no row riders gain. Served by the trains poll
+    and its endpoints on the committed capture, 4 trains unjoined or refuted leave every row
+    as it was but for the `identity` mark, which the page does not read; every running train
+    unjoined or refuted changes the headsign alone of 7 trains, on 7 map rows and 72 board
+    rows, and adds or removes none; and a call lost is a board row (stop 46 renumbered: 648
+    rows, 647). So a hold for a call beside a candidate that restores or corrects trains
+    keeps riders a row `main` would drop, and the standard reads it as its item 3 working
+    (ruling R (b)). The
+    measurement reaches no further than the capture in two ways (the ninth review round's F4
+    and F5): a trip update that names no route takes its line from the schedule only when it
+    joins, so restoring that train gives its rows their line, and a candidate leaving a call
+    is held all the same; and a stop the live schedule serves by none of its trips has no
+    board, so restoring those trains brings it back, but their calls there are the live
+    side's calls at a stop id it lacks, which this arm counts.
 
     THE TRADES, named so each can be contested (rulings N (d) and R (d)): equal counts are
     not held, so a gap both schedules share passes, and so does a candidate that leaves fewer

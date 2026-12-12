@@ -8,9 +8,12 @@ record's F07). The design is docs/design/static-refresh.md; this module is its s
 
 WHAT IT DOES, IN THE ORDER A CHECK RUNS (the design's 3.2):
   1. A check falls due: the 6 h timer, run from the last check's END (the rulings' item 1),
-     a held-back check's rung, or the validity trigger, once when today in New York first
+     a held-back check's rung, the validity trigger, once when today in New York first
      comes within 30 days of the live generation's last service day and once when today
-     first passes it (Q19).
+     first passes it (Q19), or THE EVIDENCE (Step 2, the design's 3.2): the start of a
+     behind run, a MISS run or a stop run, read off the trains poll's own decode, and then
+     Q3's rungs, 10, 20 and 40 minutes and every 60, for as long as any of the three holds
+     (respond_to_evidence, finish).
   2. It BORROWS the token the pollers are being served and posts getGTFS once on it, and
      never mints, invalidates or confirms (3.4). No token, or a token getGTFS refused, is
      `deferred`; a refused token is posted once, and the next post waits for a token of a
@@ -26,8 +29,9 @@ WHAT IT DOES, IN THE ORDER A CHECK RUNS (the design's 3.2):
      candidate and against the live generation; while the trains are in step under the live
      one and not under the candidate, the check is `held_back` and the live generation
      stays. While neither decode can judge (no body decoded within OBS_MAX_S, or too few
-     trips checked), it holds for at most one timer period from the candidate's first hold,
-     then promotes.
+     trips checked), it holds for at most one timer period from the first of an unbroken
+     run of such holds of that candidate, then promotes; a hold the interlock judged ends
+     that run and has no bound (ruling O, Claude's sixth pass on PR #165).
   5. Q12 (a) again, when the Eastern date moved since the gates judged it: a candidate
      with no service on the new date, where the live generation has, is `refused`.
   6. `promoted`: one assignment, `app.state.static["njt"] = gen`; the poll loop's sleep is
@@ -39,9 +43,25 @@ ONE CHECK AT A TIME. The worker is one task and awaits each check to its end, an
 build until each cold-start warmup has ended its first attempt and the bus build has
 returned (Q25), so no build runs beside the cold start's loads.
 
-WHAT IS NOT HERE YET. The evidence triggers (a behind run, a MISS run, a stop run) and their
-rungs are Step 2's, so a `refused` or `failed` check waits for its timer; the other five
-archives and the bus index are Step 4's; the page following a swap is Step 3's.
+THE BOUND ON DOWNLOADS (Step 2's condition 7). Every download is one check, and checks run
+one at a time. Evidence starts at most one check at once, and only while no check is in
+flight, none is deferred and the archive is not already on its rungs; anything else it
+starts waits for a rung. Every check the evidence asked for, or that ends while a run
+holds, spends a rung, a hold included (but not a usage-limit refusal or a promotion), and
+the index returns to the first rung only after a timer or validity check with no evidence,
+which comes at the earliest one timer period after the evidence last held, so evidence that
+ends and starts again climbs the same ladder and does not begin it again. A held-back
+check's next check is its own hold's rung (Step 1's rule: a new held content begins those
+again). The worst cases are in the design's 6.2, Step 2's note.
+
+STATIC-REFRESH-FAILING (Q4, Q18; refresh_failing_arms). Raised on /healthz, never gating, at 3
+consecutive_failures, when the last good check (unchanged, promoted or held_back) is older
+than three timer periods with the time under a mint hold that njt-mint-allowance or
+njt-mint-quota names left out, and when the generation held has passed its own last
+service day.
+
+WHAT IS NOT HERE YET. The other five archives and the bus index are Step 4's; the page
+following a swap is Step 3's.
 """
 
 from __future__ import annotations
@@ -52,11 +72,12 @@ import logging
 import random
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from pathlib import Path
+from typing import NamedTuple
 
 from fastapi import FastAPI
 
@@ -120,12 +141,25 @@ FAILED = "failed"
 DEFERRED = "deferred"
 HELD_BACK = "held_back"
 
-# What started a check (3.5). Step 1 builds three of the six: the cold start, the timer and
-# the validity trigger; `behind`, `miss` and `stop` are Step 2's evidence. A held-back
-# check's rung, and a deferred check's re-run, carry the trigger of the check they retry.
+# What started a check (3.5): the cold start, the timer, the validity trigger, and from
+# Step 2 the evidence, a behind run (`behind`), a MISS run (`miss`) or a stop run (`stop`).
+# A held-back check's rung, and a deferred check's re-run, carry the trigger of the check
+# they retry; an evidence rung carries the first of the three runs then open.
 COLD_START = "cold-start"
 TIMER = "timer"
 VALIDITY = "validity"
+BEHIND = "behind"
+MISS = "miss"
+STOP = "stop"
+
+# The good checks (Q4, and the second ruling): each resets consecutive_failures and
+# begins static-refresh-failing's age arm again.
+GOOD_CHECKS = (UNCHANGED, PROMOTED, HELD_BACK)
+
+# static-refresh-failing (Q4): at this many refused and failed checks in a row, or a last
+# good check older than this many timer periods.
+FAILING_AFTER_CHECKS = 3
+FAILING_AFTER_PERIODS = 3
 
 # The interlock's reason, word for word the design's (3.2, 6.1).
 TRAINS_NOT_ON_IT = "the trains are not on this publication yet"
@@ -194,6 +228,60 @@ def build_memory(before: dict[str, int | None], after: dict[str, int | None]) ->
 
 
 # ---------------------------------------------------------------------------
+# The evidence (Step 2; the design's 3.2 and 3.8)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """The three runs the trains poll keeps (pollers._refresh_njt), as they stand under the
+    generation readers hold: a behind run (feeds.njt.behind_run), a MISS run (miss_run) and
+    a stop run (stop_run). Each is None when it is not open."""
+
+    behind: njt_feed.BehindRun | None = None
+    miss: njt_feed.MissRun | None = None
+    stop: njt_feed.StopRun | None = None
+
+    def runs(self) -> tuple[tuple[str, float], ...]:
+        """(trigger, since) of every open run, behind first, then miss, then stop: a run's
+        `since` is the instant of the decode that started it, so the pair names one run."""
+        found = ((BEHIND, self.behind), (MISS, self.miss), (STOP, self.stop))
+        return tuple((name, run.since) for name, run in found if run is not None)
+
+    def raised_by(self) -> tuple[str, ...]:
+        """The witnesses whose run has held past its hold, which is when /healthz names
+        njt-schedule-behind (Q8, Q9: "its note widened to name which witness raised it")."""
+        raised = (
+            (BEHIND, njt_feed.behind_past_hold(self.behind)),
+            (MISS, njt_feed.miss_past_hold(self.miss)),
+            (STOP, njt_feed.stop_past_hold(self.stop)),
+        )
+        return tuple(name for name, past in raised if past)
+
+
+NO_EVIDENCE = Evidence()
+
+
+def read_evidence(state: object) -> Evidence:
+    """The runs as they stand NOW under the generation readers hold.
+
+    A RUN HELD UNDER ANOTHER GENERATION SAYS NOTHING ABOUT THIS ONE (4.3): the rows the
+    runs were decoded with carry their generation (njt_rows_generation), and where a swap
+    has come since, the runs are not this generation's evidence. The same reading
+    routes/status.py gives the behind run for /healthz. A state with no runs at all, a
+    process before its first decode, has none."""
+    live = njt_generation(state)
+    rows = getattr(state, "njt_rows_generation", None)
+    if live is None or (rows is not None and rows is not live):
+        return NO_EVIDENCE
+    return Evidence(
+        getattr(state, "njt_behind_run", None),
+        getattr(state, "njt_miss_run", None),
+        getattr(state, "njt_stop_run", None),
+    )
+
+
+# ---------------------------------------------------------------------------
 # What the operator sees (3.5): one record per archive
 # ---------------------------------------------------------------------------
 
@@ -211,6 +299,9 @@ class ArchiveRefresh:
       - next_check_at: null while a check waits for an event rather than a time
         (`deferred`: the trains poll's next decode, or a token of a different mint).
       - held_back_since, held_back_content: null when no hold is current.
+      - held_unjudged_since: null where the hold on record was judged by the interlock, or
+        where there is none; else the first of the unbroken run of holds of that candidate
+        no decode could judge, from which Q21's bound counts (ruling O).
       - interlock_counts: null when the last check judged nothing (unchanged, refused,
         failed, deferred, a cold start's promotion); set with its three members null when
         the interlock had no usable body.
@@ -225,6 +316,17 @@ class ArchiveRefresh:
     next_check_at: float | None = None
     held_back_since: float | None = None
     held_back_content: str | None = None
+    # THE BOUND COUNTS NOT KNOWING, AND NOTHING ELSE (ruling O, Claude's sixth pass on PR
+    # #165, on the sixth review round's F2 and the sixth outside review's second finding).
+    # Q21's bound exists so that not knowing, neither decode able to judge, cannot keep a
+    # publication out for more than one timer period. A hold the interlock judged is not
+    # that: counted from held_back_since, which a judged hold sets too, a judged hold a
+    # period old was promoted by one stale body or one thin one. So the period runs from
+    # here: the end of the candidate's first hold in an unbroken run of holds no decode could
+    # judge. A judged hold ends the run and clears it, and it is cleared with the hold. It is
+    # also the one record of whether the current hold is that bounded one: no flag beside it
+    # could disagree with it.
+    held_unjudged_since: float | None = None
     interlock_counts: dict | None = None
     last_build_memory: dict | None = None
     # The worker's bookkeeping, not published.
@@ -233,18 +335,47 @@ class ArchiveRefresh:
     waiting: str | None = None  # "decode" or "mint" while deferred
     refused_token: BorrowedToken | None = None
     validity_fired: set[tuple[str | None, str]] = field(default_factory=set)
+    # THE EVIDENCE'S (Step 2). `evidence_rung` is the index of the next of Q3's rungs while
+    # evidence holds; it returns to 0 only at a timer, validity or cold-start check that
+    # ends with no evidence (finish). `on_evidence` says next_check_at is such a rung, so
+    # it falls back to the timer when the evidence ends first. `evidence_due` and
+    # `evidence_trigger` are a check a run's start asked for and no check has answered.
+    # `evidence_seen` is the runs (trigger, since) already answered, so a run starts at
+    # most one check. `usage_limited`: the last check met getGTFS's usage limit (Q2), so
+    # no evidence starts one before the timer.
+    evidence_rung: int = 0
+    on_evidence: bool = False
+    evidence_due: float | None = None
+    evidence_trigger: str | None = None
+    evidence_seen: set[tuple[str, float]] = field(default_factory=set)
+    usage_limited: bool = False
+    # When the last good check ended (unchanged, promoted, held_back): the start of
+    # static-refresh-failing's age arm (Q4).
+    last_good_at: float | None = None
 
     def published(self) -> dict:
-        """The fields /api/status serves for this archive (models.StaticArchiveStatus)."""
+        """The fields /api/status serves for this archive (models.StaticArchiveStatus).
+
+        `next_check_at` is F07's "next refresh": the timer or the rung, and, from Step 2,
+        a check the evidence has asked for at a rung (respond_to_evidence's evidence_due)
+        when that comes first (the review round's F6: it stood at the timer while a check
+        was due in minutes). `last_good_at` is where static-refresh-failing's age arm runs
+        from (F5)."""
+        due = [at for at in (self.next_check_at, self.evidence_due) if at is not None]
         return {
             "last_checked_at": self.last_checked_at,
             "last_check": self.last_check,
             "last_check_trigger": self.last_check_trigger,
             "last_refresh_error": self.last_refresh_error,
             "consecutive_failures": self.consecutive_failures,
-            "next_check_at": self.next_check_at,
+            "next_check_at": min(due) if due else None,
+            "last_good_at": self.last_good_at,
             "held_back_since": self.held_back_since,
             "held_back_content": self.held_back_content,
+            # Served (ruling O (c)) so the read shows which kind of hold stands and when its
+            # bound falls: null where the hold on record was judged or there is none, which
+            # no bound ends; else the bound promotes at this instant plus the timer period.
+            "held_unjudged_since": self.held_unjudged_since,
             "interlock_counts": _copy_counts(self.interlock_counts),
             "last_build_memory": dict(self.last_build_memory)
             if self.last_build_memory is not None
@@ -280,6 +411,8 @@ def finish(
     counts: dict | None = None,
     neither_could_judge: bool = False,
     rand: Callable[[], float] = random.random,
+    evidence: Evidence = NO_EVIDENCE,
+    usage_limited: bool = False,
 ) -> None:
     """Write one check's outcome into its archive's record. PURE over the record, so every
     rule of 3.5's table is tested here without a download.
@@ -294,14 +427,36 @@ def finish(
         and `promoted` clear both, and so does a `refused` check whose candidate's content
         is known and differs from held_back_content (the fourth ruling); `failed`,
         `deferred`, a refused check that reached no content and a refused check of the same
-        content leave both.
+        content leave both. The hold's rung index goes with them: it climbs at each hold of
+        the same content, starts again at another content's, and returns to the first rung
+        only where the hold is cleared (item 4 on PR #165).
+      - held_unjudged_since (ruling O, Claude's sixth pass on PR #165): a hold no decode
+        could judge (`neither_could_judge`) sets it to its end where it is null or the hold's
+        content changed, so it stands at the first of an unbroken run of such holds of one
+        candidate; a hold the interlock judged clears it, since the judged hold ends the run
+        and the count. It is cleared wherever the hold is, and the checks that leave the hold
+        (`failed`, `deferred`, a refusal of the same content or of none) leave it: they judge
+        nothing, so they neither end the run nor start one.
       - interlock_counts is the check's own when it judged (`held_back`, a refresh's
         `promoted`, and a `refused` check the assignment's second look refused after the
         interlock judged it), and null otherwise (the third ruling: "at every check in which
         it judges").
       - next_check_at runs from the check's end: the period after any outcome but a hold;
-        a hold's rung, and while neither decode can judge, no later than one period after
-        the hold began, when the bound promotes; null while deferred (the rulings' item 1).
+        a hold's rung, and while the hold is one no decode could judge, no later than one
+        period after held_unjudged_since, when the bound promotes (_held_bound pulls a check
+        that leaves the hold back to the same instant); null while deferred (the rulings'
+        item 1).
+      - THE EVIDENCE (Step 2), `evidence`, read at the check's END (the moment it acts,
+        under the generation then held, so a promotion's own evidence is the new
+        generation's: none until its first decode). While any run holds, an outcome that is
+        not a hold, a deferral or a usage-limit failure takes the next of Q3's rungs, not
+        the period (3.2, Q3), the rung index climbing; with none, the period. A timer,
+        validity or cold-start check that ends with none returns the index to the first
+        rung. A usage-limit failure (`usage_limited`) climbs no rung, evidence or not, and
+        waits for its timer (Q2). Every run open at the end counts as answered, so a run
+        that started while the check was in flight starts no second one (condition 7).
+      - last_good_at is the end of the last good check, from which the age arm of
+        static-refresh-failing runs (Q4).
     """
     record.last_checked_at = ended_at
     record.last_check = outcome
@@ -310,35 +465,227 @@ def finish(
     record.interlock_counts = counts if outcome in (HELD_BACK, PROMOTED, REFUSED) else None
     if outcome in (REFUSED, FAILED):
         record.consecutive_failures += 1
-    elif outcome in (UNCHANGED, PROMOTED, HELD_BACK):
+    elif outcome in GOOD_CHECKS:
         record.consecutive_failures = 0
+        record.last_good_at = ended_at
+    runs = evidence.runs()
+    record.evidence_seen = set(runs)
+    record.evidence_due = None
+    record.evidence_trigger = None
+    record.on_evidence = False
+    record.usage_limited = usage_limited
     if outcome == HELD_BACK:
-        if record.held_back_content != content or record.held_back_since is None:
+        another = record.held_back_content != content or record.held_back_since is None
+        if another:
             record.held_back_since = ended_at
             record.held_back_content = content
             record.held_rung = 0
         delay = _rung_delay(record.held_rung, rand)
         record.held_rung += 1
         record.next_check_at = ended_at + delay
-        if neither_could_judge:
-            record.next_check_at = min(record.next_check_at, record.held_back_since + NJT_PERIOD_S)
+        if not neither_could_judge:
+            # A JUDGED HOLD ENDS THE RUN AND THE COUNT (ruling O (a)): the interlock knew,
+            # so nothing here is the not knowing Q21's bound exists for, and a later hold
+            # that cannot be judged starts a new period of its own.
+            record.held_unjudged_since = None
+        elif another or record.held_unjudged_since is None:
+            record.held_unjudged_since = ended_at
+        if record.held_unjudged_since is not None:
+            # The bound's own check: no later than one period from the run's first hold,
+            # where _decide's `bounded` promotes.
+            record.next_check_at = min(
+                record.next_check_at, record.held_unjudged_since + NJT_PERIOD_S
+            )
         record.next_trigger = trigger
     else:
         clears_hold = outcome in (UNCHANGED, PROMOTED) or (
             outcome == REFUSED and content is not None and content != record.held_back_content
         )
         if clears_hold:
+            # THE HOLD'S RUNG GOES WITH THE HOLD, and only with it (Claude's pass on PR #165,
+            # item 4). `failed`, `deferred` and a refused check of the same content leave the
+            # hold, so they leave its rung: returned to 0 on them, held_back and failed checks
+            # of one candidate alternating under an open run took the first rung at every
+            # hold, 14 requests in 6 h and 48 in 24 h against the 10 and 30 of condition 7.
             record.held_back_since = None
             record.held_back_content = None
-        record.held_rung = 0
+            record.held_rung = 0
+            record.held_unjudged_since = None
         if outcome == DEFERRED:
             record.next_check_at = None
             record.next_trigger = trigger
+        elif runs and not usage_limited:
+            record.next_check_at = _held_bound(
+                record, ended_at, ended_at + _rung_delay(record.evidence_rung, rand)
+            )
+            record.on_evidence = True
+            record.next_trigger = runs[0][0]
         else:
-            record.next_check_at = ended_at + NJT_PERIOD_S
+            record.next_check_at = _held_bound(record, ended_at, ended_at + NJT_PERIOD_S)
             record.next_trigger = TIMER
     if outcome != DEFERRED:
         record.waiting = None
+        # THE EVIDENCE'S LADDER (condition 7). A check the evidence asked for, or one that
+        # ends while a run holds, spends a rung, a hold included, and a check whose run ended
+        # while it was in flight. So a run that ends and starts again, through a hold or
+        # around a slow download, climbs the ladder; it never buys a check at once a second
+        # time (the review round's finding: during a hold, a behind run flapping every decode
+        # started a download at each start). Two spend none: a usage-limit refusal, which
+        # climbs no rungs (Q2), and a promotion, after which a run under the new generation
+        # takes the next rung from the promotion's end (3.2), as respond_to_evidence has it.
+        # A timer, validity or cold-start check that ends with none, a hold included,
+        # returns the ladder to its first rung.
+        climbs = (runs or trigger in (BEHIND, MISS, STOP)) and not usage_limited
+        if climbs and outcome != PROMOTED:
+            record.evidence_rung += 1
+        elif not runs and trigger in (TIMER, VALIDITY, COLD_START):
+            record.evidence_rung = 0
+
+
+def _held_bound(record: ArchiveRefresh, ended_at: float, at: float) -> float:
+    """`at`, or the end of the interlock's bounded hold if that comes first.
+
+    WHY (the second adversarial round on PR #165, F7). While the hold is one no decode could
+    judge, it promotes one timer period from held_unjudged_since (Q21), and the held_back
+    branch of finish schedules no later than that. A check that ends without clearing the
+    hold, `failed` or a refusal of the same content, used to wait its full period or rung
+    from its own end, so one late failed transfer pushed the bounded promotion up to a period
+    past Q21's bound. Only a check that ends BEFORE the bound is pulled back to it: one that
+    ends at or after it keeps its own wait, so a transfer failing at the bound is not retried
+    at once in a loop.
+
+    FROM THE RUN OF HOLDS NO DECODE COULD JUDGE, NOT THE CANDIDATE'S FIRST HOLD (ruling O,
+    Claude's sixth pass on PR #165). The bound exists so that not knowing cannot keep a
+    publication out more than one period. A hold the interlock judged has no bound, and a
+    candidate judged and then not judged is bounded a period from the first hold that could
+    not judge: counted from held_back_since, a judged hold a period old was promoted by the
+    first stale or thin body, and this pull-back brought that check forward to meet it.
+
+    NOT A USAGE-LIMIT REFUSAL (Claude's second pass on PR #165, item 3). The bound's
+    promotion needs a download, and getGTFS has just refused one: Q2 has such a check wait a
+    whole period, and the check after that wait is past the bound and promotes, as the
+    worker's own bound has it. `record.usage_limited` is the last check's, which finish
+    writes before it asks here and respond_to_evidence reads after."""
+    if record.usage_limited:
+        return at
+    if record.held_unjudged_since is not None:
+        bound = record.held_unjudged_since + NJT_PERIOD_S
+        if ended_at < bound:
+            return min(at, bound)
+    return at
+
+
+def respond_to_evidence(
+    record: ArchiveRefresh,
+    evidence: Evidence,
+    *,
+    now: float,
+    rand: Callable[[], float] = random.random,
+) -> None:
+    """What the evidence asks of the worker NOW, written into the record. PURE over the
+    record; the worker calls it with the runs read at the moment it looks (read_evidence).
+
+    THE START OF A RUN IS A CHECK AT ONCE (3.2): the first decode of a behind run, a MISS
+    run or a stop run. Except:
+      - a run that starts while the archive is already on its rungs, or while a check the
+        evidence asked for is pending, starts nothing more: one check answers them all;
+      - while a check is deferred (no token, or a refused one) its re-run is the check
+        (condition 7), and after a usage-limit failure nothing comes before the timer (Q2);
+      - THE NEXT RUNG, NOT AT ONCE, when the archive's last check is the promotion of the
+        generation now held (3.2: "since the check that promoted it read the publication
+        moments before"), or when the rung index has climbed in this episode: the check
+        comes at the last check's end plus that rung, or at once if that is past. So
+        evidence that ends and starts again climbs Q3's ladder rather than beginning it again.
+    A run already answered (evidence_seen) asks nothing again. And when no run holds, a
+    pending ask lapses and a pending evidence rung falls back to the timer, from the last
+    check's end: "the archive returns to its timer only once none holds" (3.2)."""
+    if record.last_checked_at is None:
+        return
+    runs = evidence.runs()
+    if not runs:
+        record.evidence_seen = set()
+        record.evidence_due = None
+        record.evidence_trigger = None
+        if record.on_evidence:
+            record.on_evidence = False
+            record.next_check_at = _held_bound(
+                record, record.last_checked_at, record.last_checked_at + NJT_PERIOD_S
+            )
+            record.next_trigger = TIMER
+        return
+    new = [run for run in runs if run not in record.evidence_seen]
+    record.evidence_seen = set(runs)
+    if not new or record.on_evidence or record.evidence_due is not None:
+        return
+    if record.waiting is not None or record.usage_limited:
+        return
+    if record.evidence_rung == 0 and record.last_check != PROMOTED:
+        due = now
+    else:
+        due = max(now, record.last_checked_at + _rung_delay(record.evidence_rung, rand))
+    record.evidence_due = due
+    record.evidence_trigger = new[0][0]
+
+
+# ---------------------------------------------------------------------------
+# static-refresh-failing (Q4, Q18)
+# ---------------------------------------------------------------------------
+
+
+def time_under_mint_holds(spans: Iterable[tuple[float, float]], since: float, now: float) -> float:
+    """Seconds of [since, now] that fall inside any of `spans` (start, end), each counted
+    once where spans overlap: the time the age arm leaves out (Q18's backstop)."""
+    clipped = sorted(
+        (max(start, since), min(end, now))
+        for start, end in spans
+        if min(end, now) > max(start, since)
+    )
+    total = 0.0
+    open_start: float | None = None
+    open_end = 0.0
+    for start, end in clipped:
+        if open_start is None or start > open_end:
+            if open_start is not None:
+                total += open_end - open_start
+            open_start, open_end = start, end
+        else:
+            open_end = max(open_end, end)
+    if open_start is not None:
+        total += open_end - open_start
+    return total
+
+
+def refresh_failing_arms(
+    record: ArchiveRefresh | None,
+    generation: NjtGeneration | None,
+    *,
+    now: float,
+    holds: Iterable[tuple[float, float]] = (),
+) -> tuple[str, ...]:
+    """Which of static-refresh-failing's arms hold for NJ Transit NOW (Q4, Q12 (b), Q18):
+      - "failures": consecutive_failures has reached FAILING_AFTER_CHECKS, 3;
+      - "age": the last good check, unchanged, promoted or held_back, is older than
+        FAILING_AFTER_PERIODS timer periods, 18 h at Q2's 6 h, with the time under a mint
+        hold that njt-mint-allowance or njt-mint-quota names left out (`holds`, the token
+        cache's mint_hold_spans); time deferred outside such a hold counts;
+      - "expired": the generation held has passed its own service_through, the New York
+        midnight after its last service day, with no accepted replacement.
+    PURE; the clock is the caller's, the wall clock /healthz reads, the one every instant
+    here was recorded on. None before the first check: a process holding nothing has no
+    refresh to fail. Strictly older (">"), as "older than three of its timer periods"."""
+    if record is None or generation is None or record.last_check is None:
+        return ()
+    arms = []
+    if record.consecutive_failures >= FAILING_AFTER_CHECKS:
+        arms.append("failures")
+    if record.last_good_at is not None:
+        held = time_under_mint_holds(holds, record.last_good_at, now)
+        if now - record.last_good_at - held > FAILING_AFTER_PERIODS * NJT_PERIOD_S:
+            arms.append("age")
+    past = validity_crossings(generation.identity.service_through).get("past")
+    if past is not None and past <= now:
+        arms.append("expired")
+    return tuple(arms)
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +734,17 @@ def mark_crossings_passed(record: ArchiveRefresh, generation: NjtGeneration, now
     for name, at in validity_crossings(generation.identity.service_through).items():
         if at <= now:
             record.validity_fired.add((content, name))
+
+
+def answer_crossings(record: ArchiveRefresh, generation: NjtGeneration, now: float) -> None:
+    """Mark every crossing of `generation` that has come by `now` as answered: what a
+    `validity` check does before it runs (RefreshWorker.check), so it fires once. A module
+    function, not inline in check, so the replay of the scheduler in the tests marks a
+    crossing by the worker's own rule and not by a copy of it (the fourth review round on
+    PR #165, F11)."""
+    for name, at in validity_crossings(generation.identity.service_through).items():
+        if at <= now:
+            record.validity_fired.add((generation.identity.content, name))
 
 
 def next_validity_crossing(record: ArchiveRefresh, generation: NjtGeneration) -> float | None:
@@ -548,7 +906,18 @@ async def check_njt(
         return None
 
     def done(outcome: str, **kwargs) -> str:
-        finish(record, outcome, trigger=trigger, ended_at=io.clock(), rand=io.rand, **kwargs)
+        # The evidence is read HERE, at the check's end, under whatever generation is then
+        # held (a promotion has just assigned its own), so the next check is chosen by
+        # what holds when this one ends, not when it began (Step 2).
+        finish(
+            record,
+            outcome,
+            trigger=trigger,
+            ended_at=io.clock(),
+            rand=io.rand,
+            evidence=read_evidence(app.state),
+            **kwargs,
+        )
         logger.info(
             "NJ Transit static check (%s): %s%s",
             trigger,
@@ -577,7 +946,7 @@ async def check_njt(
         # A FAILURE THAT CLIMBS NO RUNGS (Q2): it waits for its timer. Its message is
         # njt_auth's constant, never the body.
         static_shared._record(NJT, promoted=False, error=str(exc))
-        return done(FAILED, error=str(exc))
+        return done(FAILED, error=str(exc), usage_limited=True)
     except Exception as exc:  # noqa: BLE001 - every transfer failure is this check's `failed`
         # A cut transfer, a deadline (TimeoutError from fetch_borrowed's asyncio.timeout),
         # a 5xx: recorded here, by the worker, so a check cut off by its deadline is on
@@ -727,12 +1096,14 @@ async def _decide(
             assert body is not None
             judged = await asyncio.to_thread(_judge, body, live, candidate)
             counts: dict = {
-                "trip_updates": judged[0],
-                "live": njt_feed.interlock_counts(judged[1]),
-                "candidate": njt_feed.interlock_counts(judged[2]),
+                "trip_updates": judged.trip_updates,
+                "live": njt_feed.interlock_counts(judged.live, judged.live_witness),
+                "candidate": njt_feed.interlock_counts(judged.candidate, judged.candidate_witness),
             }
-            hold = njt_feed.holds_candidate_back(judged[1], judged[2])
-            neither = njt_feed.neither_can_judge(judged[1], judged[2])
+            hold = njt_feed.holds_candidate_back(
+                judged.live, judged.candidate, judged.live_witness, judged.candidate_witness
+            )
+            neither = njt_feed.neither_can_judge(judged.live, judged.candidate)
         else:
             counts = {"trip_updates": None, "live": None, "candidate": None}
             hold = False
@@ -741,10 +1112,16 @@ async def _decide(
         if hold:
             return _Ended(HELD_BACK, held)
         if neither:
+            # Q21'S BOUND, COUNTED AS RULING O COUNTS IT (Claude's sixth pass on PR #165):
+            # one timer period from the first of this candidate's unbroken run of holds no
+            # decode could judge. A hold the interlock judged cleared held_unjudged_since, so
+            # a stale or thin body after it starts the period and promotes nothing; counted
+            # from held_back_since, it promoted a candidate the interlock had held for a
+            # reason, by the stop arm, the MISS arm or the behind arm alike.
             bounded = (
                 record.held_back_content == content
-                and record.held_back_since is not None
-                and taken_at - record.held_back_since >= NJT_PERIOD_S
+                and record.held_unjudged_since is not None
+                and taken_at - record.held_unjudged_since >= NJT_PERIOD_S
             )
             if not bounded:
                 return _Ended(HELD_BACK, {**held, "neither_could_judge": True})
@@ -755,11 +1132,23 @@ async def _decide(
             stage.unlink(missing_ok=True)
 
 
-def _judge(
-    body: njt_feed.TripUpdateBody, live: NjtGeneration, candidate: NjtGeneration
-) -> tuple[int, njt_feed.IdentityReport, njt_feed.IdentityReport]:
+class _Judged(NamedTuple):
+    """The interlock's two decodes of one body, and each one's whole witness read (its misses
+    that are not ADDED, Q9, and its stop witness, Q8, whose calls at absent stop ids the
+    interlock compares: ruling N)."""
+
+    trip_updates: int
+    live: njt_feed.IdentityReport
+    candidate: njt_feed.IdentityReport
+    live_witness: njt_feed.WitnessCounts
+    candidate_witness: njt_feed.WitnessCounts
+
+
+def _judge(body: njt_feed.TripUpdateBody, live: NjtGeneration, candidate: NjtGeneration) -> _Judged:
     """The interlock's two decodes of one body, with the pure decoder, in the worker's
-    thread (3.2), at the instant the trains poll decoded it."""
+    thread (3.2), at the instant the trains poll decoded it; and each decode's witness read,
+    kept whole, by whose MISS count (Q9, Q21) and calls at absent stop ids (Q8's witness,
+    ruling N) the interlock judges."""
     trip_updates = njt_feed.count_trip_updates(body.raw)
     *_, live_report = njt_feed.decode_njt_trip_updates(
         body.raw, live.stops, live.trips, body.decoded_at, live.lines
@@ -767,7 +1156,9 @@ def _judge(
     *_, candidate_report = njt_feed.decode_njt_trip_updates(
         body.raw, candidate.stops, candidate.trips, body.decoded_at, candidate.lines
     )
-    return trip_updates, live_report, candidate_report
+    live_witness = njt_feed.read_witnesses(body.raw, live.stops, live.trips)
+    candidate_witness = njt_feed.read_witnesses(body.raw, candidate.stops, candidate.trips)
+    return _Judged(trip_updates, live_report, candidate_report, live_witness, candidate_witness)
 
 
 # ---------------------------------------------------------------------------
@@ -814,12 +1205,15 @@ class RefreshWorker:
     def next_action(self) -> tuple[float, str] | None:
         """(when, trigger) of the next check, or None while nothing but an event can start
         one. A validity crossing that has come goes first: a timer tick also due then is
-        that same check."""
+        that same check. Then a check the evidence asks for, read NOW (respond_to_evidence),
+        which answers a timer tick or a hold's rung due with it: one check, labelled by the
+        evidence (Step 2, condition 7)."""
         generation = njt_generation(self.app.state)
         record = self.njt
         if generation is None or record.last_checked_at is None:
             return None
         now = self.io.clock()
+        respond_to_evidence(record, read_evidence(self.app.state), now=now, rand=self.io.rand)
         crossing = next_validity_crossing(record, generation)
         due_crossing = crossing is not None and crossing <= now
         if record.waiting is not None:
@@ -832,9 +1226,22 @@ class RefreshWorker:
             # `validity`, as a crossing due with the timer is: re-run as the timer, it would
             # leave the crossing unfired and a second download would follow at once.
             return now, VALIDITY if due_crossing else record.next_trigger
+        # A USAGE-LIMIT WAIT DEFERS EVERY TRIGGER (Claude's third pass on PR #165, item 3; Q2).
+        # getGTFS refused the last check for its usage limit, and Q2 has the next one wait a
+        # whole period: a validity crossing that comes during that wait, due or to come, starts
+        # no check of its own (it used to, a second POST seconds after the refusal). The check
+        # at the wait's end answers every crossing that has come, labelled `validity` as a
+        # crossing due with the timer is, and check() marks them answered.
+        if record.usage_limited and record.next_check_at is not None and now < record.next_check_at:
+            waited = crossing is not None and crossing <= record.next_check_at
+            return record.next_check_at, VALIDITY if waited else record.next_trigger
         if due_crossing:
             return now, VALIDITY
         options = []
+        if record.evidence_due is not None and record.evidence_trigger is not None:
+            if record.evidence_due <= now:
+                return now, record.evidence_trigger
+            options.append((record.evidence_due, record.evidence_trigger))
         if record.next_check_at is not None:
             options.append((record.next_check_at, record.next_trigger))
         if crossing is not None:
@@ -845,10 +1252,7 @@ class RefreshWorker:
         """One check, the validity crossing it answers marked fired first."""
         generation = njt_generation(self.app.state)
         if trigger == VALIDITY and generation is not None:
-            now = self.io.clock()
-            for name, at in validity_crossings(generation.identity.service_through).items():
-                if at <= now:
-                    self.njt.validity_fired.add((generation.identity.content, name))
+            answer_crossings(self.njt, generation, self.io.clock())
         return await check_njt(self.app, self.njt, trigger, self.io)
 
     async def _wait(self, timeout: float | None) -> None:

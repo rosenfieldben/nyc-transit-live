@@ -612,23 +612,59 @@ async def _poll(monkeypatch, report=None, *, raw=RAW, at=None, clock=None):
     await pollers._refresh_njt(app_module.app, None)
 
 
+def _impossibly_fast_trips() -> set[str]:
+    """The newer ids of the trips RAW's synthetic times move between two consecutive calls
+    faster than 250 km/h under STOPS' places: RAW spaces every call 210 s apart, whatever the
+    distance, so a long hop is one no train makes. Computed here from the geometry, by its
+    own haversine on the mean earth radius, and not by the witness this test reads."""
+    from math import asin, cos, radians, sin, sqrt
+
+    def km(a: dict, b: dict) -> float:
+        la1, lo1, la2, lo2 = map(radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
+        h = sin((la2 - la1) / 2) ** 2 + cos(la1) * cos(la2) * sin((lo2 - lo1) / 2) ** 2
+        return 2 * 6371.0088 * asin(min(1.0, sqrt(h)))
+
+    fast = set()
+    for trip in _ORDER:
+        calls = PARSED["stop_times"][trip]
+        for a, b in zip(calls, calls[1:], strict=False):
+            # a's departure (NOW - 60 + 210 k) to b's arrival (NOW - 90 + 210 (k + 1)): 180 s.
+            if km(STOPS[a["stop_id"]], STOPS[b["stop_id"]]) / 180 * 3600 > 250:
+                fast.add(NEWER_ID[trip])
+    return fast
+
+
 async def test_a_rider_is_served_the_newer_publications_words(world, monkeypatch):
     """The real fetch, decode, poll and endpoints over the older publication: every train
     and every one of the stations' boards reads what the newer publication gives it, and a
-    clean row's JSON has no identity key."""
+    clean row's JSON has no identity key.
+
+    EXCEPT WHERE THE STOP WITNESS MARKS THE TRIP (Release 2, Step 2; Q8): a refuted or
+    unjoined train with a pair of calls above 250 km/h under the held table reads its line
+    and number, not its own last stop. RAW's synthetic times give 67 of its 131 trips such a
+    pair (_impossibly_fast_trips), so their refuted and unjoined rows read so; every clean
+    row, and every other row, reads the newer publication's words as before."""
     await _poll(monkeypatch)
     trains = (await _get("/api/njt-trains")).json()["trains"]
     rows = list(trains)
     for stop_id in STOPS:
         rows += (await _get(f"/api/njt-arrivals/{stop_id}")).json()["arrivals"]
     assert (len(trains), len(rows)) == (131, 1072)
+    fast = _impossibly_fast_trips()
+    assert len(fast) == 67
+    withheld = 0
     for row in rows:
         truth = NEWER[row["trip_id"]]
+        headsign = truth["headsign"]
+        if row["trip_id"] in fast and row.get("identity") in ("refuted", "unjoined"):
+            headsign = f"{LINES[truth['route_id']]} {truth['short_name']}"
+            withheld += 1
         assert (row["train_num"], row["headsign"], row["route_id"]) == (
             truth["short_name"],
-            truth["headsign"],
+            headsign,
             truth["route_id"],
         )
+    assert withheld == 431
     marks = [row.get("identity", "clean") for row in rows]
     assert [marks.count(m) for m in ("clean", "refuted", "unjoined")] == [166, 848, 58]
     assert sum("identity" in row for row in rows) == 906, "and no clean row carries the key"
@@ -643,6 +679,17 @@ async def test_a_rider_is_served_the_newer_publications_words(world, monkeypatch
         "repeated_identity": 0,
         # The generation the counts were decoded under (Release 2, Step 1): the world's.
         "generation": "test-generation",
+        # The witnesses (Release 2, Step 2): the 5 trips the older publication lacks are
+        # misses, none ADDED; every stop is held; 128 of the 1,591 measured pairs run above
+        # 250 km/h on RAW's synthetic times (_impossibly_fast_trips).
+        "running": 131,
+        "added": 0,
+        "missed": 5,
+        "absent_stop_trips": 0,
+        "absent_stop_calls": 0,
+        "measured_pairs": 1591,
+        "fast_pairs": 128,
+        "witness_error": None,
     }
 
 
@@ -804,6 +851,9 @@ async def test_a_night_too_quiet_to_judge_neither_raises_it_nor_clears_it(world,
     assert CODE not in (await _get("/healthz")).json()["degraded"]
 
 
-def test_the_code_is_degraded_last_and_never_gates():
-    assert models.HEALTH_DEGRADED_CODES[-1] == CODE
+def test_the_code_is_degraded_and_never_gates():
+    """Degraded, never gating, and the last code before Release 2, Step 2's
+    static-refresh-failing, which is degraded and never gating too."""
+    assert models.HEALTH_DEGRADED_CODES[-2:] == (CODE, "static-refresh-failing")
     assert CODE not in models.HEALTH_GATING_CODES
+    assert "static-refresh-failing" not in models.HEALTH_GATING_CODES

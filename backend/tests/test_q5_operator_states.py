@@ -166,6 +166,16 @@ async def test_nj_transit_feed_health_is_served(world, monkeypatch):
         "repeated_identity": 1,
         # The generation the counts were decoded under (Release 2, Step 1): the world's.
         "generation": "test-generation",
+        # The witnesses' counts (Release 2, Step 2), null: this stand-in report carries no
+        # body for them to read, and that is no fault, so no witness_error either.
+        "running": None,
+        "added": None,
+        "missed": None,
+        "absent_stop_trips": None,
+        "absent_stop_calls": None,
+        "measured_pairs": None,
+        "fast_pairs": None,
+        "witness_error": None,
     }
     monkeypatch.setattr(app_module, "fetch_njt_trains", down)
     world[0] = T + 20
@@ -179,8 +189,17 @@ async def test_nj_transit_feed_health_is_served(world, monkeypatch):
         "number_mismatches": None,
         "no_identity": None,
         "repeated_identity": None,
-        # A failed poll decoded nothing, so it names no generation (Release 2, Step 1).
+        # A failed poll decoded nothing, so it names no generation (Release 2, Step 1), and
+        # no witness read anything (Step 2).
         "generation": None,
+        "running": None,
+        "added": None,
+        "missed": None,
+        "absent_stop_trips": None,
+        "absent_stop_calls": None,
+        "measured_pairs": None,
+        "fast_pairs": None,
+        "witness_error": None,
     }
 
 

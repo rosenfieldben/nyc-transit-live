@@ -1,0 +1,1326 @@
+{
+ "about": "NJ Transit's stop ids as renumbered on 2026-11-03: for each stop id of the committed njt_gtfs fixture (the old numbering), the id NJ Transit's public rail_data.zip gave the same station after the renumbering. Built by the design's station join (docs/design/static-refresh.md 2.6b; speed_witness.py's station_join), nearest new rail stop by place, ties within 1 m broken by the lines calling there and then the name, kept where the names agree or the stops lie within 300 m. The input to backend/scripts/gen_njt_stop_standin.py, which carries njt_tu.pb into this numbering as arm D1 of 2.6b does.",
+ "source": {
+  "file": "rail_data.zip, NJ Transit's public developer download",
+  "last_modified": "Fri, 27 Nov 2026 20:33:53 GMT",
+  "bytes": 3295223,
+  "sha256": "11ba8a68e333eafa033663924cac1df1fa6a33b4750e01dfe684f0ff1a5a9869",
+  "read": "the copy fetched for the design on 2026-11-28 and held in its scratch archive (M2b/held); this branch made no request to NJ Transit, and the copy is not committed"
+ },
+ "id_map": {
+  "1": "37169",
+  "2": "2",
+  "3": "3",
+  "4": "4",
+  "5": "5",
+  "6": "6",
+  "7": "8",
+  "8": "9",
+  "9": "10",
+  "10": "11",
+  "13": "12",
+  "14": "13",
+  "15": "14",
+  "16": "15",
+  "17": "17",
+  "18": "18",
+  "19": "19",
+  "20": "20",
+  "21": "21",
+  "22": "22",
+  "23": "23",
+  "24": "24",
+  "25": "25",
+  "26": "26",
+  "27": "27",
+  "28": "28",
+  "29": "29",
+  "30": "30",
+  "31": "32",
+  "32": "33",
+  "33": "34",
+  "34": "35",
+  "35": "36",
+  "36": "37",
+  "37": "38",
+  "38": "39",
+  "39": "40",
+  "40": "41",
+  "41": "42",
+  "42": "43",
+  "43": "44",
+  "44": "45",
+  "46": "46",
+  "47": "47",
+  "48": "48",
+  "49": "49",
+  "50": "50",
+  "51": "51",
+  "52": "52",
+  "54": "54",
+  "55": "32905",
+  "56": "55",
+  "57": "57",
+  "58": "58",
+  "59": "59",
+  "60": "60",
+  "61": "61",
+  "62": "62",
+  "63": "63",
+  "64": "64",
+  "65": "32906",
+  "67": "67",
+  "68": "68",
+  "69": "69",
+  "70": "70",
+  "71": "71",
+  "72": "72",
+  "73": "73",
+  "74": "74",
+  "75": "75",
+  "76": "76",
+  "77": "77",
+  "78": "78",
+  "79": "79",
+  "80": "81",
+  "82": "83",
+  "83": "84",
+  "84": "85",
+  "85": "86",
+  "86": "87",
+  "87": "88",
+  "89": "89",
+  "90": "38081",
+  "91": "90",
+  "92": "91",
+  "93": "92",
+  "94": "39472",
+  "95": "93",
+  "96": "94",
+  "97": "95",
+  "98": "96",
+  "99": "97",
+  "100": "98",
+  "101": "99",
+  "102": "100",
+  "103": "101",
+  "104": "102",
+  "105": "110",
+  "106": "103",
+  "108": "104",
+  "109": "105",
+  "110": "37953",
+  "111": "106",
+  "112": "107",
+  "113": "108",
+  "114": "109",
+  "116": "111",
+  "117": "112",
+  "118": "113",
+  "119": "114",
+  "120": "115",
+  "121": "116",
+  "122": "117",
+  "123": "118",
+  "124": "43298",
+  "125": "119",
+  "126": "1",
+  "127": "120",
+  "128": "121",
+  "129": "122",
+  "130": "123",
+  "131": "124",
+  "132": "125",
+  "133": "126",
+  "134": "127",
+  "135": "128",
+  "136": "38417",
+  "137": "129",
+  "138": "130",
+  "139": "131",
+  "140": "132",
+  "141": "31",
+  "142": "134",
+  "143": "135",
+  "144": "38174",
+  "145": "38187",
+  "146": "136",
+  "147": "137",
+  "148": "138",
+  "149": "139",
+  "150": "140",
+  "151": "141",
+  "152": "142",
+  "153": "143",
+  "154": "144",
+  "155": "145",
+  "156": "146",
+  "157": "147",
+  "158": "148",
+  "159": "149",
+  "160": "38105",
+  "161": "150",
+  "162": "151",
+  "163": "152",
+  "165": "153",
+  "166": "154",
+  "167": "39635",
+  "168": "43599",
+  "169": "155",
+  "170": "156",
+  "171": "157",
+  "174": "158",
+  "175": "159",
+  "176": "160"
+ },
+ "join": {
+  "1": {
+   "new_id": "37169",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Aberdeen-Matawan",
+   "new_name": "Aberdeen-Matawan"
+  },
+  "2": {
+   "new_id": "2",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Absecon",
+   "new_name": "Absecon"
+  },
+  "3": {
+   "new_id": "3",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Allendale",
+   "new_name": "Allendale"
+  },
+  "4": {
+   "new_id": "4",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Allenhurst",
+   "new_name": "Allenhurst"
+  },
+  "5": {
+   "new_id": "5",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Anderson Street",
+   "new_name": "Anderson Street"
+  },
+  "6": {
+   "new_id": "6",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Annandale",
+   "new_name": "Annandale"
+  },
+  "7": {
+   "new_id": "8",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Asbury Park",
+   "new_name": "Asbury Park"
+  },
+  "8": {
+   "new_id": "9",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Atco",
+   "new_name": "Atco"
+  },
+  "9": {
+   "new_id": "10",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Atlantic City Terminal",
+   "new_name": "Atlantic City"
+  },
+  "10": {
+   "new_id": "11",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Avenel",
+   "new_name": "Avenel"
+  },
+  "13": {
+   "new_id": "12",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Basking Ridge",
+   "new_name": "Basking Ridge"
+  },
+  "14": {
+   "new_id": "13",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Bay Head",
+   "new_name": "Bay Head"
+  },
+  "15": {
+   "new_id": "14",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Bay Street (Montclair)",
+   "new_name": "Bay Street"
+  },
+  "16": {
+   "new_id": "15",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Belmar",
+   "new_name": "Belmar"
+  },
+  "17": {
+   "new_id": "17",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Berkeley Heights",
+   "new_name": "Berkeley Heights"
+  },
+  "18": {
+   "new_id": "18",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Bernardsville",
+   "new_name": "Bernardsville"
+  },
+  "19": {
+   "new_id": "19",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Bloomfield",
+   "new_name": "Bloomfield"
+  },
+  "20": {
+   "new_id": "20",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Boonton",
+   "new_name": "Boonton"
+  },
+  "21": {
+   "new_id": "21",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Bound Brook",
+   "new_name": "Bound Brook"
+  },
+  "22": {
+   "new_id": "22",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Bradley Beach",
+   "new_name": "Bradley Beach"
+  },
+  "23": {
+   "new_id": "23",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Brick Church",
+   "new_name": "Brick Church"
+  },
+  "24": {
+   "new_id": "24",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Bridgewater",
+   "new_name": "Bridgewater"
+  },
+  "25": {
+   "new_id": "25",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Broadway",
+   "new_name": "Broadway"
+  },
+  "26": {
+   "new_id": "26",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Campbell Hall",
+   "new_name": "Campbell Hall"
+  },
+  "27": {
+   "new_id": "27",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Chatham",
+   "new_name": "Chatham"
+  },
+  "28": {
+   "new_id": "28",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Cherry Hill",
+   "new_name": "Cherry Hill"
+  },
+  "29": {
+   "new_id": "29",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Clifton",
+   "new_name": "Clifton"
+  },
+  "30": {
+   "new_id": "30",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Convent",
+   "new_name": "Convent"
+  },
+  "31": {
+   "new_id": "32",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Cranford",
+   "new_name": "Cranford"
+  },
+  "32": {
+   "new_id": "33",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Delawanna",
+   "new_name": "Delawanna"
+  },
+  "33": {
+   "new_id": "34",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Denville",
+   "new_name": "Denville"
+  },
+  "34": {
+   "new_id": "35",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Dover",
+   "new_name": "Dover"
+  },
+  "35": {
+   "new_id": "36",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Dunellen",
+   "new_name": "Dunellen"
+  },
+  "36": {
+   "new_id": "37",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "East Orange",
+   "new_name": "East Orange"
+  },
+  "37": {
+   "new_id": "38",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Edison",
+   "new_name": "Edison Station"
+  },
+  "38": {
+   "new_id": "39",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Egg Harbor City",
+   "new_name": "Egg Harbor"
+  },
+  "39": {
+   "new_id": "40",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Elberon",
+   "new_name": "Elberon"
+  },
+  "40": {
+   "new_id": "41",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Elizabeth",
+   "new_name": "Elizabeth"
+  },
+  "41": {
+   "new_id": "42",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Emerson",
+   "new_name": "Emerson"
+  },
+  "42": {
+   "new_id": "43",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Essex Street",
+   "new_name": "Essex Street"
+  },
+  "43": {
+   "new_id": "44",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Fanwood",
+   "new_name": "Fanwood"
+  },
+  "44": {
+   "new_id": "45",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Far Hills",
+   "new_name": "Far Hills"
+  },
+  "46": {
+   "new_id": "46",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Garfield",
+   "new_name": "Garfield"
+  },
+  "47": {
+   "new_id": "47",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Garwood",
+   "new_name": "Garwood"
+  },
+  "48": {
+   "new_id": "48",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Gillette",
+   "new_name": "Gillette"
+  },
+  "49": {
+   "new_id": "49",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Gladstone",
+   "new_name": "Gladstone"
+  },
+  "50": {
+   "new_id": "50",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Glen Ridge",
+   "new_name": "Glen Ridge"
+  },
+  "51": {
+   "new_id": "51",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Glen Rock (Boro Hall)",
+   "new_name": "Glen Rock Boro Hall"
+  },
+  "52": {
+   "new_id": "52",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Glen Rock (Main Line)",
+   "new_name": "Glen Rock Main Line"
+  },
+  "54": {
+   "new_id": "54",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hackettstown",
+   "new_name": "Hackettstown"
+  },
+  "55": {
+   "new_id": "32905",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hamilton",
+   "new_name": "Hamilton"
+  },
+  "56": {
+   "new_id": "55",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hammonton",
+   "new_name": "Hammonton"
+  },
+  "57": {
+   "new_id": "57",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Harriman Station",
+   "new_name": "Harriman"
+  },
+  "58": {
+   "new_id": "58",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hawthorne",
+   "new_name": "Hawthorne"
+  },
+  "59": {
+   "new_id": "59",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hazlet",
+   "new_name": "Hazlet"
+  },
+  "60": {
+   "new_id": "60",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "High Bridge",
+   "new_name": "High Bridge"
+  },
+  "61": {
+   "new_id": "61",
+   "distance_m": 0.3,
+   "names_agree": false,
+   "old_name": "Highland Ave.",
+   "new_name": "Highland Avenue"
+  },
+  "62": {
+   "new_id": "62",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hillsdale",
+   "new_name": "Hillsdale"
+  },
+  "63": {
+   "new_id": "63",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Hoboken",
+   "new_name": "Hoboken"
+  },
+  "64": {
+   "new_id": "64",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Ho-Ho-Kus",
+   "new_name": "Hohokus"
+  },
+  "65": {
+   "new_id": "32906",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Jersey Avenue",
+   "new_name": "Jersey Ave."
+  },
+  "67": {
+   "new_id": "67",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Lake Hopatcong",
+   "new_name": "Lake Hopatcong"
+  },
+  "68": {
+   "new_id": "68",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Lebanon",
+   "new_name": "Lebanon"
+  },
+  "69": {
+   "new_id": "69",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Lincoln Park",
+   "new_name": "Lincoln Park"
+  },
+  "70": {
+   "new_id": "70",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Linden",
+   "new_name": "Linden"
+  },
+  "71": {
+   "new_id": "71",
+   "distance_m": 32.8,
+   "names_agree": true,
+   "old_name": "Lindenwold",
+   "new_name": "Lindenwold"
+  },
+  "72": {
+   "new_id": "72",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Little Falls",
+   "new_name": "Little Falls"
+  },
+  "73": {
+   "new_id": "73",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Little Silver",
+   "new_name": "Little Silver"
+  },
+  "74": {
+   "new_id": "74",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Long Branch",
+   "new_name": "Long Branch"
+  },
+  "75": {
+   "new_id": "75",
+   "distance_m": 285.0,
+   "names_agree": true,
+   "old_name": "Lyndhurst",
+   "new_name": "Lyndhurst"
+  },
+  "76": {
+   "new_id": "76",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Lyons",
+   "new_name": "Lyons"
+  },
+  "77": {
+   "new_id": "77",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Madison",
+   "new_name": "Madison"
+  },
+  "78": {
+   "new_id": "78",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Mahwah",
+   "new_name": "Mahwah"
+  },
+  "79": {
+   "new_id": "79",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Manasquan",
+   "new_name": "Manasquan"
+  },
+  "80": {
+   "new_id": "81",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Maplewood",
+   "new_name": "Maplewood"
+  },
+  "82": {
+   "new_id": "83",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Metropark",
+   "new_name": "Metropark"
+  },
+  "83": {
+   "new_id": "84",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Metuchen",
+   "new_name": "Metuchen"
+  },
+  "84": {
+   "new_id": "85",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Middletown",
+   "new_name": "Middletown NJ"
+  },
+  "85": {
+   "new_id": "86",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Middletown, NY",
+   "new_name": "Middletown NY"
+  },
+  "86": {
+   "new_id": "87",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Millburn",
+   "new_name": "Millburn"
+  },
+  "87": {
+   "new_id": "88",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Millington",
+   "new_name": "Millington"
+  },
+  "89": {
+   "new_id": "89",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Montclair Heights",
+   "new_name": "Montclair Heights"
+  },
+  "90": {
+   "new_id": "38081",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Montclair State University",
+   "new_name": "MSU"
+  },
+  "91": {
+   "new_id": "90",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Montvale",
+   "new_name": "Montvale"
+  },
+  "92": {
+   "new_id": "91",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Morris Plains",
+   "new_name": "Morris Plains"
+  },
+  "93": {
+   "new_id": "92",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Morristown",
+   "new_name": "Morristown"
+  },
+  "94": {
+   "new_id": "39472",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Mount Arlington",
+   "new_name": "Mount Arlington"
+  },
+  "95": {
+   "new_id": "93",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Mount Olive",
+   "new_name": "Mount Olive"
+  },
+  "96": {
+   "new_id": "94",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Mount Tabor",
+   "new_name": "Mount Tabor"
+  },
+  "97": {
+   "new_id": "95",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Mountain Ave.",
+   "new_name": "Mountain Avenue"
+  },
+  "98": {
+   "new_id": "96",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Mountain Lakes",
+   "new_name": "Mountain Lakes"
+  },
+  "99": {
+   "new_id": "97",
+   "distance_m": 0.2,
+   "names_agree": false,
+   "old_name": "Mountain Sta.",
+   "new_name": "Mountain Station"
+  },
+  "100": {
+   "new_id": "98",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Mountain View",
+   "new_name": "Mountain View"
+  },
+  "101": {
+   "new_id": "99",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Murray Hill",
+   "new_name": "Murray Hill"
+  },
+  "102": {
+   "new_id": "100",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Nanuet",
+   "new_name": "Nanuet"
+  },
+  "103": {
+   "new_id": "101",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Netcong",
+   "new_name": "Netcong"
+  },
+  "104": {
+   "new_id": "102",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Netherwood",
+   "new_name": "Netherwood"
+  },
+  "105": {
+   "new_id": "110",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "New Bridge Landing",
+   "new_name": "New Bridge Landing"
+  },
+  "106": {
+   "new_id": "103",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "New Brunswick",
+   "new_name": "New Brunswick"
+  },
+  "108": {
+   "new_id": "104",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "New Providence",
+   "new_name": "New Providence"
+  },
+  "109": {
+   "new_id": "105",
+   "distance_m": 0.2,
+   "names_agree": false,
+   "old_name": "Penn Station New York",
+   "new_name": "New York Penn Station"
+  },
+  "110": {
+   "new_id": "37953",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Newark Int'l Airport",
+   "new_name": "Newark Airport Railroad Station"
+  },
+  "111": {
+   "new_id": "106",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Newark Broad St.",
+   "new_name": "Newark Broad St"
+  },
+  "112": {
+   "new_id": "107",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Newark Penn Station",
+   "new_name": "Newark Penn Station"
+  },
+  "113": {
+   "new_id": "108",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "North Branch",
+   "new_name": "North Branch"
+  },
+  "114": {
+   "new_id": "109",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "North Elizabeth",
+   "new_name": "North Elizabeth"
+  },
+  "116": {
+   "new_id": "111",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Oradell",
+   "new_name": "Oradell"
+  },
+  "117": {
+   "new_id": "112",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Orange",
+   "new_name": "Orange"
+  },
+  "118": {
+   "new_id": "113",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Otisville",
+   "new_name": "Otisville"
+  },
+  "119": {
+   "new_id": "114",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Park Ridge",
+   "new_name": "Park Ridge"
+  },
+  "120": {
+   "new_id": "115",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Passaic",
+   "new_name": "Passaic"
+  },
+  "121": {
+   "new_id": "116",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Paterson",
+   "new_name": "Paterson"
+  },
+  "122": {
+   "new_id": "117",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Peapack",
+   "new_name": "Peapack"
+  },
+  "123": {
+   "new_id": "118",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Pearl River",
+   "new_name": "Pearl River"
+  },
+  "124": {
+   "new_id": "43298",
+   "distance_m": 0.5,
+   "names_agree": false,
+   "old_name": "Pennsauken",
+   "new_name": "Pennsauken Transit Center"
+  },
+  "125": {
+   "new_id": "119",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Perth Amboy",
+   "new_name": "Perth Amboy"
+  },
+  "126": {
+   "new_id": "1",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Philadelphia 30th St.",
+   "new_name": "30th St. PHL."
+  },
+  "127": {
+   "new_id": "120",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Plainfield",
+   "new_name": "Plainfield"
+  },
+  "128": {
+   "new_id": "121",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Plauderville",
+   "new_name": "Plauderville"
+  },
+  "129": {
+   "new_id": "122",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Point Pleasant",
+   "new_name": "Point Pleasant"
+  },
+  "130": {
+   "new_id": "123",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Port Jervis",
+   "new_name": "Port Jervis"
+  },
+  "131": {
+   "new_id": "124",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Princeton Station",
+   "new_name": "Princeton"
+  },
+  "132": {
+   "new_id": "125",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Princeton Junction",
+   "new_name": "Princeton Jct."
+  },
+  "133": {
+   "new_id": "126",
+   "distance_m": 118.2,
+   "names_agree": true,
+   "old_name": "Radburn",
+   "new_name": "Radburn"
+  },
+  "134": {
+   "new_id": "127",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Rahway",
+   "new_name": "Rahway"
+  },
+  "135": {
+   "new_id": "128",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Ramsey",
+   "new_name": "Ramsey"
+  },
+  "136": {
+   "new_id": "38417",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Route 17 Station",
+   "new_name": "Ramsey Route 17 Station"
+  },
+  "137": {
+   "new_id": "129",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Raritan",
+   "new_name": "Raritan"
+  },
+  "138": {
+   "new_id": "130",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Red Bank",
+   "new_name": "Red Bank"
+  },
+  "139": {
+   "new_id": "131",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Ridgewood",
+   "new_name": "Ridgewood"
+  },
+  "140": {
+   "new_id": "132",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "River Edge",
+   "new_name": "River Edge"
+  },
+  "141": {
+   "new_id": "31",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Roselle Park",
+   "new_name": "Roselle Park"
+  },
+  "142": {
+   "new_id": "134",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Rutherford",
+   "new_name": "Rutherford"
+  },
+  "143": {
+   "new_id": "135",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Salisbury Mills",
+   "new_name": "Salisbury Mills-Cornwall"
+  },
+  "144": {
+   "new_id": "38174",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Secaucus Junction",
+   "new_name": "Secaucus Lower Level"
+  },
+  "145": {
+   "new_id": "38187",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Secaucus Station",
+   "new_name": "Secaucus Upper Level"
+  },
+  "146": {
+   "new_id": "136",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Short Hills",
+   "new_name": "Short Hills"
+  },
+  "147": {
+   "new_id": "137",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Sloatsburg",
+   "new_name": "Sloatsburg"
+  },
+  "148": {
+   "new_id": "138",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Somerville",
+   "new_name": "Somerville"
+  },
+  "149": {
+   "new_id": "139",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "South Amboy",
+   "new_name": "South Amboy"
+  },
+  "150": {
+   "new_id": "140",
+   "distance_m": 179.4,
+   "names_agree": true,
+   "old_name": "South Orange",
+   "new_name": "South Orange"
+  },
+  "151": {
+   "new_id": "141",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Spring Lake",
+   "new_name": "Spring Lake"
+  },
+  "152": {
+   "new_id": "142",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Spring Valley",
+   "new_name": "Spring Valley"
+  },
+  "153": {
+   "new_id": "143",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Stirling",
+   "new_name": "Stirling"
+  },
+  "154": {
+   "new_id": "144",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Suffern",
+   "new_name": "Suffern"
+  },
+  "155": {
+   "new_id": "145",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Summit",
+   "new_name": "Summit"
+  },
+  "156": {
+   "new_id": "146",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Teterboro",
+   "new_name": "Teterboro"
+  },
+  "157": {
+   "new_id": "147",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Towaco",
+   "new_name": "Towaco"
+  },
+  "158": {
+   "new_id": "148",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Trenton Station",
+   "new_name": "Trenton Transit Center"
+  },
+  "159": {
+   "new_id": "149",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Tuxedo",
+   "new_name": "Tuxedo"
+  },
+  "160": {
+   "new_id": "38105",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Union Station",
+   "new_name": "Union"
+  },
+  "161": {
+   "new_id": "150",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Upper Montclair",
+   "new_name": "Upper Montclair"
+  },
+  "162": {
+   "new_id": "151",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Waldwick",
+   "new_name": "Waldwick"
+  },
+  "163": {
+   "new_id": "152",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Walnut Street (Montclair)",
+   "new_name": "Walnut Street"
+  },
+  "165": {
+   "new_id": "153",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "Watchung Avenue",
+   "new_name": "Watchung Avenue"
+  },
+  "166": {
+   "new_id": "154",
+   "distance_m": 0.0,
+   "names_agree": false,
+   "old_name": "Watsessing Avenue (Bloomfield)",
+   "new_name": "Watsessing Avenue"
+  },
+  "167": {
+   "new_id": "39635",
+   "distance_m": 68.0,
+   "names_agree": false,
+   "old_name": "Route 23",
+   "new_name": "Wayne/Route 23 Transit Center [RR]"
+  },
+  "168": {
+   "new_id": "43599",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Wesmont",
+   "new_name": "Wesmont"
+  },
+  "169": {
+   "new_id": "155",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Westfield",
+   "new_name": "Westfield"
+  },
+  "170": {
+   "new_id": "156",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Westwood",
+   "new_name": "Westwood"
+  },
+  "171": {
+   "new_id": "157",
+   "distance_m": 0.2,
+   "names_agree": true,
+   "old_name": "White House",
+   "new_name": "White House"
+  },
+  "174": {
+   "new_id": "158",
+   "distance_m": 0.3,
+   "names_agree": true,
+   "old_name": "Woodbridge",
+   "new_name": "Woodbridge"
+  },
+  "175": {
+   "new_id": "159",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Woodcliff Lake",
+   "new_name": "Woodcliff Lake"
+  },
+  "176": {
+   "new_id": "160",
+   "distance_m": 0.0,
+   "names_agree": true,
+   "old_name": "Wood-Ridge",
+   "new_name": "Wood-Ridge"
+  }
+ }
+}

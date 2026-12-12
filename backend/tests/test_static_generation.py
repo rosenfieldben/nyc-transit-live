@@ -1474,6 +1474,38 @@ async def test_a_candidate_that_misses_two_more_and_leaves_one_call_is_held(njt_
     }
 
 
+async def test_the_trains_restored_are_net_of_the_candidates_own_misses(njt_world, tmp_path):
+    """RULING P, RESTORED NET OF THE CANDIDATE'S OWN MISSES ("live missed less candidate
+    missed"): both schedules miss trains. The live schedule lacks the capture's first 4; the
+    candidate carries those, lacks the next 2, and has Hackettstown's 54 renumbered (4 calls
+    at a stop id it lacks). It restores 2 trains on balance, fewer than its 4 calls, so it is
+    held; counted by the live side's misses alone (4) it would be promoted."""
+    first_four = _first_running(4)
+    next_two = _first_running(6) - first_four
+    outcome, record, kept = await _checked_beside(
+        njt_world,
+        tmp_path,
+        _trips_renamed(members(), first_four),
+        _trips_renamed(_renumbered(members(), "54", "9054"), next_two),
+    )
+    assert (outcome, kept) == ("held_back", True)
+    assert record.interlock_counts == {
+        "trip_updates": 112,
+        "live": {**_IN_STEP, "joined": 82, "checked": 82, "missed": 4},
+        "candidate": {
+            "joined": 84,
+            "checked": 84,
+            "number_mismatches": 0,
+            "missed": 2,
+            "absent_stop_trips": 4,
+            "absent_stop_calls": 4,
+            "measured_pairs": 1126,
+            "fast_pairs": 8,
+            "stop_past": False,
+        },
+    }
+
+
 async def test_a_candidate_that_restores_hoboken_and_misses_three_more_is_held(njt_world, tmp_path):
     """RULING P (c), ITS THIRD NAMED POINT, ACCEPTED: the MISS arm is unchanged, so a
     candidate that misses three more trains is held whatever calls it restores (the fourth

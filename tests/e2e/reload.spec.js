@@ -530,7 +530,7 @@ test("R2l. AS BUILT (a known gap): while NJ Transit's trains poll fails after a 
   // Q24's window, longer than "until the reload lands": the server holds B and AlertFeed names B,
   // but the rows the trains poll keeps serving are A's, so the page keeps A's tables, and its
   // stations' alerts stay off for as long as the trains poll fails. Recorded in the design's 6.3
-  // Known gaps at merge, owed to Step 5's branch.
+  // Known gaps at merge, owed to a later branch that re-rules Q24's join.
   const ctx = await boot(page, { alerts: () => fx.stationAlertList() });
   ctx.alertStamps.njt = A;
   await page.evaluate(() => {

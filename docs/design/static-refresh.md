@@ -2979,6 +2979,28 @@ named another station in the 2026-11-06 publication and 22 were gone
 **Questions this left, answered (Amended 2026-11-28):** Q7 (silently: no words on any surface) and
 Q24 (yes: `AlertFeed` stamped per system, a system's alerts joined only while the stamps match).
 
+**Amended 2026-12-13 (Step 3's rulings, Open at the build items 17 to 31).** "A prefix of each
+generation's `content`" is its first 16 hexadecimal digits, lowercase, and AirTrain's stamp the same
+of the sha256 of `data/airtrain_jfk.json`'s bytes as read at startup, one function making both
+(`static_shared.stamp`, item 17). "A response header" is `X-Static-Generations`, `archive=stamp`
+pairs joined by a comma and a space, and "a body field" is `static_generations`, keyed by archive on
+`AlertFeed` too (item 18). `g` is an endpoint's stamps joined by a hyphen; any `g` other than the
+live one, malformed ones included, is answered with the live generation under `no-cache`, and `g` is
+never reflected (item 19). The bare URL's ETag is the stamp and 16 hexadecimal digits of the body's
+sha256, compared weakly, a match answered 304 with no body, the bytes and the ETag made once per
+generation (item 20). "Answers ... as stale" is HTTP 409 under `no-store`, after the never-filled 503
+and before the 404, and a board asked with no `g` is answered as before (item 23). The reload is per
+loader: each table takes the stamp its own answer named, and a join reading two tables needs both
+(item 24); a loader not yet loaded is not behind, and an archive no envelope names is unchanged
+(item 25); one request per loader per envelope stamp, an answer naming another stamp being the
+server's word (item 26); "replaces its registries in one assignment" is built, then swapped, an
+empty or unusable answer replacing nothing (item 27); an open board moves to the same station,
+matched by system and name and never by id alone, and one whose station is gone closes by the
+rider's own close (item 28); "saying nothing" is measured on the three live regions (item 29); and a
+fault in the stamp costs riders nothing (item 30). Q24's window is longer than "until the reload
+lands" where NJ Transit's trains poll fails after a swap: the page's tables follow the rows, not the
+server, so its alerts stay off its stations for as long as the rows trail (6.3, Known gaps at merge).
+
 ### 3.8 The two witnesses as guards and triggers
 
 Both are NJ Transit's, read off the trains poll's own decode; neither needs a request.
@@ -3281,6 +3303,18 @@ its decorative member (its degraded_members say which), so on a boot with a warm
 holds only those", since every held generation publishes its identity; and
 `backend/routes/buses.py:37`, "restart the server to retry".
 
+**Amended 2026-12-13 (Step 3's rulings, items 17 to 23 and 30).** Built for `/api/njt-stops`,
+`/api/njt-routes` and `/api/airtrain`, `NjtFeed`, `NjtStationArrivals` and `AlertFeed`; the other
+nine endpoints and envelopes are Step 4's. `cache._static_endpoint_ready` keeps its rule for all ten
+callers: the two NJ Transit endpoints call it as before while not ready, and serve their ready arm
+through `cache.serve_stamped_static`, which serializes the body by the route's own response field,
+so its bytes are the ones FastAPI sent before (pinned byte for byte against `fa45da7`), once per
+generation. `static_generations` is optional with a null default and a null is left off the wire
+(item 18), so the field-set locks gain it and no golden moves. `NjtFeed` and `NjtStationArrivals`
+name `app.state.njt_rows_generation`, `AlertFeed` the generation held (item 22). AirTrain's stamp
+is read with the file (`airtrain_static.read_airtrain`), and used only while the payload served is
+the one read with it.
+
 ### 4.5 `routes/status.py`: `/api/status` and `/healthz`
 
 `/api/status` serves `static_archives` from the module record (`backend/routes/status.py:224`,
@@ -3389,6 +3423,17 @@ it"; and, as Q4 decided (Amended 2026-11-28, Q4), `:317`, "THE TWO RECOGNIZED CO
 good after its first successful populate". Not made false: `frontend/systems/shared.js:2147-2149`, "A
 FOLLOW-UP, NOT A FIX: a version stamp on the static-derived endpoints would let the frontend
 ASK whether the payload predates the field instead of inferring it from absence." The stamp names the publication and not the build, so that follow-up stays open (the re-read row above).
+
+**Amended 2026-12-13 (Step 3's rulings, items 24 to 30).** Built as: the stamps and the pure rules
+in `frontend/helpers.js` (each loader's table of stamps, the per-loader decision of items 25 and 26,
+the join checks of item 24, the same-station rule of item 28); the refetch, the build and the swap
+in `frontend/systems/shared.js` (`reloadStaticIfBehind`, `swapStatic`, `replaceStations`); and
+each system's loader split into a load and a build. `retryUntil` is unchanged: each loader still
+boots through it, and a reload is one `retryUntil` per envelope stamp, abandoned when the stamp
+moves on. The surfaces the table names are replaced as it says, built off the map and swapped in one
+synchronous block whose every step records its undo (item 27). `frontend/map.js:277-278` is
+rewritten. AirTrain keeps its stamp and has no reload: no live answer names it, and it changes only
+with a deploy (6.3's choices).
 
 ### 4.8 The tests and goldens
 
@@ -4717,6 +4762,137 @@ number; and read-only GETs of `/api/njt-stops`, `/api/njt-routes` and `/api/airt
 stamp headers match the prefix of `static_archives.njt.generation.content` and the committed
 AirTrain file's sha256 (`data/airtrain_jfk.json`, 4.4).
 
+**Amended 2026-12-13 (`claude/release2-step3-page-stamp-reload`, deploys on its merge): built, as Open at the build items 17 to 31 rule it.** Forked from `main` at `fa45da7`. The record, in 6.2's form.
+
+#### What was built
+
+**The backend.**
+
+- `backend/static_shared.py`: `stamp`, the one function that makes a stamp (item 17).
+- `backend/cache.py`: `serve_stamped_static`, the two URLs' rule for the stamped endpoints (items 19, 20 and 30). It serializes the body once per generation through the route's own response field, so the bytes are the ones FastAPI sent before. It also makes the strong ETag, compares `If-None-Match` weakly (`etag_matches`) and answers a bodiless 304. `generation_stamp` and `log_stamp_fault_once` hold the fault rule. `_static_endpoint_ready` is unchanged for its ten callers.
+- `backend/routes/njt.py`: `/api/njt-stops` and `/api/njt-routes` are stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry `static_generations`. The board answers its stale `g` (item 23) with a fixed sentence: "This board's stop id is from an NJ Transit schedule the server no longer serves its departures under."
+- `backend/routes/airtrain.py`, `backend/airtrain_static.py`, `backend/main.py`: AirTrain's stamp, the sha256 of the bytes read at startup.
+- `backend/routes/status.py`: `AlertFeed`'s `static_generations` (item 22).
+- `backend/models.py`: the field on `NjtFeed`, `NjtStationArrivals` and `AlertFeed`. A null is left off the wire.
+
+**The page.**
+
+- `frontend/helpers.js`: the header's parse, each loader's table of stamps, the decision of items 25 and 26, the join checks of item 24 and the same-station rule of item 28.
+- `frontend/systems/shared.js`: the refetch (`reloadStaticIfBehind`), the undo-logged swap (`swapStatic`) and the station replacement (`replaceStations`). The replacement moves an open popup or closes it by its own close. A 409 on a popup's board keeps the board as it was.
+- `frontend/systems/njt.js`, `railroad.js`, `subway.js`, `path.js`, `ferry.js`: each loader is split into a load and a build, and every join reads through the check.
+- `frontend/systems/airtrain.js`: keeps its stamp.
+- `frontend/map.js`: notes each envelope's stamps.
+- `frontend/stations.js`: moves the panel's station and rebuilds its rows under focus. It gates NJ Transit's station alerts while the stamps differ, and says nothing.
+
+**The tests.**
+
+- `backend/tests/test_static_stamp.py`: 95 tests, its literals captured at `fa45da7`.
+- Updates to `test_api.py`, `test_airtrain.py` and `test_models.py`, the field-set locks updated rather than relaxed.
+- `frontend/helpers.test.js`: 8 tests.
+- `tests/e2e/reload.spec.js`: R1 for each of the six systems with a live envelope, and R2a to R2m.
+- `tests/e2e/a11y.spec.js` A1r, with `tests/e2e/mock.js` naming stamps.
+- `tests/contract/reload.contract.spec.js` C7a, with the simulator's `renumbered` publication and the browser tier's refresh timer compressed to 6 s.
+- The A06 frontend witness, rewritten.
+
+#### The gates, at the fork point and on each commit
+
+Every tier was run locally under `CI=1`, each port killed by port first.
+
+| Gate | `fa45da7` | `6442471` (backend) | `3d29625` (page) | `3c455a0` (contract) | the documents commit |
+| --- | --- | --- | --- | --- | --- |
+| ruff, ruff format, contract lint, mypy (31 files) | clean | clean | clean | clean | clean |
+| pytest | 3434 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped |
+| node | 446 | 446 | 454 | 454 | 454 |
+| 2026-09-05 harness | `15 passed: 4 VERIFIED, 2 PARTLY, 0 REFUTED, 8 FIXED, 1 MEASURED` | the same | the same | the same | the same |
+| 2026-10-12 harness | `13 passed: 6 VERIFIED, 0 PARTLY, 0 REFUTED, 7 FIXED` | the same | `13 passed: 5 VERIFIED, 1 PARTLY, 0 REFUTED, 7 FIXED` | the same as `3d29625` | the same as `3d29625` |
+| A06 frontend witness alone | exit 0, VERIFIED | exit 0, VERIFIED | exit 0, PARTLY | exit 0, PARTLY | exit 0, PARTLY |
+| e2e | 385 passed | 385 passed | 405 passed | 405 passed | 405 passed |
+| contract API | 45 passed, 2 failed | 45 passed, 2 failed | 46 passed, 1 failed | 46 passed, 1 failed | 45 passed, 2 failed |
+| contract e2e | 5 passed | 5 passed | 5 passed | 6 passed (C7a added) | 6 passed |
+
+The contract API tier's failures are the known local ones, which fail at `fa45da7` too and vary from run to run:
+
+- `test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines`, on every run.
+- `test_most_subway_groups_down_reaches_healthz`, at the fork and on the documents commit.
+- `test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines`, at `6442471` and `3c455a0`.
+
+Commit `3d29625`'s gate ran with 401 e2e tests. R2j to R2m were then added and the whole e2e tier was run again on the committed tree: 405 passed.
+
+#### The witness's two runs
+
+- **Red.** The rewritten script, as committed, run over `fa45da7`'s application code in a scratch copy, the probe reading `fa45da7`'s backend: exit 1, 28 checks failed and 15 passed. Every failure is one the step moves:
+  - one request per NJ Transit loader at each swap;
+  - each page's v2 and v3 drawn, and nothing of a replaced table still drawn;
+  - no `njtStopCoords` entry or registry entry for an id the generation lacks (measured `["112","12"]`);
+  - the panel's station following New York Penn to its new id (measured `NJT|109`);
+  - trains glided across stamps (measured 14604) and alerts joined across stamps (measured 14752);
+  - boards asked without `?g=` (650 of 650) and boards answered under another station's name (484);
+  - the second page drawing the cached v1 (0 v2 and 3 v1 station latitudes);
+  - the second page asking nothing while the rows trailed its tables.
+
+  Every check of the world held: the scripts ran, no error, every request classified, the backend's policy read from the real app, each loader retrying through three refusals, v1 reaching the map, and the nine other loaders unchanged.
+- **Green.** The same script at `3d29625`: exit 0, 43 of 43, "DISPOSITION: PARTLY  NJ Transit's 2 loaders followed both swaps of its generation in an open page, 1 request each per stamp at the stamped URL, drawing every changed coordinate and none of a replaced table; a page loaded within the hour revalidated and drew the new table; nothing joined across stamps. The other 9 loaders: no stamp named, unchanged by rule until Step 4. Page 1 polled /api/subways 6001 times and came back 13 times." Its BEFORE line is its old record's, verbatim. In the tip's run, 653 boards were asked, 35 of them answered 409 and none printed.
+
+#### The mutations
+
+Each mutant was run at `3c455a0` in a scratch worktree of its own, never in the live tree. The runner was kept outside the repository and outside any directory a review agent is given. Every one of the 24 is killed. A pytest killer runs with `-x`, so the test named is the first to fail.
+
+| # | Mutant | Killed by |
+| --- | --- | --- |
+| 1 | The page ignoring the envelope's stamp (`map.js`'s `noteLiveStamps` removed) | the witness (trains glided across stamps; no request at either swap); `reload.spec.js` R1 for all six systems, R2c, R2d, R2e, R2i, R2j, R2k. C7a survives it: the open board's 409 names the new stamp and starts the same reload (item 25) |
+| 2 | The bare URL served `public, max-age=3600` as today | `test_the_twelve_static_endpoints_answer_as_listed`; the witness (the second page draws the cached v1 before its first poll) |
+| 3 | `njtStopCoords` refilled without being cleared | the witness (an entry for an id the generation lacks, at both swaps). `reload.spec.js` survives: it reads what is drawn, not the map |
+| 4 | The registry appended to | the witness (duplicate entries, and entries for gone ids); R1 for all six, R2a, R2c, R2d, R2e, R2j, R2k |
+| 5 | Every archive refetched on any change: any named stamp differing from any table's | `helpers.test.js` (items 25 and 26, and the railroad's two archives); R1 for all six. The witness survives: no other archive is named in its world. A first, weaker spelling (the "current" check removed, so a loader asks once more for the stamp it holds) is killed by `helpers.test.js` alone |
+| 6 | The comparison made only until the first refetch | the witness (no request at the second swap; v3 not drawn) |
+| 7 | The glide joining across stamps | the witness (trains glided across stamps); R2i |
+| 8 | Arrivals URLs built without `?g=` | `helpers.test.js` (the railroad's two archives); the witness; R1 for all six, R2a, R2b, R2g; C7a |
+| 9 | A route layer not cleared before the redraw | the witness (a replaced table's coordinates still drawn); R1 for all six |
+| 10 | NJ Transit's alerts joined whatever the stamps | `helpers.test.js` (Q24); the witness (alerts joined across stamps); R2h, R2l, R2m |
+| 11 | The envelope's stamp read from the newest generation, not the rows' | `test_an_id_the_new_table_gave_another_station_is_stale_never_that_stations_board` |
+| 12 | `_static_endpoint_ready` changed for all ten callers | `test_the_twelve_static_endpoints_answer_as_listed` |
+| 13 | The `ETag` made of the stamp alone | `test_the_twelve_static_endpoints_answer_as_listed` |
+| 14 | `If-None-Match` ignored | `test_a_conditional_request_for_the_bare_url_is_a_bodiless_304`. The witness survives: a full 200 draws what a 304 does |
+| 15 | A `g` naming another generation served `public, max-age=3600` | `test_each_g_is_answered_with_the_live_generation_under_its_cache_rule` (the generation no longer held) |
+| 16 | The arrivals `g` check dropped | `test_the_board_answers_g`; the witness (boards answered under another station's name) |
+| 17 | Item 26 dropped: a refetch on every poll while the envelope trails the tables | `helpers.test.js` (item 26). The witness runs out of heap on the unbounded refetch chain and exits non-zero with no verdict, so it is not counted as a kill |
+| 18 | The old set cleared before the new one is built, with the refetch then failing | R2a to R2g, R2j, R2k |
+| 19 | An empty answer taken as a table | R2j |
+| 20 | The open board matched by id alone across a renumbering | `helpers.test.js` (item 28); R2a, R2b, R2c |
+| 21 | Focus left on the body after a reload | R2c, R2d |
+| 22 | A live region's text changed by a reload ("Station list updated." written to `#stations-announce`) | R2a to R2f |
+| 23 | Alerts spoken again when they return (the memo cleared while the stamps differ) | R2h |
+| 24 | Item 30's guard removed | `test_a_generation_with_no_readable_content_is_served_unstamped` |
+
+#### Choices made where the prompt is silent
+
+1. **A null stamp is left off the wire.** `static_generations` is omitted rather than served null. Why: the served golden `q10_first_poll_boards.json`, whose NJ Transit board has no decoded rows, would otherwise gain a null key and move. The page reads an absent field and a null one alike.
+2. **No `g` is judged where no decoded rows are held.** On a never-decoded board there is no generation for a `g` to be stale against, so it is answered as on `main`.
+3. **The panel's open station, when gone from the new table, is unselected, and the panel stays open.** The panel has no per-station close, and closing the whole panel would take away the search the rider is using. The detail holds no focusable control, so focus cannot be stranded there. A focused result row moves to the same station's row, or to the search box (item 28). The popup closes by its own close path.
+4. **A moved board asks its new URL at once**, as a background refresh, rather than at its next tick. The last rows stay on screen until the answer lands, and an unchanged board says nothing.
+5. **A static answer with no stamp header is the server's word.** The table holds no stamp, and an envelope that names one counts as a change (item 25).
+6. **AirTrain has no reload path.** No live answer names AirTrain's stamp, and it changes only with a deploy.
+7. **The ETag is `"<g>.<body>"`**, the stamps as in `g` and 16 hexadecimal digits of the body's sha256, joined by a full stop.
+8. **The witness swaps NJ Transit's generation at 20 minutes, not at 360 s.** It keeps its old record's restart into a changed publication between 60 and 360 s. The swaps come at 20 minutes, rows at 40, and at 13 h 30 min, rows at 13 h 32 min. Why: each loader has taken its first answer before the first swap, and a second page can load at 30 minutes, after the swap and before the rows (item 26's case), inside the hour.
+9. **The witness reads the backend's policy from the real app.** A contained Python probe (`-I -B`, hermetic) reads the backend's cache headers, stamps and stale answer, rather than restating them.
+10. **A board's joins are made under its own envelope's stamp.** Between a board's answer and the table's reload, a route can read as its code where `main` names it, for at most one poll.
+11. **The browser contract tier runs with `NJT_REFRESH_PERIOD_S=6` for every spec.** The other specs leave the publication as it is, so their checks read `unchanged` on the pollers' token.
+12. **The moved popup's axe scan is held to its scan before the swap** (Known gaps at merge). The panel's moved station takes the full gate, with `incomplete` findings included.
+
+#### Known gaps at merge
+
+Every gap known at merge, each with the branch that owes it and the case that is its first test (the standard's item 4).
+
+| Gap | Owed by | First test |
+| --- | --- | --- |
+| **Every reload path but NJ Transit's is pinned against fixtures only**, until a server names those archives' stamps | Step 4 | `reload.spec.js` R1 for the subway, LIRR, Metro-North, PATH and the ferry. The witness's nine loaders then flip from "no stamp named, unchanged by rule" |
+| **While NJ Transit's trains poll fails after a swap, its alerts stay off its stations for as long as the outage lasts.** The page's tables follow the rows' generation and `AlertFeed` names the newer one; the banner still carries the alerts. This is Q24's window, longer than "until the reload lands". Pinned as built, not fixed here (the brief) | a later branch that re-rules Q24's join | `reload.spec.js` R2l: five minutes of the outage, the alerts off and the tables on A, then back with the rows |
+| **After each swap, alerts can stay off NJ Transit's stations until the next 60 s alerts poll names the new stamp** | the same later branch | `reload.spec.js` R2m |
+| **A tab running the page from before the deploy follows no swap until it is reloaded**, as on `main` | accepted: no change can reach a page already running. Its boards, asked with no `g`, are answered as on `main` | `test_the_board_answers_g`, the no-`g` case |
+| **The stamp names the publication and not the build**, so the stamped URL can serve an older build's body for up to an hour after a deploy (3.7) | accepted (3.7) | `test_two_builds_of_one_archive_whose_bodies_differ_have_two_etags_and_one_stamp` |
+| **An NJ Transit station popup has axe `incomplete` findings on `main`**: colour contrast axe cannot decide on its kicker's rail route tags. So the moved popup is held to "no violation, and no incomplete finding beyond its scan before the swap" rather than to none | a branch for the popup kicker's contrast | `a11y.spec.js` A1r's scan before the swap |
+| **What Railway's edge does to the validator is unmeasured** until day one | this step's watch | a conditional GET through the edge, answered 304 or recorded as it is |
+
 ### 6.4 Step 4: the other five archives and the bus index, with F06/A05's per-component retry
 
 **What it builds.** 4.1's generations for the subway, LIRR, Metro-North, PATH and the ferry,
@@ -5804,6 +5980,8 @@ mistaken for its points.**
 
 **Amended 2026-12-10 (Step 2's rulings):** items 9, 10 and 11 are Step 2's, and Claude ruled them on 2026-12-10 (Eastern), each recorded under its item; two more rulings of the same day, the read's fifth condition and the alarm's line, are written into 4.10 and 4.6. Items 12 to 16 are settled or recorded and stand.
 
+**Amended 2026-12-13 (Step 3's rulings):** items 17 to 31 are Step 3's, each the question the design left open for the page's stamp and reload, the test that settles it, and Claude's ruling of 2026-12-13 (Eastern), which `claude/release2-step3-page-stamp-reload` built. 3.7, 4.4 and 4.7 carry the sentences they change, each marked with the date.
+
 This list is what surfaced while the rulings were written in and was not brought back as a decision,
 as the fourth ruling's point 6 has it, each item with the step that must settle it and the test that
 would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth ruling).
@@ -5935,3 +6113,34 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
 14. **A member named twice (Amended 2026-12-06, Step 1's rulings, from Step 0's second review, F3).** In a refresh, a candidate whose central directory names a member twice is `refused`, "a member name appears twice", its `content` known; a cold start promotes it as today. Judged with the cold start's gates, after `unchanged` is ruled out. The digest keeps its recipe: it takes every entry, repeated names included (3.1). Detected by counting the names of `zipfile`'s `infolist()`, which keeps every entry of the central directory where `namelist()`'s lookup keeps the last. Settled in: Step 1. The test: the same file, an archive whose `stops.txt` appears twice, refused in a refresh with the live generation the same object and 0 getToken POSTs, and promoted at a cold start. **Amended 2026-12-07 (Claude's pass on PR #163, change 5): what 3.12.3 does.** On Claude's gate, CPython 3.12.3 on Linux, the test as first built failed: its archive wrote `stops.txt` twice from one `ZipInfo`, so both central-directory entries pointed at one local header, and 3.12.3's `zipfile` refuses to read that member ("Overlapped entries: 'stops.txt' (possible zip bomb)"), so the always-gate refused it before this rule. The test now builds the repeated name as two whole entries, each with its own local header and data, which 3.12.3 reads (measured on this branch with 3.12.3 and 3.12.13): a cold start promotes it and a refresh refuses it as "a member name appears twice" on every interpreter. The shared-header shape is kept as a case of its own whose expectations follow `zipfile`'s own verdict on the running interpreter: where it reads, this rule; where it does not, the always-gate's refusal naming `stops.txt`, and no cold start.
 15. **A trip with no call counts (Amended 2026-12-07, Claude's confirmation of PR #163 at `f8d70e4`, the pass's F3, accepted as built).** For Q12 (a), a day counts where a service some trips.txt row references runs, whether or not stop_times.txt gives that trip a call, so one trips.txt row with no calls under a service otherwise unused makes its days count. The gate runs before the build, and would have to read stop_times.txt to say otherwise, and the trains post their own calls in real time. In NJ Transit's public `rail_data.zip` (Claude's read) all 3,385 trips have a call.
 16. **No readable `service_id` (Amended 2026-12-07, Claude's confirmation of PR #163 at `f8d70e4`, the pass's F4, accepted as built).** A trips.txt whose `service_id` column cannot be read gives a generation an empty calendar: its `service_from` reads null, and Q12 (a) refuses nothing for that generation. On the candidate side the same leaves a candidate that runs no day, which is refused wherever the live generation runs today, the safe side, so only a cold start can bring such a generation in. In NJ Transit's public `rail_data.zip` (Claude's read) all 3,385 trips carry a `service_id`, 25 in all, each with rows in `calendar_dates.txt`.
+
+17. **The stamp.** 3.7 and 4.4 say "a prefix of each generation's `content`" and do not say how long a prefix, in which case, or which function makes it; AirTrain has no generation, and 4.4 names "the committed file's sha256" without saying of which bytes. Settled in: Step 3. The test: `backend/tests/test_static_stamp.py`, the stamp of the committed publication's `content` and of the committed AirTrain file's sha256, each a literal, and every non-digest refused.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** the first 16 hexadecimal digits of a generation's `content`, lowercase. For AirTrain, the first 16 of the sha256 of `data/airtrain_jfk.json`'s bytes as the process read them at startup. One pure function in `backend/static_shared.py` makes a stamp (`stamp`), and nothing else slices a digest. Built: `static_shared.stamp` raises on anything that does not begin with 16 hexadecimal digits, so a generation whose `content` cannot be read has no stamp (item 30); the ETag's body half is the same function's stamp of the body's sha256; `airtrain_static.read_airtrain` reads the file's bytes once and hands back the payload and their sha256 together.
+18. **The header and the body field.** 3.7 puts the stamp "in a response header" on the static endpoints and "a body field" on the envelopes and boards, and names neither, nor the vocabulary of archive names, nor whether `AlertFeed` keys its stamps by alert system or by archive. Settled in: Step 3. The test: the twelve endpoints' headers pinned in one test, and the envelope field-set locks in `backend/tests/test_models.py`.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** static endpoints answer with `X-Static-Generations`, whose value is `archive=stamp` pairs joined by a comma and a space, in a fixed order per endpoint. Live envelopes carry `static_generations`, a map of archive to stamp, optional with a null default. The archive names are `static_archives`' keys, plus `airtrain`. `AlertFeed` uses the same keys, not alert-system names, so there is one vocabulary and the page maps an alert system to its archive. Built: a null `static_generations` is left off the wire (the convention `identity` keeps on NJ Transit's rows), so the served golden `q10_first_poll_boards.json`, whose NJ Transit board has no decoded rows behind it, does not move; the page reads an absent field and a null one alike (6.3's choices).
+19. **`g`.** 3.7 and 4.4 give the stamped URL "`?g=<stamp>`" and the answer to "a stamped request naming a generation the process no longer holds", and leave open how an endpoint built from two generations forms its `g`, what a malformed one gets, and whether a `g` is ever echoed. Settled in: Step 3. The test: `test_each_g_is_answered_with_the_live_generation_under_its_cache_rule`, the live `g`, one no longer held, and malformed ones (wrong length, upper case, not hexadecimal, empty, repeated), each with its Cache-Control.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** `g` is the endpoint's stamps in the header's order, joined by a hyphen. A `g` equal to the live generation's is served as today, `public, max-age=3600`. Any other value, malformed ones included, is answered with the live generation under `no-cache`, its stamp in the header. `g` is never reflected into a header or a body.
+20. **The bare URL.** 3.7 serves the bare URL `no-cache` "with an ETag that covers the body as well as the publication", and does not say how the ETag is formed, how `If-None-Match` is compared, what a 304 carries, how often the body is made, or what the app's compression does to the validator. Settled in: Step 3. The test: a 200 then a bodiless 304, with and without gzip, with a `W/` validator and with a list; two builds of one archive whose bodies differ; one build per generation.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** `Cache-Control: no-cache` and a strong `ETag` made of the stamp and the first 16 hexadecimal digits of the sha256 of the body bytes as sent before compression. `If-None-Match` is compared weakly (a `W/` prefix and a list are both accepted), and a match answers 304 with no body and the same `ETag`, `Cache-Control` and stamp header. The body bytes and the `ETag` are made once per generation per endpoint, not once per request. The stamped URL carries the same `ETag`. **Measured** through the real ASGI app with `Accept-Encoding: gzip` (`test_gzip_leaves_the_strong_validator_as_it_is`): Starlette's `GZipMiddleware` compresses the 200's body, adds `Vary: Accept-Encoding` and leaves the strong `ETag` exactly as the route set it, neither weakened nor removed; a 304, having no body, is not compressed. What Railway's edge does to the validator is day one's measurement (6.3's watch).
+21. **States other than `ready`.** 3.7 and 4.4 describe the stamped answer of a ready endpoint and say nothing of a loading, failed or not-configured one. Settled in: Step 3. The test: `test_a_load_that_is_not_ready_is_unstamped_and_unvalidated`, `test_loading_is_still_a_503`.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** they do not change. Loading is still a 503. A failed or not-configured load is still `[]` under `no-cache`, with no stamp and no validator.
+22. **What each envelope's stamp is.** 3.7 says an envelope's stamp is "the generation its rows were decoded under", and Q24 that `AlertFeed` carries "the stamp of the generation the server holds"; where the stamp is read from, and what an envelope with no decoded rows names, are open. Settled in: Step 3. The test: a swap held at the trains poll's await (`test_a_swap_held_at_the_trains_polls_await_pairs_no_rows_with_the_others_stamp`), `AlertFeed` across a swap.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** `NjtFeed` and `NjtStationArrivals` carry the stamp of the generation their rows were decoded under (`app.state.njt_rows_generation`), written in the same block as the rows with no await between, and null when no decoded rows are held. `AlertFeed` carries the stamp of the generation the server holds when it answers, and null when it holds none. Built: each handler reads the rows and `njt_rows_generation` in one synchronous block, which the trains poll writes together; a stamp that cannot be made is null (item 30).
+23. **The stale answer.** 3.7 has "the server answers a stamp other than its rows' generation as stale rather than joining the id", and names neither the status, nor its headers, nor the order of the board's checks, nor what a request with no `g` gets. Settled in: Step 3. The test: `test_the_board_answers_g`, `test_an_id_the_new_table_gave_another_station_is_stale_never_that_stations_board`, `test_an_id_gone_from_the_new_table`, `test_the_never_filled_503_comes_before_g`.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** `/api/njt-arrivals/{stop_id}?g=` with a `g` other than its rows' stamp answers HTTP 409, `Cache-Control: no-store`, `X-Static-Generations` naming the rows' generation, and a fixed detail sentence with no upstream text. Order of the checks: the never-filled 503 first, then `g`, then the 404 for an id the rows' generation lacks. A request with no `g` is answered exactly as today, so a tab still running the page from before the deploy behaves as it does on `main`. Built: where no decoded rows are held (a never-decoded board, the 200 that carries only its never-decoded block) there is no generation for a `g` to be stale against, and the board answers as on `main` (6.3's choices).
+24. **The page's stamps are per loader.** 4.7 has the page compare "the stamp of the page's tables" to an envelope's, and the page has eleven loaders, two to an archive, whose answers land apart. Settled in: Step 3. The test: `frontend/helpers.test.js`, the stamp comparison and a join that reads two tables.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** each table takes the stamp its own response named in the header, never the stamp the URL asked for. A join that reads two tables (the glide reads stops and routes) needs both to equal the envelope's.
+25. **What starts a reload.** 3.7 says a poll's stamp that differs from the tables' starts one, and Q24 that `AlertFeed` carries one too; whether an arrivals envelope or a 409 starts one, whether `AlertFeed`'s does, and what a loader still booting does, are open. Settled in: Step 3. The test: `frontend/helpers.test.js`, ruling 25's rows.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** a vehicle envelope's stamp, an arrivals envelope's stamp or a 409's stamp that differs from a loaded table's, and a table with no stamp where the envelope names one. `AlertFeed`'s stamp gates the alerts join and starts no reload, so tables and rows change together (3.7). A loader that has not yet taken its first answer is not behind: its boot retry is the request in flight. An archive whose envelope names no stamp is unchanged, and its joins are made as today.
+26. **One request per loader per envelope stamp.** Nothing bounds how often a loader whose tables differ from the envelope's asks again, and a page that boots between a swap and the next decode holds newer tables than the rows. Settled in: Step 3. The test: `frontend/helpers.test.js`, ruling 26's rows, and the A06 witness's second page while the rows trail its tables.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** a refetch in flight is not started twice. An answer whose stamp is not the one asked for is the server's word on what it holds: the tables take it if it differs from theirs, and that envelope stamp is not asked for again. A failed refetch retries on `retryUntil`'s own backoff and is abandoned when the envelope's stamp moves on. Why: a page that boots between a swap and the next decode holds newer tables than the rows, and without this rule it would refetch on every 15 s poll for as long as the trains poll stayed down.
+27. **Build, then swap.** 4.7 says a system's entries are "replaced as a set" and each line group "cleared before the new payload draws", and not in which order, nor what an empty or unusable answer does. Settled in: Step 3. The test: `tests/e2e/reload.spec.js` R1 for each system, R2j (an empty answer) and R2k (a table that cannot be built).
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** the new set (markers, registry entries, coordinates, route tables, lines, arrivals URLs) is built from a usable payload before the old set is removed, and the removal and the draw are one synchronous block, so no frame shows an empty layer. An empty or unusable answer replaces nothing.
+28. **A rider's open board.** 4.7 replaces the registry and rebuilds each arrivals URL, and says nothing of the popup or the panel station a rider has open, nor of focus. Settled in: Step 3. The test: `frontend/helpers.test.js`, the same-station rule; `tests/e2e/reload.spec.js` R2a to R2g.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** two entries are the same station when the system matches and either the id and the served name both match, or exactly one station in each table has that served name. An open popup and the panel's open station move to the same station's new entry (its new id and arrivals URL), the last body stays on screen until the new answer lands, and focus stays where it was. Where the new table has no such station, the board closes by the path the rider's own close takes, focus landing where that path puts it. A 409 is never printed: the board keeps its prior state and asks again on its ordinary cadence. The panel's result rows are rebuilt at a reload even under focus, because a row kept from the old table can name one station and open another, and focus on a row moves to the same station's new row, or to the search box where there is none. Why not the id alone: in 2026-11-03's renumbering 101 of 172 ids named another station, so an id carried across tables is the incident.
+29. **Nothing is said (Q7, made testable).** Q7 rules the reload silent, "no words on any surface", and nothing measures it. Settled in: Step 3. The test: `tests/e2e/reload.spec.js`, every write to `#stations-announce`, `#page-announce` and `#stations-status` counted across each swap, and R2h's alerts.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** a reload alone changes the text of neither `#stations-announce` nor `#page-announce`, and adds no word to the status line, the banner or the feed strip. `#stations-status` changes only where the count or overflow line for the rider's current query differs under the new table. Alerts that leave a board while the stamps differ and return when they agree are not spoken again.
+30. **A fault in the stamp costs no rider anything.** What an endpoint does when its stamp, its ETag or its body cannot be made, and what the page does when a reload throws, are not said. Settled in: Step 3. The test: `test_a_generation_with_no_readable_content_is_served_unstamped`, `test_a_fault_making_the_stamp_or_the_body_is_a_200_unstamped`; `tests/e2e/reload.spec.js` R2k.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** if making a stamp, an `ETag` or the serialized body raises, the endpoint answers its body as today's failed arm would, under `no-cache` with no stamp and no validator, never a 500, and the fault is logged at ERROR once per generation. On the page, a reload that throws anywhere leaves the old tables standing whole. Built: the body is the one the route returned before Step 3, through FastAPI's own response path, under the failed arm's headers (6.3's choices); on the page every new object is built off the map before the swap, and each step of the swap records its undo.
+31. **A06's row after this step.** 6.3 has the A06 witness "rewritten to pin the repair", and the page's repair at this step is pinned for one archive of six. Settled in: Step 3. The test: `docs/reviews/audit-2026-10-12/a06_frontend_static_once.mjs`, its DISPOSITION, and the harness's tally.
+    **Ruled (Amended 2026-12-13, Step 3's rulings):** the rewritten frontend witness prints `DISPOSITION: PARTLY`, as F07's did after Step 1: the page's repair is pinned for NJ Transit, the one generation a server names and swaps at this step, and the other ten loaders are printed as "no stamp named, unchanged by rule" until Step 4. The 2026-10-12 tally becomes `13 passed: 5 VERIFIED, 1 PARTLY, 0 REFUTED, 7 FIXED`. The 2026-09-05 tally does not move. Built: NJ Transit has two of the eleven loaders, so the others are nine, and the witness prints nine.

@@ -116,6 +116,17 @@ Three things stop that gate from being decoration:
   `mobile.spec.js A6o`.
 - Closing the panel never strands focus on the body, by any closing path.
   `stations.spec.js A1b`.
+- **When a new NJ Transit publication replaces the stations the page holds**, the page
+  follows it without a word (Release 2, Step 3). An open station popup moves to the same
+  station's new entry, its last board on screen, and focus stays where it was; the panel's
+  open station does the same. A result row the rider is on is rebuilt with the rest, and
+  focus moves to that station's new row, or to the search box where the station is gone. A
+  board whose station is gone closes as the rider's own close does, focus on the map, and
+  nothing is announced: this is the rider's close path, not the vanishing door above, which
+  speaks. The same station is matched by its name and system, never by its id alone, since
+  a renumbering hands ids to other stations. `reload.spec.js R2a`, `R2b`, `R2c`, `R2d`,
+  `R2e`, `R2f`. One function replaces every system's stations, but only NJ Transit's server
+  names a publication before Release 2's Step 4, so these rules are measured on NJ Transit's.
 
 ### The station panel, which is the text equivalent of the map
 
@@ -140,7 +151,15 @@ Three things stop that gate from being decoration:
   result count as a rider types in the search box. `announce.spec.js A2i` pins
   the first one's attributes and that it is a different element from the second.
   That `announcePage` is its only writer is a convention in the source, not
-  something a test enforces, and `#stations-status`'s chattiness is unmeasured.
+  something a test enforces, and `#stations-status`'s chattiness is unmeasured,
+  except across a replaced station table (below).
+- A station table replaced by a new publication says **nothing** in any region:
+  every write to `#page-announce`, `#stations-announce` and `#stations-status` is
+  counted across the swap, and `#stations-status` is written only where the
+  count for the rider's query differs under the new table. NJ Transit's alerts
+  that leave a station while its table and the alerts' disagree, and return when
+  they agree, are not announced either way. `reload.spec.js R2a`, `R2b`, `R2c`,
+  `R2e`, `R2h`.
 - A feed going stale announces **once** and then stays quiet.
   `announce.spec.js A2f`.
 - Two refreshes of unchanged data announce **nothing**, and a countdown tick

@@ -1766,6 +1766,93 @@ test("A1z5. Leaflet's zoom and popup-close controls: a named button whose only v
   }
 });
 
+/* RELEASE 2, STEP 3: THE PAGE AFTER A RELOAD, THROUGH THE SAME GATE. NJ Transit's publication is
+   renumbered under an open station popup and an open panel station (reload.spec.js has the
+   behaviour); the whole document is scanned after the swap. Nothing is excluded: every violation
+   fails, and every undecidable must be one of the named shapes, as everywhere else in this file. */
+test("A1r. after NJ Transit's tables are replaced under an open board, the page scans clean", async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  const ctx = await open(page, { stationAlerts: true });
+  const A = "a1a1a1a1a1a1a1a1";
+  const B = "b2b2b2b2b2b2b2b2";
+  for (const archive of ["subway", "railroad_LIRR", "railroad_MNR", "path", "ferry", "njt", "airtrain"]) {
+    ctx.stamps[archive] = A;
+    ctx.rows[archive] = A;
+  }
+  // The page booted before the stamps were set: one live answer names A, and the tables take it.
+  await page.evaluate(() => noteLiveStamps({ njt: "a1a1a1a1a1a1a1a1" }));
+  await expect.poll(() => page.evaluate(() => JSON.stringify(staticTableStamps("njtStops")))).toBe(JSON.stringify({ njt: A }));
+  // THE SAME POPUP BEFORE THE SWAP, for the record: no gate state scanned an NJ Transit station
+  // popup before Step 3, and on main (fa45da7) it carries color-contrast undecidables on its
+  // kicker's route tags that no named shape covers. That gap is main's and is recorded under the
+  // design's 6.3 Known gaps at merge, with the branch that owes it; what this spec asks of the
+  // reload is that it adds no undecidable and no violation to that popup.
+  if (await page.evaluate(() => !document.getElementById("stations-panel").hidden)) {
+    await page.evaluate(() => closeStationsPanel());
+  }
+  await page.evaluate(() => stationRegistry.find((e) => e.key === "NJT|109").marker.openPopup());
+  await expectState(page, ["one popup open", "popup finished opening"], "the board before the reload");
+  await assertNothingIsMidTransition(page, "the popup before the reload");
+  const beforeScan = await scanPage(page);
+  expect(violations(beforeScan), "the popup before the reload: page-wide axe violations").toEqual([]);
+  const undecided = async (results) =>
+    (
+      await Promise.all(
+        results.incomplete.map(async (rule) =>
+          (await identities(page, rule.nodes.map((n) => n.target.join(" ")))).map(
+            // Leaflet numbers its tooltips per instance, and the reload builds new markers.
+            (id, i) => `${rule.id} ${id.replace(/leaflet-tooltip-\d+/g, "leaflet-tooltip-N")} ${(rule.nodes[i].any[0] || {}).message}`,
+          ),
+        ),
+      )
+    )
+      .flat()
+      .sort();
+  const before = await undecided(beforeScan);
+  await page.evaluate(() => closePopupReturningFocus(openPopupsOnMap()[0]));
+  // Both surfaces hold New York Penn: the panel's station, and its popup.
+  await page.evaluate(() => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|109");
+  });
+  // Renumbered under them (2026-11-03's shape), and the reload lands.
+  ctx.tables.njtStops = () => [
+    { id: "105", name: "New York Penn Station", lat: 40.750568, lon: -73.993519, routes: ["9", "2"] },
+    { id: "107", name: "Newark Penn Station", lat: 40.734924, lon: -74.164581, routes: ["9"] },
+    { id: "109", name: "North Elizabeth", lat: 40.695, lon: -74.2155, routes: ["9"] },
+  ];
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate(() => noteLiveStamps({ njt: "b2b2b2b2b2b2b2b2" }));
+  await expect.poll(() => page.evaluate(() => (panelStation ? panelStation.key : null))).toBe("NJT|105");
+  await expect.poll(() => page.evaluate(() => (openStation ? openStation.url : null))).toBe(`/api/njt-arrivals/105?g=${B}`);
+
+  // THE PANEL'S MOVED STATION, scanned as the gate's "panel detail" state is: the popup closed by
+  // the rider's own close, the one-second repaint stopped through the app's own door.
+  await page.evaluate(() => closePopupReturningFocus(openPopupsOnMap()[0]));
+  await expect.poll(() => page.evaluate(() => panelTimer !== null)).toBe(true);
+  await page.evaluate(() => stopPanelArrivals());
+  await expect(page.locator("#stations-detail h3")).toHaveText("New York Penn Station (NJ Transit)");
+  await assertNothingIsMidTransition(page, "the reloaded panel station");
+  const panelScan = await scanPage(page);
+  expect(violations(panelScan), "the reloaded panel station: page-wide axe violations").toEqual([]);
+  await assertUndecidablesAreKnown(page, panelScan, "the reloaded panel station");
+  assertScanned(panelScan, { targets: ["#stations-detail"], label: "the reloaded panel station" });
+
+  // THE MOVED POPUP, scanned as the gate's other station popups are: the panel closed, the popup
+  // opened on the station's new entry and finished opening.
+  await page.evaluate(() => closeStationsPanel());
+  await page.evaluate(() => stationRegistry.find((e) => e.key === "NJT|105").marker.openPopup());
+  await expectState(page, ["one popup open", "popup finished opening"], "the reloaded board's state");
+  await assertNothingIsMidTransition(page, "the reloaded popup");
+  const popupScan = await scanPage(page);
+  expect(violations(popupScan), "the reloaded popup: page-wide axe violations").toEqual([]);
+  const after = await undecided(popupScan);
+  expect(after.filter((entry) => !before.includes(entry)), "the reload adds no undecidable to the popup").toEqual([]);
+  expect(after.length, "and the comparison is not vacuous: the popup was scanned").toBeGreaterThan(0);
+  assertScanned(popupScan, { targets: ["leaflet-popup"], label: "the reloaded popup" });
+});
+
 test("A1l. the gate has teeth: a defect anywhere on the page IS caught", async ({ page }) => {
   // This spec tests the GATE, not the markup, and it is here because the gate silently lost
   // its teeth once already in the scoped era (the include() array). Now that the scope is

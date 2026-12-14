@@ -2154,19 +2154,32 @@ function observationCrossed(now) {
 // Returns null for a state the caller should retry (a warming 503, a network error, an empty
 // payload is the caller's own judgement), and the parsed payload otherwise.
 async function fetchRoutesPayload(url, field) {
+  const answer = await fetchStaticAnswer(url, { field });
+  return answer ? answer.body : null;
+}
+
+// ONE STATIC ANSWER: the parsed body and the stamps its own response named (Release 2, Step 3;
+// ruling 24: a table takes the stamps its answer named, never the ones its URL asked for), or
+// null for a state the caller retries (a warming 503, a network error; an empty payload is
+// the caller's own judgement). `g` asks for the stamped URL a live envelope named; with none
+// the bare URL is asked, which the server revalidates. `field` is fetchRoutesPayload's R-d
+// re-read, unchanged: once past the HTTP cache, only when the field is absent from every entry.
+async function fetchStaticAnswer(url, { g = null, field = null } = {}) {
+  const target = stampedUrl(url, g);
   const read = async (init) => {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
+    const res = await fetch(target, { ...init, signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
     if (!res.ok) return null; // warming 503 (or transient error): the caller retries
-    return res.json();
+    const body = await res.json();
+    return body == null ? null : { body, stamps: staticAnswerStamps(res) };
   };
-  let routes;
+  let answer;
   try {
-    routes = await read({});
+    answer = await read({});
   } catch {
     return null;
   }
-  if (routes == null) return null;
-  if (!field || staticPayloadHasField(routes, field)) return routes;
+  if (answer == null) return null;
+  if (!field || staticPayloadHasField(answer.body, field)) return answer;
   /* THE ONE RE-READ. A failure here keeps the payload we already have rather than discarding it:
      a cached response missing one field still draws every line, every colour and every station,
      and throwing it away to retry the whole loader would trade a fallback code for no map. */
@@ -2176,7 +2189,278 @@ async function fetchRoutesPayload(url, field) {
   } catch {
     /* keep what we have */
   }
-  return routes;
+  return answer;
+}
+
+// The stamps a response named in its header, or null. Read defensively: a response with no
+// readable headers names nothing, as an endpoint before Step 3 names nothing.
+function staticAnswerStamps(res) {
+  const headers = res && res.headers;
+  const value = headers && typeof headers.get === "function" ? headers.get(STATIC_GENERATIONS_HEADER) : null;
+  return parseStaticGenerations(value);
+}
+
+/* ---------------- Release 2, Step 3: the static tables' reload ----------------------------
+
+   THE DESIGN'S 4.7, BUILT FOR EVERY ARCHIVE. Each loader keeps the stamps its answer named
+   (helpers.js's staticTables) and can run again. When a live answer names a stamp a loaded
+   table does not hold, that loader alone refetches, at the stamped URL the answer named
+   (rulings 25 and 26), builds the new set from a usable payload, and swaps it in in one
+   synchronous block (ruling 27). Saying nothing (Q7, ruling 29).
+
+   ONLY NJ TRANSIT'S CAN FIRE IN PRODUCTION UNTIL STEP 4: no server names the other archives'
+   stamps yet, and an archive no live answer names is unchanged. Each of the others is driven
+   through fixtures that name a stamp and change it (tests/e2e/reload.spec.js). */
+
+// A live answer named these stamps: note them, and start every refetch rulings 25 and 26 call
+// for. Called with a vehicle envelope's or an arrivals envelope's `static_generations`, and
+// with a 409's header, each the stamp of the generation the server's ROWS were decoded under.
+function noteLiveStamps(raw) {
+  Object.assign(liveStamps, envelopeStamps(raw));
+  for (const table of staticTables.values()) reloadStaticIfBehind(table);
+}
+
+function reloadStaticIfBehind(table) {
+  if (typeof table.load !== "function") return;
+  const decision = staticLoaderDecision(table, liveStamps);
+  if (!decision.refetch) return;
+  table.inFlight = true;
+  table.askedFor = decision.key;
+  const options = typeof staticRetryOpts === "object" ? staticRetryOpts : { baseMs: 1000, capMs: 30000 };
+  // ON retryUntil's OWN BACKOFF, and abandoned the moment the envelope's stamp moves on
+  // (ruling 26): the attempt then answers "done" without asking, and the next decision is
+  // made against the stamp the envelopes name now.
+  retryUntil(async () => {
+    if (staticLoaderKey(table.archives, liveStamps) !== decision.key) return true;
+    return table.load(decision.g);
+  }, options).finally(() => {
+    table.inFlight = false;
+    reloadStaticIfBehind(table);
+  });
+}
+
+// RULING 27, ONE TRANSACTION: every step of a swap records how to undo itself, and a step that
+// throws undoes every step before it, so the old tables stand whole (ruling 30) and the
+// loader's retry asks again. The build that precedes it has made every new object off the map,
+// so the steps are assignments and layer moves.
+function swapStatic(steps) {
+  const undo = [];
+  try {
+    for (const step of steps) step(undo);
+  } catch (err) {
+    for (const back of undo.reverse()) {
+      try {
+        back();
+      } catch {
+        /* keep undoing */
+      }
+    }
+    throw err;
+  }
+}
+
+// A table no live answer names, so it is never refetched (AirTrain: no realtime feed, 4.4): the
+// stamps its answer named are kept with the others' all the same.
+function keepStaticStamps(name, archives, stamps) {
+  const table = staticTables.get(name) ?? defineStaticTable(name, archives);
+  table.loaded = true;
+  table.stamps = stamps;
+}
+
+// A table that takes an answer (rulings 24 and 26): an answer naming the stamps the table
+// already holds replaces nothing; otherwise `build` makes the new set and its commit swaps it
+// in. A build or a commit that throws leaves the old set standing, and the loader's retry
+// asks again.
+function takeStaticTable(name, answer, build) {
+  const table = staticTables.get(name);
+  if (table && !staticAnswerReplaces(table.loaded, table.stamps, answer.stamps)) return true;
+  build().commit();
+  if (table) {
+    table.loaded = true;
+    table.stamps = answer.stamps;
+  }
+  return true;
+}
+
+// One group's layers from one loader, replaced as a set inside the transaction: the old set's
+// layers removed and the new set's added. `held` is the array the loader keeps its drawn
+// layers in, changed in place so whoever holds it keeps it.
+function swapLayerSet(group, held, fresh, undo) {
+  const before = held.splice(0, held.length, ...fresh);
+  undo.push(() => held.splice(0, held.length, ...before));
+  for (const layer of before) group.removeLayer(layer);
+  undo.push(() => before.forEach((layer) => group.addLayer(layer)));
+  for (const layer of fresh) {
+    group.addLayer(layer);
+    undo.push(() => group.removeLayer(layer));
+  }
+}
+
+// The layers a build drew, off the map: the build calls the loader's own drawing code against
+// a collector no map holds (a layer's addTo(group) is group.addLayer(layer)), and the swap moves
+// them onto the real group.
+function stagedLayers(draw) {
+  const layers = [];
+  const collector = {
+    addLayer(layer) {
+      layers.push(layer);
+      return collector;
+    },
+  };
+  draw(collector);
+  return layers;
+}
+
+// Whether a table is being replaced rather than filled for the first time: a reload drops the
+// vehicle records' cached slices and skins so the next poll remakes them from the new tables,
+// and a first load leaves them exactly as before Step 3.
+function staticReloading(name) {
+  const table = staticTables.get(name);
+  return !!(table && table.loaded);
+}
+
+// A table its readers hold by name (a const Map), refilled in place from a fresh one inside the
+// transaction, never merged: a key the new answer lacks is gone (4.7).
+function refillTable(table, fresh, undo) {
+  const was = [...table];
+  table.clear();
+  for (const [key, value] of fresh) table.set(key, value);
+  undo.push(() => {
+    table.clear();
+    for (const [key, value] of was) table.set(key, value);
+  });
+}
+
+// One loader's stations as a set: the build's registerStation calls staged, then, at commit,
+// the loader's stations replaced as one (replaceStations) and the surfaces that hold a station
+// following (afterStationsReplaced). `after` runs once the new markers are on the map.
+function buildStationSet(loader, build, { after = null } = {}) {
+  const entries = stageStations(build);
+  return {
+    commit() {
+      let replaced = null;
+      swapStatic([
+        (undo) => {
+          replaced = replaceStations(loader, entries, undo);
+        },
+      ]);
+      afterStationsReplaced(replaced);
+      if (after) after();
+    },
+  };
+}
+
+// THE STATIONS A BUILD REGISTERS go here instead of into the registry while a build is staged:
+// every loader keeps its registerStation({...}) call as it was (tests/clockdiscipline.test.js
+// reads them), and replaceStations places the staged entries.
+let stationStage = null;
+
+function stageStations(build) {
+  const before = stationStage;
+  stationStage = [];
+  try {
+    build();
+    return stationStage;
+  } finally {
+    stationStage = before;
+  }
+}
+
+/* RULINGS 27 AND 28: ONE LOADER'S STATIONS, REPLACED AS A SET, inside the transaction.
+
+   `entries` are the new set, built off the map, each with its marker and layer. `inScope`
+   narrows the old set (the railroad replaces only the systems its answer carries). Returns the
+   old set and the new, for afterStationsReplaced, which runs after the transaction.
+
+   THE OPEN POPUP MOVES TO THE SAME STATION'S NEW ENTRY rather than closing and reopening,
+   which would flash "Loading arrivals" and could replace the board with an error: its marker
+   is kept, moved to the new coordinates and handed the new entry's descriptor (its new id and
+   arrivals URL), the last body stays on screen until the new answer lands, and focus is not
+   touched. WHERE THE NEW TABLE HAS NO SUCH STATION it closes by the rider's own close path,
+   closePopupReturningFocus, BEFORE its marker goes, so the vanishing-focus door (which speaks)
+   never sees a station that left with a reload. */
+function replaceStations(loader, entries, undo, inScope = () => true) {
+  const before = stationRegistry.filter((entry) => stationTableOf(entry)?.loader === loader && inScope(entry));
+  const open = openStation ? before.find((entry) => entry.marker === openStation.marker) : null;
+  let moved = false;
+  if (open) {
+    const same = sameStationEntry(open, before, entries);
+    if (same) {
+      const kept = open.marker;
+      const built = same.marker;
+      const latlng = kept.getLatLng();
+      const describe = kept._stationDescriptor;
+      same.marker = kept;
+      kept.setLatLng([same.lat, same.lon]);
+      kept._stationDescriptor = built._stationDescriptor;
+      undo.push(() => {
+        same.marker = built;
+        kept.setLatLng(latlng);
+        kept._stationDescriptor = describe;
+      });
+      const now = kept._stationDescriptor(kept);
+      const descriptor = openStation;
+      const was = { station: descriptor.station, url: descriptor.url, render: descriptor.render };
+      Object.assign(descriptor, { station: now.station, url: now.url, render: now.render });
+      // An answer in flight for the old URL may not land on the new entry.
+      stationSeq++;
+      moved = true;
+      undo.push(() => Object.assign(descriptor, was));
+    } else {
+      closePopupReturningFocus(open.marker.getPopup());
+    }
+  }
+  const kept = new Set(entries.map((entry) => entry.marker).filter((marker) => before.some((old) => old.marker === marker)));
+  for (const entry of before) {
+    if (kept.has(entry.marker)) continue;
+    entry.layer.removeLayer(entry.marker);
+    undo.push(() => entry.marker.addTo(entry.layer));
+  }
+  for (const entry of entries) {
+    if (kept.has(entry.marker)) continue;
+    entry.marker.addTo(entry.layer);
+    undo.push(() => entry.layer.removeLayer(entry.marker));
+  }
+  const registry = [...stationRegistry];
+  const drop = new Set(before);
+  stationRegistry.splice(0, stationRegistry.length, ...registry.filter((entry) => !drop.has(entry)), ...entries);
+  undo.push(() => stationRegistry.splice(0, stationRegistry.length, ...registry));
+  return { before, after: entries, moved };
+}
+
+// AFTER THE TRANSACTION, the surfaces that hold a station: the panel (its open station and its
+// rows, stations.js), every open vehicle popup whose "Also here" link reads the registry, and
+// the open station popup's repaint from its last body. Each in its own guard, so one cannot
+// cost the others; none says anything (ruling 29).
+function afterStationsReplaced(replaced) {
+  const steps = [
+    () => {
+      if (replaced.before.length && typeof stationsReplaced === "function") {
+        stationsReplaced(replaced.before, replaced.after);
+      } else if (typeof stationsRegistryChanged === "function") {
+        stationsRegistryChanged();
+      }
+    },
+    () => {
+      for (const popup of openPopupsOnMap()) {
+        const source = popup._source;
+        if (source && !source._stationDescriptor && typeof source.getPopup === "function") {
+          updatePopupKeepingFocus(source);
+        }
+      }
+    },
+    // THE MOVED BOARD ASKS ITS NEW URL NOW, as a background refresh: the last body stays on
+    // screen until the answer lands, a failure or a 409 keeps it, and nothing is said. Its rows
+    // are of the old stamp until then, so they are joined to nothing of the new tables (3.7).
+    () => (replaced.moved ? openStationArrivals({ refresh: true }) : renderStation()),
+  ];
+  for (const step of steps) {
+    try {
+      step();
+    } catch {
+      /* the tables are swapped whole; a surface that could not follow catches up on its cadence */
+    }
+  }
 }
 
 /* ---------------- A2: the one place a map marker is born ---------------- */
@@ -2564,6 +2848,11 @@ const CROSSLINK_CLASS = "xlink";
 // in an entirely different system.
 function crossLinkHtml(stationKey) {
   const entry = stationKey ? stationRegistry.find((row) => row.key === stationKey) : null;
+  // JOINED ONLY WITHIN ONE STAMP (Release 2, Step 3; 3.7): a vehicle's stop id is the rows'
+  // publication's, and while the page's stations table is of another an id can name another
+  // station, so the link is left off until the tables and the rows agree.
+  const table = stationTableOf(entry);
+  if (table && !staticJoin([table.loader], table.archive)) return "";
   // No registry entry means the station layer has not loaded yet, or this id is not a
   // station we know. Either way there is nothing to link to, and inventing a
   // destination is the failure this whole comment is about.
@@ -2620,6 +2909,8 @@ document.addEventListener(
 function openStationFromCrossLink(stationKey) {
   const entry = stationRegistry.find((row) => row.key === stationKey);
   if (!entry || !entry.marker) return false;
+  const table = stationTableOf(entry);
+  if (table && !staticJoin([table.loader], table.archive)) return false;
   entry.marker.openPopup();
   // Ask the POPUP for its element rather than querying the document for the first
   // ".leaflet-popup-content". Leaflet fades a closing popup out, so for the length of
@@ -2813,6 +3104,11 @@ const stationRegistry = [];
 // honesty, not a special case, and the same branch a future system with no
 // realtime feed would take.
 function registerStation(entry) {
+  // A loader's build stages its stations for the swap (replaceStations) rather than adding them.
+  if (stationStage) {
+    stationStage.push(entry);
+    return;
+  }
   stationRegistry.push(entry);
   // TELL THE PANEL, because it may already be on screen showing "Loading
   // stations..." from before this loader resolved. The docked-open desktop default
@@ -2834,7 +3130,10 @@ let openStation = null; // { station, marker, body, url, render } while open
 function renderStation() {
   if (!openStation || !openStation.body) return;
   const { station, marker, body, render } = openStation;
-  if (marker.isPopupOpen()) marker.setPopupContent(render(station, body));
+  // Its joins made within the board's own stamp (Release 2, Step 3): the rows' generation.
+  if (marker.isPopupOpen()) {
+    marker.setPopupContent(withJoinStamps(body.static_generations, () => render(station, body)));
+  }
 }
 
 
@@ -2887,6 +3186,13 @@ async function openStationArrivals({ refresh = false } = {}) {
     // new click or a popup close (a user-scoped supersession), while the timeout cuts
     // off a fetch that simply never lands. A timeout is not a seq bump.
     const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
+    // A 409 IS NEVER PRINTED (Release 2, Step 3; ruling 28): the board's id is of a table the
+    // server's rows are no longer of. Its header names their stamp, which starts the reload,
+    // and the board keeps its prior state and asks again on its ordinary cadence.
+    if (res.status === 409) {
+      noteLiveStamps(staticAnswerStamps(res));
+      return;
+    }
     if (seq !== stationSeq) return; // superseded by another station click or a close
     if (!res.ok) {
       if (!refresh) {
@@ -2905,6 +3211,8 @@ async function openStationArrivals({ refresh = false } = {}) {
     }
     return;
   }
+  // The rows' stamp, which can start a reload as a vehicle envelope's can (ruling 25).
+  noteLiveStamps(body && body.static_generations);
   if (seq !== stationSeq) return;
   // NOTE: the skew baseline is NOT calibrated here, and the reason has CHANGED under
   // it. It used to be that the arrivals endpoints carried no served_at (only the five
@@ -2935,10 +3243,14 @@ async function openStationArrivals({ refresh = false } = {}) {
 // timer teardown, and one-popup-at-a-time invalidation are identical for both
 // kinds, so they live here once.
 function bindStationPopup(marker, makeDescriptor) {
+  // THE DESCRIPTOR IS KEPT ON THE MARKER and read when the popup opens (Release 2, Step 3), so a
+  // reload that keeps an open popup's marker can hand it the new entry's descriptor, its new id
+  // and arrivals URL, and a later open of that marker opens the new entry and never the old.
+  marker._stationDescriptor = makeDescriptor;
   return marker
     .bindPopup("", POPUP_OPTIONS)
     .on("popupopen", function () {
-      openStation = makeDescriptor(this);
+      openStation = this._stationDescriptor(this);
       openStationArrivals();
     })
     .on("popupclose", function () {
@@ -3028,6 +3340,9 @@ async function loadAlerts() {
     const body = await res.json();
     const list = body.alerts ?? [];
     alertsIndex = indexAlerts(list);
+    // Q24 (Release 2, Step 3): the stamps of the generations the server held as it answered,
+    // which gate the alerts join to stations and start no reload.
+    noteAlertStamps(body.static_generations);
     // Record the BACKEND'S last successful poll, not this fetch's arrival. A 200
     // whose fetched_at has not advanced since the previous poll means the backend is
     // serving an index it could not refresh, and that must age the marker rather
@@ -3083,8 +3398,11 @@ function stationAlertsBlock(system, station, body) {
   // Append the alerts-freshness marker (R1): if the alerts feed itself is stale it
   // shows even when this station currently matches no alerts (the block is ""), so a
   // rider is never shown an empty-looking station while the alert feed is down.
-  return alertsBlockHtml(stationAlerts(alertsIndex, system, station, body)) +
-    staleAlertsMarker();
+  //
+  // Q24 (Release 2, Step 3): the station's alerts are left off while the page's stamp for its
+  // stations and AlertFeed's differ; the freshness marker is not a join and still shows.
+  const alerts = stationAlertsJoin(system) ? stationAlerts(alertsIndex, system, station, body) : [];
+  return alertsBlockHtml(alerts) + staleAlertsMarker();
 }
 
 // The alerts block for a route surface (bus / subway train / railroad train popup):

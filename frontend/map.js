@@ -115,6 +115,9 @@ async function refreshSource(source) {
     // apply() below, because the apply paths dim and freeze from these ages and a
     // marker created this poll has to be dim on its first frame.
     Object.assign(source, ingestEnvelope(body, sourceKeys.get(source)));
+    // THE ROWS' STAMPS, NOTED BEFORE THE ROWS ARE DRAWN (Release 2, Step 3; rulings 24 and 25),
+    // so this poll's joins are made within one stamp and a table behind them starts its reload.
+    noteLiveStamps(body.static_generations);
     if (source.onSystems) source.onSystems(source.systems);
     // Rebuild the age index NOW, before apply() runs: the apply paths read it to dim
     // and to freeze the glide, and a marker created from retained data has to be dim
@@ -274,9 +277,12 @@ async function refreshAll() {
 
 // Static loaders retry until they populate, so a visitor who lands during a
 // backend cold start (warming 503s, or a failed warmup serving [] no-cache) gets
-// a map that fills in on its own once the backend heals; each loader stops for
-// good after its first successful populate. Live-data polling (refreshAll,
-// loadAlerts) is untouched: it already self-heals on its own intervals.
+// a map that fills in on its own once the backend heals. Each boot retry stops at its
+// first successful populate, and from then on a loader runs again only when a live
+// answer names a publication its table does not hold (Release 2, Step 3: systems/
+// shared.js's noteLiveStamps), at the stamped URL that answer named, and only that
+// loader. Live-data polling (refreshAll, loadAlerts) is untouched: it already
+// self-heals on its own intervals.
 const staticRetryOpts = { baseMs: STATIC_RETRY_BASE_MS, capMs: STATIC_RETRY_CAP_MS };
 retryUntil(loadRouteLines, staticRetryOpts);
 retryUntil(loadRailroadRoutes, staticRetryOpts);

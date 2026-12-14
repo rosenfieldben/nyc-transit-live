@@ -393,22 +393,27 @@ function stationRowButton(entry) {
 // rather than snapshotting it, because the loaders resolve asynchronously and a
 // snapshot taken at load would permanently miss whichever system was still in
 // flight.
-function renderStationResults() {
+//
+// `quiet` is a reload's repaint (Release 2, Step 3; ruling 29): #stations-status is a status
+// region, so it is written only where the count or the overflow line for the rider's current
+// query differs under the new table, and a reload alone says nothing there.
+function renderStationResults({ quiet = false } = {}) {
   if (!stationsResults || !stationsStatus) return;
   const query = stationsSearch ? stationsSearch.value : "";
   const result = searchStations(stationRegistry, query);
   stationsResults.replaceChildren();
+  const status = (text) => {
+    if (!quiet || stationsStatus.textContent !== text) stationsStatus.textContent = text;
+  };
 
   if (result.prompt) {
     // An empty query is a question nobody asked. Nine hundred rows is a hostile
     // answer to it, especially to someone walking them one Tab at a time.
-    stationsStatus.textContent = stationRegistry.length
-      ? "Type a station name to search."
-      : "Loading stations…";
+    status(stationRegistry.length ? "Type a station name to search." : "Loading stations…");
     return;
   }
   if (!result.total) {
-    stationsStatus.textContent = "No stations match that search.";
+    status("No stations match that search.");
     return;
   }
   for (const entry of result.rows) stationsResults.appendChild(stationRowButton(entry));
@@ -416,7 +421,7 @@ function renderStationResults() {
   // it rather than silently truncating.
   const shown = `${result.rows.length} of ${result.total} ${result.total === 1 ? "station" : "stations"}`;
   const overflow = stationOverflowLine(result.hidden);
-  stationsStatus.textContent = overflow ? `${shown}. ${overflow}.` : shown;
+  status(overflow ? `${shown}. ${overflow}.` : shown);
 }
 
 // Called by registerStation as each loader resolves. Repaints the list so a panel
@@ -432,6 +437,57 @@ function stationsRegistryChanged() {
   if (!stationsPanelOpen() || !stationsResults) return;
   if (stationsResults.contains(document.activeElement)) return;
   renderStationResults();
+}
+
+/* RELEASE 2, STEP 3: ONE LOADER'S STATIONS WERE REPLACED (ruling 28), and the panel follows.
+
+   THE OPEN STATION MOVES TO THE SAME STATION'S NEW ENTRY (helpers.js's sameStationEntry: the
+   system and either the id and the served name, or a served name one station carries in each
+   table), its new id and arrivals URL with it. The last body stays on screen until the new
+   answer lands on the ordinary cadence, and the alert memo is re-taken from the new entry
+   without a word, so nothing about the reload itself is spoken (ruling 29). WHERE THE NEW TABLE
+   HAS NO SUCH STATION the board closes: the selection is let go and the detail is emptied,
+   which is the panel's state before any selection, with the panel itself left open.
+
+   THE ROWS ARE REBUILT EVEN UNDER FOCUS, unlike stationsRegistryChanged's guard, because a row
+   kept from the old table can name one station and open another. Focus on a row moves to the
+   same station's new row, or to the search box where there is none. */
+function stationsReplaced(before, after) {
+  if (panelStation && before.includes(panelStation)) {
+    const same = sameStationEntry(panelStation, before, after);
+    panelSeq++; // an answer in flight for the old URL may not land on the new entry
+    if (same) {
+      panelStation = same;
+      if (stationAlertSystem(same) && stationAlertsJoin(stationAlertSystem(same))) {
+        panelAlertsAnnounced = alertIdentities(
+          shownAlerts(stationAlerts(alertsIndex, stationAlertSystem(same), same, panelBody)),
+        );
+      }
+      renderStationDetail({ tick: true });
+      // And it asks its new URL now, as a background refresh: the last rows stay until the
+      // answer lands, a failure or a 409 keeps them, and an unchanged board says nothing.
+      if (same.arrivalsUrl && stationsPanelOpen()) fetchPanelArrivals({ refresh: true });
+    } else {
+      panelStation = null;
+      panelBody = null;
+      panelError = null;
+      panelAnnounced = null;
+      panelAlertsAnnounced = null;
+      stopPanelTick();
+      renderStationDetail({ tick: true });
+    }
+  }
+  if (!stationsPanelOpen() || !stationsResults) return;
+  const active = document.activeElement;
+  const onRow = !!(active && stationsResults.contains(active));
+  const row = onRow && active.closest ? active.closest("[data-station-key]") : null;
+  const focusedKey = row ? row.dataset.stationKey : null;
+  renderStationResults({ quiet: true });
+  if (!onRow) return;
+  const rows = [...stationsResults.querySelectorAll("[data-station-key]")];
+  const target = reloadedRowFocus(focusedKey, before, after, rows.map((el) => el.dataset.stationKey));
+  const landing = rows.find((el) => el.dataset.stationKey === target) || stationsSearch;
+  if (landing) landing.focus();
 }
 
 /* ---------------- one station's arrivals, as text ---------------- */
@@ -504,9 +560,17 @@ async function fetchPanelArrivals({ refresh = false } = {}) {
   if (!refresh) stopPanelTick();
   let body;
   let failure = null;
+  let stale = false;
   try {
     const res = await fetch(entry.arrivalsUrl, { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) {
+    if (res.status === 409) {
+      // A 409 IS NEVER PRINTED (Release 2, Step 3; ruling 28): this board's id is of a table the
+      // server's rows are no longer of. Its header names their stamp, which starts the reload
+      // (systems/shared.js, absent where the panel is driven alone), and the board keeps its
+      // prior state and asks again on its ordinary cadence.
+      stale = true;
+      if (typeof noteLiveStamps === "function") noteLiveStamps(staticAnswerStamps(res));
+    } else if (!res.ok) {
       // A warming backend answers 503 with a detail line; show it rather than an
       // invented message, the same honesty the popups earned. Recorded in panelError
       // rather than only drawn, so closing and reopening the panel cannot lose it.
@@ -521,6 +585,9 @@ async function fetchPanelArrivals({ refresh = false } = {}) {
   // THE GUARD. Superseded by another selection or a close: this response describes a
   // station the rider is no longer looking at, so it may not touch the panel at all.
   if (seq !== panelSeq) return;
+  if (stale) return;
+  // The rows' stamp, which can start a reload as a vehicle envelope's can (ruling 25).
+  if (body && typeof noteLiveStamps === "function") noteLiveStamps(body.static_generations);
   if (failure !== null) {
     // A failed BACKGROUND refresh keeps the last-known rows ticking instead of blanking
     // good data; a first load surfaces its error, because there is nothing to keep.
@@ -678,13 +745,14 @@ function renderStationDetail({ error = panelError, tick = false } = {}) {
   }
 
   const now = panelClockNow();
-  const shaped = shapeStationArrivals(entry.kind, panelBody, now, {
+  // Its joins made within the board's own stamp (Release 2, Step 3): the rows' generation.
+  const shaped = withJoinStamps(panelBody.static_generations, () => shapeStationArrivals(entry.kind, panelBody, now, {
     nameFor: entry.nameFor || (() => null),
     // The station's own routes name a dark subway group on the board, and its noun picks
     // "No boats" over "No trains" for the empty slot (boardLine, Amendment 1's Q3).
     routes: entry.routes,
     noun: entry.noun,
-  });
+  }));
 
   // THE BOARD'S SYSTEM LINE, the one line a board says about its system rather than a
   // row, computed by the same helper the popup uses (boardSystemLine), so a board reads
@@ -754,8 +822,11 @@ function renderStationAlerts(entry) {
   if (!system) return;
   // shownAlerts is what alertsBlockHtml renders for the popup, so both surfaces draw
   // the same rows: an alert with no header to read is dropped by both rather than
-  // becoming a blank bullet on one of them.
-  const alerts = shownAlerts(stationAlerts(alertsIndex, system, entry, panelBody));
+  // becoming a blank bullet on one of them. Q24 (Release 2, Step 3): none while the page's
+  // stamp for this system's stations and AlertFeed's differ.
+  const alerts = stationAlertsJoin(system)
+    ? shownAlerts(stationAlerts(alertsIndex, system, entry, panelBody))
+    : [];
   const note = alertSourceNote(
     alertsSystems,
     system,
@@ -830,6 +901,11 @@ function stationAlertSpeech() {
   if (!panelStation) return null;
   const system = stationAlertSystem(panelStation);
   if (!system) return null; // see renderStationAlerts: nothing to join, nothing to read
+  // Q24 (Release 2, Step 3): WHILE THE STAMPS DIFFER THE ALERTS ARE LEFT OFF AND NOTHING IS
+  // SAID, AND THE MEMO HOLDS. They leave the board for a reason that is not theirs, so their
+  // leaving is not news, and when the stamps agree again and they return they are the set the
+  // memo still holds, so their return is not news either (ruling 29).
+  if (!stationAlertsJoin(system)) return null;
   // THE SET THAT IS SHOWN, not the set that matched, so the announcement cannot name a
   // change a rider has no way to see. A headerless alert arriving would otherwise have
   // said "new service alert for this station" over an unchanged list.

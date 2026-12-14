@@ -229,29 +229,67 @@ const routeIndex = new Map(); // route_id -> [{ points, cum }] for interpolation
 // stays all-or-nothing (populate only after the full payload parsed), so a retry
 // can never double-add markers or polylines; once a loader returns true it is
 // never called again.
-async function loadRouteLines() {
-  let routes;
-  try {
-    // AbortSignal.timeout (R2) bounds the fetch; an abort lands in the catch below
-    // and returns false, so a wedged static fetch just reports "not populated yet"
-    // and retryUntil reschedules it, exactly like a warming 503 or a network error.
-    const res = await fetch("/api/subway-routes", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) return false;
-    routes = await res.json();
-  } catch {
-    return false;
-  }
+// The subway's two tables' stamps (Release 2, Step 3). No server names the subway's until Step 4.
+defineStaticTable("subwayRoutes", ["subway"], (g) => loadRouteLines(g));
+defineStaticTable("subwayStops", ["subway"], (g) => loadStations(g));
+
+// The ribbon layers the routes table drew, replaced as a set at a reload (swapLayerSet).
+const subwayRouteLayers = [];
+
+// The subway's route geometry as a live row may join it (Release 2, Step 3): the glide reads it
+// only while the routes table's stamp equals the rows'.
+function subwayGeometry(routeId) {
+  return staticJoin(["subwayRoutes"], "subway") ? routeIndex.get(routeId) : undefined;
+}
+
+async function loadRouteLines(g = null) {
+  // AbortSignal.timeout (R2) bounds the fetch; an abort lands in fetchStaticAnswer's catch
+  // and comes back null, so a wedged static fetch just reports "not populated yet"
+  // and retryUntil reschedules it, exactly like a warming 503 or a network error.
+  const answer = await fetchStaticAnswer("/api/subway-routes", { g });
+  const routes = answer ? answer.body : null;
+  if (!Array.isArray(routes)) return false;
   if (!routes.length) return false; // failed-warmup []: retry until the backend heals
+  return takeStaticTable("subwayRoutes", answer, () => buildRouteLines(routes));
+}
+
+// THE NEW SET (ruling 27): the route index and the ribbons from one payload, drawn off the map,
+// then one swap that refills the index in place, moves the ribbons and replaces the ribbon
+// registry route focus restyles; the key and the ribbons' tags are refreshed from the new list.
+function buildRouteLines(routes) {
+  const index = new Map();
   for (const route of routes) {
-    routeIndex.set(
+    index.set(
       route.route,
       route.polylines.map((points) => ({ points, cum: polylineCumLengths(points) })),
     );
   }
-  drawRibbons(routes);
-  // The key is derived from this list, so it cannot exist until the list does.
-  refreshSubwayKey();
-  return true;
+  const ribbons = [];
+  const layers = stagedLayers((staged) => drawRibbons(routes, staged, ribbons));
+  return {
+    commit() {
+      swapStatic([
+        (undo) => refillTable(routeIndex, index, undo),
+        (undo) => swapLayerSet(routeLinesLayer, subwayRouteLayers, layers, undo),
+        (undo) => {
+          const was = subwayRibbons.splice(0, subwayRibbons.length, ...ribbons);
+          undo.push(() => subwayRibbons.splice(0, subwayRibbons.length, ...was));
+        },
+        (undo) => {
+          if (!staticReloading("subwayRoutes")) return;
+          for (const record of trains.values()) {
+            const segId = record._segId;
+            record._segId = null;
+            undo.push(() => {
+              record._segId = segId;
+            });
+          }
+        },
+      ]);
+      // The key is derived from this list, so it cannot exist until the list does.
+      refreshSubwayKey();
+    },
+  };
 }
 
 /* MR2: EVERY SHAPE IS DRAWN TWICE, a casing in paper and a line in lineColor(), which is
@@ -279,7 +317,7 @@ async function loadRouteLines() {
    mistaken for a subway ribbon. */
 const subwayRibbons = [];
 
-function drawRibbons(routes) {
+function drawRibbons(routes, group = routeLinesLayer, ribbons = subwayRibbons) {
   const byRoute = new Map(routes.map((route) => [route.route, route]));
   const order = trunkDrawOrder(routes.map((route) => route.route));
   const paper = paperColor();
@@ -299,8 +337,8 @@ function drawRibbons(routes) {
         interactive: false,
         renderer: subwayLineRenderer,
       });
-      layer.addTo(routeLinesLayer);
-      subwayRibbons.push({ route: routeId, routes: routeSet, part, layer });
+      layer.addTo(group);
+      ribbons.push({ route: routeId, routes: routeSet, part, layer });
     }
   };
   for (const routeId of order) add(routeId, "casing", { color: paper, weight: RIBBON_CASING_WEIGHT });
@@ -488,16 +526,18 @@ function subwayArrivalsHtml(station, body, complex = null) {
 }
 
 
-async function loadStations() {
-  let stations;
-  try {
-    const res = await fetch("/api/subway-stops", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) return false; // warming 503 (or transient error): retry
-    stations = await res.json();
-  } catch {
-    return false;
-  }
+async function loadStations(g = null) {
+  const answer = await fetchStaticAnswer("/api/subway-stops", { g });
+  const stations = answer ? answer.body : null;
+  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
   if (!stations.length) return false; // failed-warmup []: retry until the backend heals
+  const tableStamps = tableG(["subway"], answer.stamps);
+  return takeStaticTable("subwayStops", answer, () => buildStationSet("subwayStops", () => buildSubwayStations(stations, tableStamps), {
+    after: () => paintZoomBand(),
+  }));
+}
+
+function buildSubwayStations(stations, g) {
   const ink = inkColor();
   const paper = paperColor();
   /* THE STATION COMPLEXES, read once from the whole payload, because a hub is a complex and not
@@ -572,7 +612,7 @@ async function loadStations() {
     // Built once and used twice: the popup descriptor below and the A1 station
     // registry both need it, and two copies of a URL template is how the two
     // surfaces would eventually poll different endpoints.
-    const arrivalsUrl = `/api/subway-arrivals/${encodeURIComponent(station.id)}`;
+    const arrivalsUrl = stampedUrl(`/api/subway-arrivals/${encodeURIComponent(station.id)}`, g);
     bindStationPopup(marker, (m) => ({
       station,
       marker: m,
@@ -580,7 +620,7 @@ async function loadStations() {
       url: arrivalsUrl,
       // Prepend any active subway alerts affecting this station above the arrivals.
       render: (s, b) => stationAlertsBlock("subway", s, b) + subwayArrivalsHtml(s, b, complex),
-    })).addTo(stationLayer);
+    }));
     registerStation({
       key: `subway|${station.id}`,
       kind: "subway",
@@ -604,9 +644,8 @@ async function loadStations() {
   /* THE BAND IS REPAINTED NOW THE LABELS EXIST. It was painted once at load, when there were
      no stations and so no way to tell a network with hubs from one whose backend served no
      routes at all. The band's fallback for the second case (helpers.js, LABEL_NO_HUB_ZOOM)
-     can only be decided once the labels are in the DOM, which is here. */
-  paintZoomBand();
-  return true;
+     can only be decided once the labels are in the DOM, which is here: since Release 2,
+     Step 3 the build's `after`, once the swap has put them there. */
 }
 
 
@@ -632,7 +671,7 @@ function applyTrains(data) {
       train._route =
         record._segId === segId && record.latest._route
           ? record.latest._route
-          : computeRouteSlice(train, routeIndex.get(train.route_id));
+          : computeRouteSlice(train, subwayGeometry(train.route_id));
       record._segId = segId;
       record.latest = train;
       // THE LABEL TRACKS THE DATA: a subway train's next stop and direction change on
@@ -653,7 +692,7 @@ function applyTrains(data) {
     } else {
       const newRecord = { routeId: train.route_id, latest: train, fState: {} };
       newRecord._segId = `${train.route_id}|${train.prev_time}|${train.stop_id}`;
-      train._route = computeRouteSlice(train, routeIndex.get(train.route_id));
+      train._route = computeRouteSlice(train, subwayGeometry(train.route_id));
       const fresh = subwaySystemFreshness(train);
       newRecord.marker = labeledMarker(
         trainLatLng(train, subwayGlideAt(train, now), newRecord.fState),

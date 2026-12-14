@@ -26,11 +26,42 @@ const TILE_PNG = Buffer.from(
 
 // Fulfill a route with a JSON body (default 200). Exported so tests can build
 // override handlers (empty feeds, error statuses) without repeating the boilerplate.
-const json = (route, obj, status = 200) =>
-  route.fulfill({ status, contentType: "application/json", body: JSON.stringify(obj) });
+const json = (route, obj, status = 200, headers = undefined) =>
+  route.fulfill({ status, contentType: "application/json", body: JSON.stringify(obj), headers });
+
+/* RELEASE 2, STEP 3: THE STAMPS. Which archives each endpoint's answer names, in the order the
+   backend's header names them (static_archives' keys, plus airtrain). With no stamp set the mock
+   serves exactly what it served before Step 3: no header, no static_generations field, no 409.
+   reload.spec.js sets them to drive every archive's reload through fixtures, which is the only way
+   any but NJ Transit's can be seen to fire before Step 4. */
+const STATIC_ARCHIVES = {
+  subwayRoutes: ["subway"], subwayStops: ["subway"],
+  railroadRoutes: ["railroad_LIRR", "railroad_MNR"], railroadStops: ["railroad_LIRR", "railroad_MNR"],
+  pathRoutes: ["path"], pathStops: ["path"], ferryRoutes: ["ferry"], ferryStops: ["ferry"],
+  njtRoutes: ["njt"], njtStops: ["njt"], airtrain: ["airtrain"],
+};
+const LIVE_ARCHIVES = {
+  subways: ["subway"], subwayArrivals: ["subway"],
+  railroads: ["railroad_LIRR", "railroad_MNR"], railroadArrivals: ["railroad_LIRR", "railroad_MNR"],
+  path: ["path"], pathArrivals: ["path"], ferry: ["ferry"], ferryArrivals: ["ferry"],
+  njt: ["njt"], njtArrivals: ["njt"],
+};
+
+// The stamps a map names, as `X-Static-Generations` writes them, or null where any is missing.
+const stampHeader = (archives, stamps) =>
+  archives.every((a) => stamps[a]) ? archives.map((a) => `${a}=${stamps[a]}`).join(", ") : null;
+// A live body's static_generations: the archives it serves that the rows' map names.
+const rowStamps = (archives, stamps) => {
+  const named = Object.fromEntries(archives.filter((a) => stamps[a]).map((a) => [a, stamps[a]]));
+  return Object.keys(named).length ? named : null;
+};
 
 async function installMocks(page) {
-  const ctx = { counts: {}, overrides: {}, leaks: [] };
+  // stamps: archive -> what a static endpoint names (the server's held generation). rows: archive
+  // -> what a live envelope, a board and a 409 name (the rows' generation). alertStamps: what
+  // /api/alerts names. tables: a static key -> the payload it serves in place of the fixture.
+  // urls: every URL each key was asked by, query included.
+  const ctx = { counts: {}, overrides: {}, leaks: [], stamps: {}, rows: {}, alertStamps: {}, tables: {}, urls: {} };
   // The fetch tracker clock.js settles on (see its header). Here because every hermetic page in
   // the suite comes through here before its first navigation, and an init script registered
   // after page.goto would not see the boot's own fetches.
@@ -70,42 +101,65 @@ async function installMocks(page) {
   const endpoint = (glob, key, makeDefault) =>
     page.route(glob, (route) => {
       bump(key);
+      (ctx.urls[key] ??= []).push(route.request().url());
       const override = ctx.overrides[key];
       if (override) return override(route, fx);
-      return json(route, makeDefault(route));
+      return answer(route, key, ctx.tables[key] ? ctx.tables[key](route, fx) : makeDefault(route));
     });
+
+  // The answer a backend with Step 3 gives: a static table's stamp in its header, the rows' stamp
+  // in a live body, and NJ Transit's board answering a `g` other than its rows' stamp 409.
+  const answer = (route, key, body) => {
+    if (STATIC_ARCHIVES[key]) {
+      const header = stampHeader(STATIC_ARCHIVES[key], ctx.stamps);
+      return json(route, body, 200, header ? { "X-Static-Generations": header } : undefined);
+    }
+    if (key === "njtArrivals" && ctx.rows.njt) {
+      const g = new URL(route.request().url()).searchParams.getAll("g");
+      if (g.length && (g.length !== 1 || g[0] !== ctx.rows.njt)) {
+        return json(route, { detail: "This board's stop id is from an NJ Transit schedule the server no longer serves its departures under." }, 409,
+          { "X-Static-Generations": `njt=${ctx.rows.njt}`, "Cache-Control": "no-store" });
+      }
+    }
+    const archives = LIVE_ARCHIVES[key] ?? (key === "alerts" ? Object.keys(ctx.alertStamps) : null);
+    const named = archives && rowStamps(archives, key === "alerts" ? ctx.alertStamps : ctx.rows);
+    if (named && body && typeof body === "object" && !Array.isArray(body)) body = { ...body, static_generations: named };
+    return json(route, body);
+  };
+  // A static endpoint, matched with or without the `?g=` a reload asks it by.
+  const staticPath = (path) => new RegExp(`/api/${path}(\\?.*)?$`);
 
   await endpoint("**/api/buses", "buses", () => fx.buses());
   await endpoint("**/api/subways", "subways", () => fx.subways());
   await endpoint("**/api/railroads", "railroads", () => fx.railroads());
-  await endpoint("**/api/subway-stops", "subwayStops", () => fx.subwayStops());
-  await endpoint("**/api/subway-routes", "subwayRoutes", () => fx.subwayRoutes());
-  await endpoint("**/api/railroad-stops", "railroadStops", () => fx.railroadStops());
-  await endpoint("**/api/railroad-routes", "railroadRoutes", () => fx.railroadRoutes());
-  await endpoint("**/api/airtrain", "airtrain", () => fx.airtrain());
+  await endpoint(staticPath("subway-stops"), "subwayStops", () => fx.subwayStops());
+  await endpoint(staticPath("subway-routes"), "subwayRoutes", () => fx.subwayRoutes());
+  await endpoint(staticPath("railroad-stops"), "railroadStops", () => fx.railroadStops());
+  await endpoint(staticPath("railroad-routes"), "railroadRoutes", () => fx.railroadRoutes());
+  await endpoint(staticPath("airtrain"), "airtrain", () => fx.airtrain());
   // "**/api/path" is end-anchored, so it cannot swallow path-stops/path-routes.
   await endpoint("**/api/path", "path", () => fx.path());
-  await endpoint("**/api/path-stops", "pathStops", () => fx.pathStops());
-  await endpoint("**/api/path-routes", "pathRoutes", () => fx.pathRoutes());
-  await endpoint("**/api/path-arrivals/**", "pathArrivals", () => fx.pathArrivals());
+  await endpoint(staticPath("path-stops"), "pathStops", () => fx.pathStops());
+  await endpoint(staticPath("path-routes"), "pathRoutes", () => fx.pathRoutes());
+  await endpoint(new RegExp("/api/path-arrivals/[^?]+(\\?.*)?$"), "pathArrivals", () => fx.pathArrivals());
   // "**/api/ferry" is end-anchored, so it cannot swallow ferry-stops/-routes/-arrivals.
   await endpoint("**/api/ferry", "ferry", () => fx.ferry());
-  await endpoint("**/api/ferry-stops", "ferryStops", () => fx.ferryStops());
-  await endpoint("**/api/ferry-routes", "ferryRoutes", () => fx.ferryRoutes());
-  await endpoint("**/api/ferry-arrivals/**", "ferryArrivals", () => fx.ferryArrivals());
+  await endpoint(staticPath("ferry-stops"), "ferryStops", () => fx.ferryStops());
+  await endpoint(staticPath("ferry-routes"), "ferryRoutes", () => fx.ferryRoutes());
+  await endpoint(new RegExp("/api/ferry-arrivals/[^?]+(\\?.*)?$"), "ferryArrivals", () => fx.ferryArrivals());
   // NJ Transit (15c). "**/api/njt-trains" is its own path, so unlike "**/api/path"
   // and "**/api/ferry" there is no bare prefix here that could swallow the others.
   await endpoint("**/api/njt-trains", "njt", () => fx.njt());
-  await endpoint("**/api/njt-stops", "njtStops", () => fx.njtStops());
-  await endpoint("**/api/njt-routes", "njtRoutes", () => fx.njtRoutes());
-  await endpoint("**/api/njt-arrivals/**", "njtArrivals", () => fx.njtArrivals());
+  await endpoint(staticPath("njt-stops"), "njtStops", () => fx.njtStops());
+  await endpoint(staticPath("njt-routes"), "njtRoutes", () => fx.njtRoutes());
+  await endpoint(new RegExp("/api/njt-arrivals/[^?]+(\\?.*)?$"), "njtArrivals", () => fx.njtArrivals());
   await endpoint("**/api/alerts", "alerts", () => fx.alerts());
-  await endpoint("**/api/subway-arrivals/**", "subwayArrivals", () => fx.subwayArrivals());
+  await endpoint(new RegExp("/api/subway-arrivals/[^?]+(\\?.*)?$"), "subwayArrivals", () => fx.subwayArrivals());
   // BY SYSTEM, because the URL names it (/api/railroad-arrivals/{system}/{stop}) and
   // the two railroads' boards now differ in more than their rows: LIRR dates every
   // prediction and Metro-North dates none, so an LIRR board handed the MNR body would
   // be an age-gated board full of undated rows, a world the backend never serves.
-  await endpoint("**/api/railroad-arrivals/**", "railroadArrivals", (route) =>
+  await endpoint(new RegExp("/api/railroad-arrivals/[^?]+(\\?.*)?$"), "railroadArrivals", (route) =>
     new URL(route.request().url()).pathname.split("/")[3] === "LIRR"
       ? fx.railroadArrivalsLirr()
       : fx.railroadArrivals(),
@@ -137,4 +191,4 @@ function latch() {
   return { held, release };
 }
 
-module.exports = { installMocks, json, emptyFeedAt, latch };
+module.exports = { installMocks, json, emptyFeedAt, latch, STATIC_ARCHIVES, LIVE_ARCHIVES };

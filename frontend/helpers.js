@@ -6254,6 +6254,270 @@ function vanishingFocusMessage(kind, label, reason = null) {
   return `${subject} left the feed. Focus moved to the map.`;
 }
 
+/* ==================================================================
+   Release 2, Step 3: the static tables' stamps (the design's 3.7 and 4.7)
+   ==================================================================
+
+   Every static answer names the publication it was built from in a header, and every live
+   answer names the publication its rows were decoded under in `static_generations`. A stamp
+   is the first 16 hexadecimal digits of the publication's content digest, made in one place
+   on the server (static_shared.stamp). The page keeps, per loader, the stamps its own last
+   answer named, refetches a loader's table when a live answer names another, and joins live
+   rows to a table only while the two agree. Saying nothing, on any surface (Q7).
+
+   PURE, every function here, so node asks each rule one row at a time and the page and the
+   witness read one answer. The page's half is systems/shared.js's "static tables" block. */
+
+// The header a stamped static answer names its generations in (backend/cache.py).
+const STATIC_GENERATIONS_HEADER = "X-Static-Generations";
+// A stamp as the server makes it: 16 lowercase hexadecimal digits.
+const STAMP_PATTERN = /^[0-9a-f]{16}$/;
+// Which archive a station-alert system's stations come from: static_archives' keys
+// (backend/static_shared.py), the one vocabulary AlertFeed's stamps use too (ruling 18).
+// The bus has none until Step 4 names the bus index's.
+const ALERT_SYSTEM_ARCHIVES = { subway: "subway", LIRR: "railroad_LIRR", MNR: "railroad_MNR", ferry: "ferry", njt: "njt" };
+
+// `X-Static-Generations: njt=0123456789abcdef, airtrain=...` as { archive: stamp }, or null
+// for an absent, blank or malformed header: a header the page cannot read names nothing, and
+// a table with no stamp is the same as one from before Step 3.
+function parseStaticGenerations(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const stamps = {};
+  for (const part of value.split(",")) {
+    const pair = part.trim().split("=");
+    if (pair.length !== 2 || !pair[0] || !STAMP_PATTERN.test(pair[1])) return null;
+    stamps[pair[0]] = pair[1];
+  }
+  return Object.keys(stamps).length ? stamps : null;
+}
+
+// An envelope's `static_generations`, kept where it names a well-formed stamp and nothing
+// else. An absent or null field, or an archive it does not name, is an archive whose stamp
+// is unchanged (ruling 25), so the empty object is the safe reading of anything malformed.
+function envelopeStamps(raw) {
+  const stamps = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return stamps;
+  for (const [archive, stamp] of Object.entries(raw)) {
+    if (typeof stamp === "string" && STAMP_PATTERN.test(stamp)) stamps[archive] = stamp;
+  }
+  return stamps;
+}
+
+// THE STAMP COMPARISON (6.3): may a live row whose envelope named `envelopeStamp` be joined to
+// a table stamped `tableStamp`, for one archive? Yes when the envelope names no stamp (the
+// archive is unchanged and its joins are made as before Step 3), and otherwise only when the
+// two are the same stamp. A table with no stamp never joins an envelope that names one.
+function stampJoins(tableStamp, envelopeStamp) {
+  if (envelopeStamp == null) return true;
+  return tableStamp != null && tableStamp === envelopeStamp;
+}
+
+// A join that reads several tables (ruling 24: the NJ Transit glide reads the stops and the
+// routes): every table's stamp for `archive` must equal the envelope's. `tables` holds each
+// table's stamps as its own last answer named them ({ archive: stamp }), or null for a table
+// that named none or has not loaded.
+function tablesJoin(tables, archive, envelope) {
+  const named = envelope == null ? null : envelope[archive];
+  return tables.every((stamps) => stampJoins(stamps == null ? null : stamps[archive], named));
+}
+
+// The envelope stamps one loader is asked for, as one string: an envelope stamp is asked for
+// once (ruling 26), and this is what "once" is counted by. An archive the envelope does not
+// name contributes nothing, so a table's own stamp never moves it.
+function staticLoaderKey(archives, live) {
+  return archives.map((archive) => (live && live[archive] != null ? live[archive] : "")).join("-");
+}
+
+// RULINGS 25 AND 26: what one loader does about the stamps live answers named.
+//   loader: { archives, loaded, stamps (its table's, or null), inFlight, askedFor }
+//   live:   { archive: the latest stamp a vehicle envelope, an arrivals envelope or a 409
+//             named }; AlertFeed's stamps are not in it, since they start no reload.
+// A loader that has not taken its first answer is not behind (its boot retry is the request
+// in flight). An archive no live answer names is unchanged. A loader is behind when a named
+// stamp differs from its table's, a table with no stamp included. It asks only once per
+// envelope stamp, and never while a refetch is in flight. `g` is the loader's stamps in the
+// header's order, the envelope's where it names one and the table's otherwise, or null where
+// either is unknown, which asks for the bare URL.
+function staticLoaderDecision(loader, live) {
+  const none = (reason) => ({ refetch: false, reason, g: null, key: null });
+  if (!loader || !loader.loaded) return none("not loaded");
+  const named = loader.archives.filter((archive) => live && live[archive] != null);
+  if (!named.length) return none("unnamed");
+  const table = loader.stamps || {};
+  if (named.every((archive) => table[archive] === live[archive])) return none("current");
+  if (loader.inFlight) return none("in flight");
+  const key = staticLoaderKey(loader.archives, live);
+  if (loader.askedFor === key) return none("asked");
+  const parts = loader.archives.map((archive) => (live[archive] != null ? live[archive] : table[archive] ?? null));
+  return { refetch: true, reason: "behind", g: parts.every((part) => part != null) ? parts.join("-") : null, key };
+}
+
+// Ruling 26: an answer is the server's word on what it holds. The tables take it where its
+// stamps differ from theirs, and an answer naming the stamps they already hold replaces
+// nothing. Before the first answer every usable answer is taken.
+function staticAnswerReplaces(loaded, tableStamps, answerStamps) {
+  if (!loaded) return true;
+  const a = tableStamps || {};
+  const b = answerStamps || {};
+  const archives = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const archive of archives) if (a[archive] !== b[archive]) return true;
+  return false;
+}
+
+// A station URL that carries the stamp of the table its id came from (3.7, 4.7): `?g=` with
+// the table's stamps in its header's order, or the bare URL where the table named none, which
+// the server answers exactly as before Step 3.
+function stampedUrl(url, g) {
+  return g ? `${url}${url.includes("?") ? "&" : "?"}g=${encodeURIComponent(g)}` : url;
+}
+
+// The `g` a table's stamps make, in the order its loader lists its archives, or null where
+// any is missing.
+function tableG(archives, stamps) {
+  if (!stamps) return null;
+  const parts = archives.map((archive) => stamps[archive] ?? null);
+  return parts.every((part) => part != null) ? parts.join("-") : null;
+}
+
+// A registry entry's system: its key up to the first "|" (keys are system-qualified, A1).
+function stationSystemOf(entry) {
+  const key = String((entry && entry.key) ?? "");
+  const cut = key.indexOf("|");
+  return cut < 0 ? key : key.slice(0, cut);
+}
+
+// Which loader's table a registry entry came from, and its archive (Release 2, Step 3), read
+// from the fields every entry already carries, so the registry's shape does not move. AirTrain's
+// stations come from a table no live answer names, so they have none.
+const STATION_TABLES = {
+  subway: { loader: "subwayStops", archive: "subway" },
+  path: { loader: "pathStops", archive: "path" },
+  ferry: { loader: "ferryStops", archive: "ferry" },
+  njt: { loader: "njtStops", archive: "njt" },
+  LIRR: { loader: "railroadStops", archive: "railroad_LIRR" },
+  MNR: { loader: "railroadStops", archive: "railroad_MNR" },
+};
+function stationTableOf(entry) {
+  if (!entry) return null;
+  const key = entry.kind === "railroad" ? entry.system : entry.kind;
+  return Object.hasOwn(STATION_TABLES, key) ? STATION_TABLES[key] : null;
+}
+
+// RULING 28: the same station across a reload. Two entries are the same station when the
+// system matches and either the id and the served name both match, or exactly one station in
+// each table has that served name. NOT THE ID ALONE: in 2026-11-03's renumbering 101 of 172
+// ids named another station, so an id carried across tables is the incident.
+function sameStationEntry(oldEntry, oldEntries, newEntries) {
+  if (!oldEntry) return null;
+  const system = stationSystemOf(oldEntry);
+  const inSystem = (entry) => stationSystemOf(entry) === system;
+  const byBoth = newEntries.find(
+    (entry) => inSystem(entry) && entry.id === oldEntry.id && entry.name === oldEntry.name,
+  );
+  if (byBoth) return byBoth;
+  if (oldEntry.name == null) return null;
+  const named = (entries) => entries.filter((entry) => inSystem(entry) && entry.name === oldEntry.name);
+  const before = named(oldEntries);
+  const after = named(newEntries);
+  return before.length === 1 && after.length === 1 ? after[0] : null;
+}
+
+// RULING 28, THE PANEL'S ROWS: where focus goes when the rows are rebuilt at a reload. The
+// same station's new row, by key, where the new rows have one; otherwise null, which the
+// panel reads as the search box.
+function reloadedRowFocus(focusedKey, oldEntries, newEntries, rowKeys) {
+  if (focusedKey == null) return null;
+  const before = oldEntries.find((entry) => entry.key === focusedKey);
+  // A row this reload did not touch (another loader's) keeps its key.
+  const key = before ? sameStationEntry(before, oldEntries, newEntries)?.key ?? null : focusedKey;
+  return key != null && rowKeys.includes(key) ? key : null;
+}
+
+/* ---- The page's stamps, as the page holds them ------------------------------------------
+
+   STATE, unlike the rules above, and here rather than in systems/shared.js because every
+   surface that joins a live row to a table asks it, the station panel (stations.js) and the
+   boards included, and those are driven in node without systems/shared.js loaded. No DOM, no
+   Leaflet: the fetch, the swap and the reload are systems/shared.js's. */
+
+// loader name -> { name, archives, load, loaded, stamps, inFlight, askedFor }: the stamps
+// its own last answer named (ruling 24, never the stamps its URL asked for), whether it has
+// taken a first answer, and rulings 25 and 26's bookkeeping. `load(g)` runs the loader again
+// for a refetch; a loader with none (AirTrain, which no live answer names) keeps its stamp
+// and is never refetched.
+const staticTables = new Map();
+// archive -> the stamp the latest live answer named: a vehicle envelope, an arrivals envelope
+// or a 409's header (ruling 25). Mutated in place, never reassigned.
+const liveStamps = {};
+// archive -> AlertFeed's stamp (Q24): it gates the alerts join and starts no reload.
+const alertStamps = {};
+// The stamps a render joins against while it runs (withJoinStamps): a board's own envelope's,
+// so a board joins its rows within ITS stamp, not the vehicle poll's.
+let joinStampsOverride = null;
+
+function defineStaticTable(name, archives, load = null) {
+  const table = { name, archives, load, loaded: false, stamps: null, inFlight: false, askedFor: null };
+  staticTables.set(name, table);
+  return table;
+}
+
+// The stamps a loaded table's answer named, or null (not loaded, unknown, or unstamped).
+function staticTableStamps(name) {
+  const table = staticTables.get(name);
+  return table && table.loaded ? table.stamps : null;
+}
+
+function joinStamps() {
+  return joinStampsOverride ?? liveStamps;
+}
+
+// Render with the stamps of one envelope in force (a board's body.static_generations), so its
+// joins are made within its own stamp. Synchronous: every render it wraps returns a string or
+// builds nodes, and nothing awaits inside one.
+function withJoinStamps(raw, render) {
+  const before = joinStampsOverride;
+  joinStampsOverride = envelopeStamps(raw);
+  try {
+    return render();
+  } finally {
+    joinStampsOverride = before;
+  }
+}
+
+// THE JOIN RULE AT A CALL SITE (3.7, 4.7; ruling 24): may a live row of `archive` be joined to
+// these loaders' tables under the stamps in force? A row whose envelope names no stamp joins
+// as before Step 3; otherwise every table's stamp must equal the envelope's, and a row the
+// tables do not hold the stamp of is treated as a miss is today, drawn where the server placed
+// it, until the reload lands.
+function staticJoin(names, archive) {
+  return tablesJoin(names.map(staticTableStamps), archive, joinStamps());
+}
+
+// Q24: the stations table each station-alert system's stations come from.
+const ALERT_SYSTEM_STATIONS = {
+  subway: "subwayStops",
+  LIRR: "railroadStops",
+  MNR: "railroadStops",
+  ferry: "ferryStops",
+  njt: "njtStops",
+};
+
+// Q24 (3.7): are a system's alerts joined to its stations? Only while the page's stamp for its
+// stations equals AlertFeed's, since an alert's stops are the publisher's own ids and an alert
+// on another station misleads where one left off only omits. AlertFeed naming no stamp for the
+// system's archive joins as before Step 3. The banner is not a join and is never gated.
+function stationAlertsJoin(system) {
+  const archive = Object.hasOwn(ALERT_SYSTEM_ARCHIVES, system) ? ALERT_SYSTEM_ARCHIVES[system] : null;
+  if (!archive) return true;
+  return tablesJoin([staticTableStamps(ALERT_SYSTEM_STATIONS[system])], archive, alertStamps);
+}
+
+// AlertFeed's stamps, taken whole from each answer that lands.
+function noteAlertStamps(raw) {
+  for (const archive of Object.keys(alertStamps)) delete alertStamps[archive];
+  Object.assign(alertStamps, envelopeStamps(raw));
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     vanishingFocusPlan,
@@ -6361,5 +6625,12 @@ if (typeof module !== "undefined" && module.exports) {
     boxesOverlap, shiftBox, popupClearingShift, POPUP_CLEAR_GAP,
     clampedAutoPanPadding, popupAutoPanWant, POPUP_AUTOPAN_GAP, POPUP_AUTOPAN_WANT,
     POPUP_OPTIONS,
+    // Release 2, Step 3: the static tables' stamps.
+    STATIC_GENERATIONS_HEADER, STAMP_PATTERN, ALERT_SYSTEM_ARCHIVES, parseStaticGenerations,
+    envelopeStamps, stampJoins, tablesJoin, staticLoaderKey, staticLoaderDecision,
+    staticAnswerReplaces, stampedUrl, tableG, stationSystemOf, sameStationEntry, reloadedRowFocus,
+    STATION_TABLES, stationTableOf,
+    staticTables, liveStamps, alertStamps, defineStaticTable, staticTableStamps, joinStamps,
+    withJoinStamps, staticJoin, ALERT_SYSTEM_STATIONS, stationAlertsJoin, noteAlertStamps,
   };
 }

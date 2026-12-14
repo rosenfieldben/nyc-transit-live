@@ -23,13 +23,36 @@ const railroadRouteNames = new Map();
    nameless route or inventing a name to hold it. */
 const railroadRouteColors = new Map();
 
-async function loadRailroadRoutes() {
+// THE RAILROAD TABLES' STAMPS (Release 2, Step 3): one answer serves both systems, so each
+// table names both archives, and a reload replaces only the systems its answer carries.
+defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadRoutes(g));
+defineStaticTable("railroadStops", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadStations(g));
+const RAILROAD_ARCHIVES = { LIRR: "railroad_LIRR", MNR: "railroad_MNR" };
+
+// The line layers each system's routes drew, replaced as a set at a reload (swapLayerSet).
+const railroadRouteLayers = { LIRR: [], MNR: [] };
+
+// A system's route tables as live rows may join them (Release 2, Step 3): the real ones while
+// the routes table's stamp for the system equals the rows', and none otherwise.
+const RAILROAD_NO_ROUTES = new Map();
+function railroadRoutesJoined(system) {
+  return staticJoin(["railroadRoutes"], RAILROAD_ARCHIVES[system]);
+}
+function railroadRouteName(system, routeId) {
+  return (railroadRoutesJoined(system) ? railroadRouteNames : RAILROAD_NO_ROUTES).get(`${system}|${routeId}`);
+}
+function railroadRouteGeometry(system, routeId) {
+  return (railroadRoutesJoined(system) ? railroadRouteIndex : RAILROAD_NO_ROUTES).get(`${system}|${routeId}`);
+}
+
+async function loadRailroadRoutes(g = null) {
   /* THROUGH fetchRoutesPayload FOR THE FIELD THIS LAYER NEEDS (R-d, shared.js carries the whole
      argument): `color` arrived on this endpoint one branch ago and MR3 draws every branch line
      and every tag from it, so a response cached from before that deploy would paint the entire
      commuter railroad in the neutral grey for up to an hour. One re-read past the HTTP cache,
      then the neutral, which is what railBranchColor returns for a route with no colour anyway. */
-  const routes = await fetchRoutesPayload("/api/railroad-routes", "color");
+  const answer = await fetchStaticAnswer("/api/railroad-routes", { g, field: "color" });
+  const routes = answer ? answer.body : null;
   if (routes == null) return false; // warming 503, or a network error: retry
   // RAILROAD NUANCE: the backend's railroad warmup is lenient PER SYSTEM. It
   // settles "ready" even when one system's static failed to load, and this
@@ -38,7 +61,18 @@ async function loadRailroadRoutes() {
   // the server-side warmup will not revisit, so accepting it and stopping is
   // correct: further frontend retries would just re-read the same cached partial,
   // never a fuller one. Only a fully empty payload means "ask again later".
-  if (!routes.length) return false;
+  if (!Array.isArray(routes) || !routes.length) return false;
+  return takeStaticTable("railroadRoutes", answer, () => buildRailroadRoutes(routes));
+}
+
+// THE NEW SET (ruling 27), per system: the tables and lines of the systems this answer carries,
+// built off the map, then one swap. A system the answer does not carry keeps its own, as the
+// boot accepts a one-system answer as settled.
+function buildRailroadRoutes(routes) {
+  const systems = new Set(routes.map((route) => route.system));
+  const index = new Map();
+  const names = new Map();
+  const colors = new Map();
   // { system, points, branch } per polyline, drawn by railDrawRibbons below.
   const ribbons = [];
   for (const route of routes) {
@@ -49,7 +83,7 @@ async function loadRailroadRoutes() {
     // applyRailroads. THE TWO COLOUR FIELDS ARRIVED WITH claude/railroad-route-colors;
     // this comment said {system, route, name, polylines} until MR3, which is the stale
     // sentence that branch deliberately left for this stage to correct.
-    railroadRouteIndex.set(
+    index.set(
       key,
       route.polylines.map((points) => ({ points, cum: polylineCumLengths(points) })),
     );
@@ -57,16 +91,54 @@ async function loadRailroadRoutes() {
     // station-arrivals popups; only routes with geometry reach here (see the
     // endpoint's KNOWN GAP), which is fine since a geometry-less route has no
     // trains to label either.
-    if (route.name) railroadRouteNames.set(key, route.name);
+    if (route.name) names.set(key, route.name);
     // The agency's own colours, for every route including a nameless one.
-    railroadRouteColors.set(key, { color: route.color ?? null, textColor: route.text_color ?? null });
+    colors.set(key, { color: route.color ?? null, textColor: route.text_color ?? null });
     const branch = railBranchColor(route.color);
     // Collected rather than drawn here, so ONE function owns which renderer each mark lands on
     // for all three rail families (railDrawRibbons, below, and njt.js calls the same one).
     for (const points of route.polylines) ribbons.push({ system: route.system, points, branch });
   }
-  railDrawRibbons(ribbons, railroadLineLayer);
-  return true;
+  const side = (system) => (system === "MNR" ? "MNR" : "LIRR");
+  const staged = {
+    LIRR: stagedLayers((lirr) => railDrawRibbons(ribbons.filter((r) => side(r.system) === "LIRR"), () => lirr)),
+    MNR: stagedLayers((mnr) => railDrawRibbons(ribbons.filter((r) => side(r.system) === "MNR"), () => mnr)),
+  };
+  return {
+    commit() {
+      swapStatic([
+        ...[railroadRouteIndex, railroadRouteNames, railroadRouteColors].map((table, i) => (undo) => {
+          const was = [...table];
+          for (const key of [...table.keys()]) if (systems.has(key.split("|")[0])) table.delete(key);
+          for (const [key, value] of [index, names, colors][i]) table.set(key, value);
+          undo.push(() => {
+            table.clear();
+            for (const [key, value] of was) table.set(key, value);
+          });
+        }),
+        ...[...systems].map((system) => (undo) => {
+          swapLayerSet(railroadLineLayer(system), railroadRouteLayers[side(system)], staged[side(system)], undo);
+        }),
+        (undo) => forgetRailroadGlides(systems, undo),
+      ]);
+    },
+  };
+}
+
+// A reload's new tables reach the trains on the next poll: each record's cached slice and skin,
+// made from the old tables, are dropped so the next apply makes them again.
+function forgetRailroadGlides(systems, undo) {
+  if (!staticReloading("railroadRoutes")) return;
+  for (const record of railroads.values()) {
+    if (!record.latest || !systems.has(record.latest.system)) continue;
+    const was = { segId: record._segId, skin: record.skin };
+    record._segId = null;
+    record.skin = null;
+    undo.push(() => {
+      record._segId = was.segId;
+      record.skin = was.skin;
+    });
+  }
 }
 
 /* THE CASING AND THE LINE, ON TWO PANES (round 4, the panel's finding on N2), which is the only
@@ -158,9 +230,11 @@ function railDrawRibbons(ribbons, layerFor) {
 // railBranchCode and railBranchColor already do.
 function railroadBranch(system, routeId) {
   const key = `${system}|${routeId}`;
-  const paint = railroadRouteColors.get(key) ?? { color: null, textColor: null };
+  // Joined within one stamp (Release 2, Step 3): otherwise a route the table lacks.
+  const colors = railroadRoutesJoined(system) ? railroadRouteColors : RAILROAD_NO_ROUTES;
+  const paint = colors.get(key) ?? { color: null, textColor: null };
   return {
-    code: railBranchCode(system, routeId, railroadRouteNames.get(key) ?? null),
+    code: railBranchCode(system, routeId, railroadRouteName(system, routeId) ?? null),
     color: paint.color,
     textColor: paint.textColor,
   };
@@ -184,19 +258,40 @@ function railroadBranchPaint(system, routeId) {
 }
 
 
-async function loadRailroadStations() {
-  let stations;
-  try {
-    const res = await fetch("/api/railroad-stops", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) return false; // warming 503 (or transient error): retry
-    stations = await res.json();
-  } catch {
-    return false;
-  }
+async function loadRailroadStations(g = null) {
+  const answer = await fetchStaticAnswer("/api/railroad-stops", { g });
+  const stations = answer ? answer.body : null;
+  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
   // Same settled-partial rule as loadRailroadRoutes: a one-system payload is a
   // state the lenient backend warmup will not revisit, so non-empty is success.
   if (!stations.length) return false;
-  for (const station of stations) {
+  const tableStamps = tableG(["railroad_LIRR", "railroad_MNR"], answer.stamps);
+  return takeStaticTable("railroadStops", answer, () => buildRailroadStations(stations, tableStamps));
+}
+
+// THE NEW SET (ruling 27), per system as the routes are: the systems this answer carries are
+// replaced, and a system it does not carry keeps its stations. Each arrivals URL carries the
+// stamp of the table its id came from (3.7).
+function buildRailroadStations(stations, g) {
+  const systems = new Set(stations.map((station) => station.system));
+  const entries = stageStations(() => {
+    for (const station of stations) buildRailroadStation(station, g);
+  });
+  return {
+    commit() {
+      let replaced = null;
+      swapStatic([
+        (undo) => {
+          replaced = replaceStations("railroadStops", entries, undo, (entry) => systems.has(entry.system));
+        },
+      ]);
+      afterStationsReplaced(replaced);
+    },
+  };
+}
+
+function buildRailroadStation(station, g) {
+  {
     /* MR3: THE PAPER SQUARE, so a square always means regional rail and a circle always
        means subway. An L.marker with a 10x10 shape inside a 20x20 box, on stationPane by the
        marker's OWN pane option rather than through a canvas renderer, which is the one thing
@@ -228,9 +323,11 @@ async function loadRailroadStations() {
     // and by the Names toggle. Never the hub class: a hub is a subway transfer station.
     bindRailStationLabel(marker, station.name ?? station.id);
     // Built once, used by the popup descriptor and the A1 registry alike.
-    const arrivalsUrl =
+    const arrivalsUrl = stampedUrl(
       `/api/railroad-arrivals/${encodeURIComponent(station.system)}` +
-      `/${encodeURIComponent(station.id)}`;
+        `/${encodeURIComponent(station.id)}`,
+      g,
+    );
     bindStationPopup(marker, (m) => ({
       station,
       marker: m,
@@ -246,7 +343,7 @@ async function loadRailroadStations() {
           Date.now() / 1000 - (minClockOffset ?? 0),
           // R1: the badge's fill and ink, the agency's own, from the one lookup the tag uses.
           (routeId) => railroadBranchPaint(s.system, routeId),
-          (routeId) => railroadRouteNames.get(`${s.system}|${routeId}`) || null,
+          (routeId) => railroadRouteName(s.system, routeId) || null,
           // MR5: the paper square this station is drawn as, at the title's size.
           popupMarkHtml(markerMarkHtml(m)),
           /* R3: and the branches calling here, in the kicker, as BODY-ONLY tags. The same
@@ -262,11 +359,11 @@ async function loadRailroadStations() {
                 color: branch.color,
                 textColor: branch.textColor,
               }),
-              name: railroadRouteNames.get(`${s.system}|${routeId}`) || branch.code,
+              name: railroadRouteName(s.system, routeId) || branch.code,
             };
           },
         ),
-    })).addTo(railroadStopLayer(station.system));
+    }));
     registerStation({
       // The system is part of the key AND the label: LIRR and Metro-North have
       // independent id spaces that do collide, and a rider searching "Jamaica"
@@ -287,7 +384,7 @@ async function loadRailroadStations() {
       layer: railroadStopLayer(station.system),
       // The railroad renderer resolves route names per system; the panel needs the
       // same resolution so its sentences say "Babylon" rather than "5".
-      nameFor: (routeId) => railroadRouteNames.get(`${station.system}|${routeId}`) || null,
+      nameFor: (routeId) => railroadRouteName(station.system, routeId) || null,
       /* AND ITS COLOURS, WHICH IS RULING R1's PANEL HALF. stationChipStyle used to hash the route
          id for a railroad chip while claiming to use "the SAME color authorities the map markers
          and popups use"; now the railroad joins the colorFor branch the way NJ Transit did, and
@@ -298,7 +395,6 @@ async function loadRailroadStations() {
       colorFor: (routeId) => railroadBranchPaint(station.system, routeId).fill,
     });
   }
-  return true;
 }
 
 
@@ -401,7 +497,7 @@ function railroadGlideAt(train, now = correctedNow()) {
 // that dims its marker (observationCrossed), and a poll that fails re-applies nothing but
 // still sweeps, so the name keeps saying what the popup says.
 function railroadMarkerName(train, now = correctedNow()) {
-  return railroadTrainName(train, railroadRouteNames.get(`${train.system}|${train.route_id}`), railroadPosition(train, now));
+  return railroadTrainName(train, railroadRouteName(train.system, train.route_id), railroadPosition(train, now));
 }
 
 // Why this train is leaving the map, as the vanishing-focus rescue words it (withheldFix):
@@ -416,7 +512,7 @@ function railroadPopup(record) {
   const t = record.latest;
   const now = correctedNow();
   const position = railroadPosition(t, now);
-  const head = railroadHeadParts(t.system, t.route_id, railroadRouteNames.get(`${t.system}|${t.route_id}`));
+  const head = railroadHeadParts(t.system, t.route_id, railroadRouteName(t.system, t.route_id));
   return (
     // Scoped to the train's OWN system (LIRR/MNR) so a numeric route id shared with
     // another mode never leaks in.
@@ -554,7 +650,7 @@ function applyRailroads(data) {
             ? record.latest._route
             : computeRouteSlice(
                 train,
-                railroadRouteIndex.get(`${train.system}|${train.route_id}`),
+                railroadRouteGeometry(train.system, train.route_id),
                 RAILROAD_SLICE_OPTS,
               );
         record._segId = segId;
@@ -603,7 +699,7 @@ function applyRailroads(data) {
         newRecord._segId = `${train.route_id}|${train.prev_time}|${train.stop_id}`;
         train._route = computeRouteSlice(
           train,
-          railroadRouteIndex.get(`${train.system}|${train.route_id}`),
+          railroadRouteGeometry(train.system, train.route_id),
           RAILROAD_SLICE_OPTS,
         );
       }

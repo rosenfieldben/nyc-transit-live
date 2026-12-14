@@ -15,7 +15,13 @@ import njt_auth
 import static_data
 import static_refresh
 import static_shared
-from cache import FEED_RETENTION_MAX_S, FEED_STALE_AFTER_S, OPERATOR_STALE_AFTER_S, _feed_age
+from cache import (
+    FEED_RETENTION_MAX_S,
+    FEED_STALE_AFTER_S,
+    OPERATOR_STALE_AFTER_S,
+    _feed_age,
+    generation_stamp,
+)
 from feeds import (
     FERRY_SYSTEM,
     PATH_SYSTEM,
@@ -99,12 +105,24 @@ async def get_alerts(request: Request, response: Response) -> dict:
                 }
                 for system, health in health_map.items()
             },
+            # Release 2, Step 3 (Q24; "Open at the build" item 22): the stamp of the NJ Transit
+            # generation the server holds as it answers, keyed by archive. The page joins NJ
+            # Transit's alerts to its stations only while its own stamp agrees.
+            "static_generations": _held_generations(request.app.state),
         }
     if entry["error"]:
         raise HTTPException(entry["error"]["status"], entry["error"]["detail"])
     raise HTTPException(
         status_code=503, detail="Alerts cache is warming up; try again in a few seconds."
     )
+
+
+def _held_generations(state: object) -> dict[str, str] | None:
+    """AlertFeed.static_generations: archive to the stamp of the generation the server holds
+    now, NJ Transit's alone until Step 4 names the others; null when it holds none, or when
+    the stamp cannot be made (cache.generation_stamp logs that once per generation)."""
+    held = generation_stamp("/api/alerts", static_refresh.njt_generation(state))
+    return {static_refresh.NJT: held} if held is not None else None
 
 
 @router.get("/api/status", response_model=StatusResponse)

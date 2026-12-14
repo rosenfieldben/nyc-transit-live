@@ -114,11 +114,19 @@ async def client():
 
 
 @pytest.mark.anyio
-async def test_airtrain_endpoint_serves_fixture_and_is_cacheable(client):
-    app_module.app.state.airtrain = airtrain_static.load_airtrain()
+async def test_airtrain_endpoint_serves_fixture_and_is_cacheable(client, monkeypatch):
+    payload, sha256 = airtrain_static.read_airtrain()
+    monkeypatch.setattr(app_module.app.state, "airtrain", payload, raising=False)
+    monkeypatch.setattr(app_module.app.state, "airtrain_read", (payload, sha256), raising=False)
     res = await client.get("/api/airtrain")
     assert res.status_code == 200
-    assert res.headers["cache-control"] == "public, max-age=3600"
+    # Release 2, Step 3: the bare URL revalidates, stamped with the committed file's sha256 as
+    # the process read it (its first 16 hexadecimal digits); the stamped URL keeps the hour.
+    assert res.headers["cache-control"] == "no-cache"
+    stamp = res.headers["x-static-generations"].removeprefix("airtrain=")
+    assert stamp == sha256[:16]
+    stamped = await client.get(f"/api/airtrain?g={stamp}")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
     body = res.json()
     assert len(body["stations"]) == 10
     assert len(body["routes"]) == 3

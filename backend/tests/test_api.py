@@ -5473,13 +5473,15 @@ async def test_njt_stops_503_while_loading(client):
     assert "loading" in res.json()["detail"].lower()
 
 
-async def test_njt_stops_served_with_max_age_when_ready(client):
+async def test_njt_stops_served_revalidated_bare_and_cached_stamped_when_ready(client):
     # Port Jervis stations report MAIN/BERG, which is what the feed says: Port
     # Jervis has no route id of its own (see njt_static.derive_njt_stop_routes).
     njt_generations.install(
         app_module.app.state,
         njt_generations.from_tables(
-            stops=NJT_STOPS, station_routes={"109": ["1"], "112": ["1", "13"]}
+            stops=NJT_STOPS,
+            station_routes={"109": ["1"], "112": ["1", "13"]},
+            content="5eed" * 16,
         ),
     )
     res = await client.get("/api/njt-stops")
@@ -5488,7 +5490,15 @@ async def test_njt_stops_served_with_max_age_when_ready(client):
         {**NJT_STOPS["109"], "routes": ["1"]},
         {**NJT_STOPS["112"], "routes": ["1", "13"]},
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    # RELEASE 2, STEP 3: the bare URL is revalidated (no-cache, a validator, the stamp), and
+    # only the URL that names the generation keeps the hour. Before Step 3 the bare URL was
+    # max-age=3600, so a reload within the hour could take the old table from the cache.
+    assert res.headers["cache-control"] == "no-cache"
+    assert res.headers["x-static-generations"] == "njt=5eed5eed5eed5eed"
+    assert res.headers["etag"].startswith('"5eed5eed5eed5eed.')
+    stamped = await client.get("/api/njt-stops?g=5eed5eed5eed5eed")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
+    assert stamped.content == res.content
     # NO wheelchair KEY. NJ Transit publishes no accessibility data, so the marker
     # must not carry a False a client would read as "not accessible".
     assert "wheelchair" not in res.json()[0]
@@ -5549,12 +5559,18 @@ async def test_njt_routes_503_while_loading(client):
     assert "loading" in res.json()["detail"].lower()
 
 
-async def test_njt_routes_served_with_max_age_when_ready(client):
-    njt_generations.install(app_module.app.state, njt_generations.from_tables(routes=NJT_ROUTES))
+async def test_njt_routes_served_revalidated_bare_and_cached_stamped_when_ready(client):
+    njt_generations.install(
+        app_module.app.state, njt_generations.from_tables(routes=NJT_ROUTES, content="5eed" * 16)
+    )
     res = await client.get("/api/njt-routes")
     assert res.status_code == 200
     assert res.json() == NJT_ROUTES
-    assert "max-age" in res.headers.get("cache-control", "")
+    # Release 2, Step 3: the bare URL revalidates; the stamped URL keeps the hour.
+    assert res.headers["cache-control"] == "no-cache"
+    assert res.headers["x-static-generations"] == "njt=5eed5eed5eed5eed"
+    stamped = await client.get("/api/njt-routes?g=5eed5eed5eed5eed")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
     # NO system KEY, unlike /api/railroad-routes: LIRR and MNR route ids collide
     # with each other and NJ Transit's do not collide with themselves.
     assert "system" not in res.json()[0]
@@ -5572,11 +5588,17 @@ async def test_njt_routes_served_with_max_age_when_ready(client):
 async def test_njt_routes_serve_an_empty_list_when_the_publication_had_no_shapes(client):
     """A 200 with [], not a 503 and not an error: shapes.txt is optional, so a
     publication without it is a ready group with nothing to draw."""
-    njt_generations.install(app_module.app.state, njt_generations.from_tables(routes=[]))
+    njt_generations.install(
+        app_module.app.state, njt_generations.from_tables(routes=[], content="5eed" * 16)
+    )
     res = await client.get("/api/njt-routes")
     assert res.status_code == 200
     assert res.json() == []
-    assert "max-age" in res.headers.get("cache-control", "")
+    # A READY empty list, so it is stamped like any ready answer (Release 2, Step 3), and the
+    # stamped URL keeps the hour, as the bare URL did before Step 3.
+    assert res.headers["x-static-generations"] == "njt=5eed5eed5eed5eed"
+    stamped = await client.get("/api/njt-routes?g=5eed5eed5eed5eed")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
 
 
 async def test_njt_routes_failed_serves_empty_under_no_cache(client):

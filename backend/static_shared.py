@@ -372,6 +372,34 @@ def archive_content_digest(raw: bytes) -> str | None:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
+# How many hexadecimal digits of a digest name a generation to the page (Release 2, Step 3;
+# the design's "Open at the build", item 17).
+STAMP_DIGITS = 16
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def stamp(digest: str) -> str:
+    """The page's stamp for a digest: its first 16 hexadecimal digits, lowercase (Release 2,
+    Step 3; the design's 3.7 and 4.4, "Open at the build" item 17).
+
+    THE ONE PLACE A DIGEST IS SLICED. A generation's stamp is stamp(identity.content);
+    AirTrain's is the stamp of the sha256 of data/airtrain_jfk.json's bytes as the process
+    read them at startup; an ETag's body half is the stamp of the sha256 of the body bytes as
+    sent before compression. Nothing else takes a prefix of a digest, so the stamp a static
+    endpoint's header names, the `g` its stamped URL carries and the `static_generations` an
+    envelope names are one length and one case of one digest.
+
+    Raises ValueError for anything that does not begin with 16 hexadecimal digits, None
+    included: a generation whose `content` could not be read has no stamp, and the caller's
+    fault path (item 30) answers as today's failed arm would rather than inventing one."""
+    if not isinstance(digest, str) or len(digest) < STAMP_DIGITS:
+        raise ValueError("a stamp needs a digest of at least 16 hexadecimal digits")
+    head = digest[:STAMP_DIGITS].lower()
+    if not _HEX_DIGITS.issuperset(head):
+        raise ValueError("a stamp is made of hexadecimal digits only")
+    return head
+
+
 # The zip format's end-of-central-directory record: a four-byte signature, 22 bytes in
 # all, followed by the archive comment it declares. How far back from the last byte
 # zipfile searches for it is the running interpreter's, and is no constant here

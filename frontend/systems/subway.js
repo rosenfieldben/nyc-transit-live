@@ -224,11 +224,15 @@ const routeIndex = new Map(); // route_id -> [{ points, cum }] for interpolation
 // payload, and false otherwise, so retryUntil can keep asking. WHY an empty 200 is not success: while a static group's warmup has
 // FAILED (and is retrying server-side), its endpoints serve [] under Cache-Control
 // no-cache, precisely so a browser will come back and see the healed state; and
-// while it is still LOADING they 503. None of these endpoints has a legitimately
-// empty steady state, so emptiness always means "ask again later". Each attempt
-// stays all-or-nothing (populate only after the full payload parsed), so a retry
-// can never double-add markers or polylines; once a loader returns true it is
-// never called again.
+// while it is still LOADING they 503. Emptiness is treated as "ask again later"
+// everywhere; NJ Transit's routes are the one endpoint where [] can also be a
+// ready steady state (a publication with no shapes.txt), and njt.js says why it
+// retries all the same. Each attempt stays all-or-nothing (populate only after the
+// full payload parsed), so a retry can never double-add markers or polylines.
+// SINCE RELEASE 2, STEP 3 A LOADER THAT RETURNED TRUE CAN RUN AGAIN: a reload
+// (shared.js's reloadStaticIfBehind) calls it with the stamp a live answer named,
+// so a loader keeps no state between runs that its build and swap do not replace
+// as a set (ruling 27).
 // The subway's two tables' stamps (Release 2, Step 3). No server names the subway's until Step 4.
 defineStaticTable("subwayRoutes", ["subway"], (g) => loadRouteLines(g));
 defineStaticTable("subwayStops", ["subway"], (g) => loadStations(g));

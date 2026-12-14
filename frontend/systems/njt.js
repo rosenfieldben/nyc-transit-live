@@ -575,13 +575,19 @@ function applyNjt(data) {
     // serves the train's current position where the glide helpers expect its next
     // station. njtGlideTrain says what that costs when it is skipped; null means
     // this train is drawn where the server put it and does not interpolate.
-    // JOINED WITHIN ONE STAMP (Release 2, Step 3; ruling 24): the glide reads the stops and the
-    // routes, so both tables' stamps must equal the rows'. Otherwise the train is drawn where
-    // the server placed it, as a glide miss is, until the reload lands.
-    const glide = staticJoin(["njtStops", "njtRoutes"], "njt") ? njtGlideTrain(train, njtStopCoords) : null;
+    // JOINED WITHIN ONE STAMP (Release 2, Step 3; ruling 24), EACH JOIN ON THE TABLES IT READS.
+    // The glide's target is a stop, so the glide needs the stops table's stamp to equal the
+    // rows'; otherwise the train is drawn where the server placed it, as a glide miss is, until
+    // the reload lands. The slice along the track reads the stops and the routes, so it needs
+    // both; without it the train glides in a straight line from stop to stop, as it does on
+    // main wherever the routes table is not loaded. Gating the whole glide on both (as first
+    // built) left every train unglided for the life of a publication with no shapes.txt, whose
+    // routes table never loads (the review round's F2).
+    const glide = staticJoin(["njtStops"], "njt") ? njtGlideTrain(train, njtStopCoords) : null;
     if (glide) {
-      glide._route =
-        record && record._segId === segId && record.glide && record.glide._route
+      glide._route = !staticJoin(["njtStops", "njtRoutes"], "njt")
+        ? null
+        : record && record._segId === segId && record.glide && record.glide._route
           ? record.glide._route
           : computeRouteSlice(glide, njtRouteIndex.get(train.route_id), NJT_SLICE_OPTS);
     }

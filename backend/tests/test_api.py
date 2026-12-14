@@ -6,6 +6,7 @@ manually per test and no real MTA endpoint is ever contacted.
 
 import asyncio
 import copy
+import hashlib
 import io
 import itertools
 import json
@@ -2534,6 +2535,17 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
             assert res.json()["railroad_static"] == "ready"
             assert res.json()["path_static"] == "ready"
             assert res.json()["ferry_static"] == "ready"
+            # AIRTRAIN'S PAYLOAD IS PAIRED AT STARTUP WITH THE DIGEST OF THE BYTES IT WAS PARSED
+            # FROM (Release 2, Step 3; the review round's F7), so the lifespan's /api/airtrain is
+            # the stamped answer, its stamp the committed file's. Mutation 31 (the digest paired
+            # with another payload) serves it unstamped.
+            airtrain_file = Path(__file__).resolve().parents[2] / "data" / "airtrain_jfk.json"
+            stamp = static_shared.stamp(hashlib.sha256(airtrain_file.read_bytes()).hexdigest())
+            airtrain = await c.get("/api/airtrain")
+            assert airtrain.status_code == 200
+            assert airtrain.headers["x-static-generations"] == f"airtrain={stamp}"
+            assert airtrain.headers["cache-control"] == "no-cache"
+            assert airtrain.headers["etag"].startswith(f'"{stamp}.')
         tasks = (
             app.state.feed_poll_task,
             app.state.bus_index_task,

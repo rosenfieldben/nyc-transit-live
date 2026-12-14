@@ -1077,7 +1077,10 @@ served as before. Each of the three has two URLs:
 - **the bare URL**, served `Cache-Control: no-cache` with a strong `ETag` made of the stamp
   and a hash of the body as sent, so a reload revalidates (a conditional request answers
   304 with no body) instead of reusing an hour-old table, and a deploy that changes the body
-  of an unchanged publication changes the `ETag`;
+  of an unchanged publication changes the `ETag`. For up to an hour after the deploy that
+  brings this in, a browser that fetched the bare URL in the hour before can still answer a
+  reload from that copy, served `max-age=3600` and unstamped; the page then refetches on its
+  first trains answer, which names a stamp the copy does not;
 - **the stamped URL**, `?g=<stamp>` (the stamps in the header's order, joined by a hyphen),
   served `public, max-age=3600`, since it names one publication for its whole life. A `g`
   naming any other publication, or malformed, is answered with the live one under
@@ -1102,8 +1105,10 @@ stamp, builds the new stations, coordinates, lines and arrivals URLs, and swaps 
 once, saying nothing. An open board moves to the same station's new entry (matched by name
 and system, never by id alone, since a renumbering hands ids to other stations), and one
 whose station is gone closes as the rider's own close does. The page joins nothing across two
-publications: while its tables and a trains answer name different stamps, a train is drawn
-where the server placed it and links no station, and while its tables and `/api/alerts` name
+publications: while its stops table and a trains answer name different stamps, a train is
+drawn where the server placed it and links no station, it follows the track only where its
+routes table names the trains' stamp too (otherwise it glides in a straight line from stop to
+stop, as it always has without route geometry), and while its tables and `/api/alerts` name
 different stamps, NJ Transit's alerts are left off its stations, the banner still carrying them.
 The same reload is built for every archive, and fires for the others once Step 4 names their
 stamps.

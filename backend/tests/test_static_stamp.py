@@ -388,6 +388,27 @@ async def test_the_airtrain_stamp_is_of_the_files_bytes_as_read_at_startup(commi
     assert response.headers["etag"] == '"171f0e1697d8fa44.df4bbbcbaa8fad4d"'
 
 
+async def test_the_stamped_answer_validates_against_the_routes_model_as_fastapi_does(monkeypatch):
+    """The review round's F6. The stamped path serializes through the route's response field,
+    its validation included, so a payload carrying a key the model does not name is served
+    without it, byte for byte the body FastAPI's own path sends. The committed file's
+    `_provenance` never reaches the route (the loader drops it), so only a payload put in its
+    place shows this. Mutation 30 (the validation skipped) serves the extra key."""
+    state = app_module.app.state
+    monkeypatch.setattr(state, "stamped_static_bodies", {}, raising=False)
+    payload, sha256 = airtrain_static.read_airtrain()
+    carrying = {**payload, "_provenance": {"leak": "must not appear in the response"}}
+    monkeypatch.setattr(state, "airtrain", carrying, raising=False)
+    monkeypatch.setattr(state, "airtrain_read", (carrying, sha256), raising=False)
+    response = await get("/api/airtrain")
+    assert response.status_code == 200
+    assert response.headers["x-static-generations"] == f"airtrain={AIRTRAIN_STAMP}", "stamped"
+    assert set(response.json()) == {"stations", "routes"}
+    assert (hashlib.sha256(response.content).hexdigest(), len(response.content)) == FORK_BODIES[
+        "/api/airtrain"
+    ]
+
+
 # ---------------------------------------------------------------------------
 # The bare URL: a 200, then a conditional request's bodiless 304 (item 20)
 # ---------------------------------------------------------------------------
@@ -761,9 +782,10 @@ async def test_the_board_answers_g(rows_world):
         assert stale.status_code == 409, asked
         assert stale.headers["cache-control"] == "no-store"
         assert stale.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+        # The sentence is true whichever side is newer: STAMP_B here is newer than the rows.
         assert stale.json() == {
-            "detail": "This board's stop id is from an NJ Transit schedule the server no "
-            "longer serves its departures under."
+            "detail": "This board's stop id is from an NJ Transit schedule other than the one "
+            "the server's departures were decoded under."
         }
 
 

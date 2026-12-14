@@ -2230,11 +2230,20 @@ function reloadStaticIfBehind(table) {
   // ON retryUntil's OWN BACKOFF, and abandoned the moment the envelope's stamp moves on
   // (ruling 26): the attempt then answers "done" without asking, and the next decision is
   // made against the stamp the envelopes name now.
+  let abandoned = false;
   retryUntil(async () => {
-    if (staticLoaderKey(table.archives, liveStamps) !== decision.key) return true;
+    if (staticLoaderKey(table.archives, liveStamps) !== decision.key) {
+      abandoned = true;
+      return true;
+    }
     return table.load(decision.g);
   }, options).finally(() => {
     table.inFlight = false;
+    // AN ABANDONED ATTEMPT GAVE THE TABLES NO ANSWER, so its stamp was never the server's word
+    // (ruling 26 counts an answer, not an ask) and is asked again if the envelopes name it
+    // again. Were it kept as asked, a late answer that moved liveStamps back for a moment would
+    // leave the tables behind the rows until the next publication (the review round's F3).
+    if (abandoned && table.askedFor === decision.key) table.askedFor = null;
     reloadStaticIfBehind(table);
   });
 }

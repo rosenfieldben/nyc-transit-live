@@ -196,10 +196,13 @@ async def get_njt_trains(request: Request, response: Response) -> dict:
 
 
 # The 409's detail (item 23): a fixed sentence, with no upstream text and nothing of the request
-# in it. The page never prints it.
+# in it. The page never prints it. True whichever side is newer: a tab's table older than the
+# rows, or a page loaded after a swap whose tables are newer than the rows the trains poll last
+# decoded (first built as "no longer serves", which the second case made false; the review
+# round's F11).
 STALE_BOARD_DETAIL = (
-    "This board's stop id is from an NJ Transit schedule the server no longer serves "
-    "its departures under."
+    "This board's stop id is from an NJ Transit schedule other than the one the server's "
+    "departures were decoded under."
 )
 
 

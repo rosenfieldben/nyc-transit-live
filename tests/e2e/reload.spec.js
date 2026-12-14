@@ -524,6 +524,168 @@ test("R2k. a table that cannot be built replaces nothing: the old one stands who
   expect((await drawn(page, "NJT")).keys).toEqual(["NJT|105", "NJT|107", "NJT|109"]);
 });
 
+/* ---------------- the review round's findings, each pinned (6.3's record) ---------------- */
+
+test("R2n. a 409 on a board opened fresh is never printed either, on either surface, and it asks again", async ({ page }) => {
+  // The review round's F4: R2g's 409s all land on a board that already has a body, where main's
+  // own failed-refresh path keeps it too. A board opened fresh has none, and there the 409 branch
+  // is all that stands between the rider and the 409's sentence.
+  const ctx = await boot(page);
+  ctx.overrides.njtStops = (route) => json(route, { detail: "warming" }, 503);
+  ctx.overrides.njtRoutes = (route) => json(route, { detail: "warming" }, 503);
+  ctx.rows.njt = B;
+  ctx.stamps.njt = B;
+  await advance(page, POLL_MS); // the trains poll names B, and the tables cannot follow
+  await settle(page);
+  await watchRegions(page);
+  const asked = (ctx.urls.njtArrivals ?? []).length;
+  await registryOpen(page, "NJT|112");
+  await page.evaluate(() => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|112");
+  });
+  await settle(page);
+  await advance(page, POLL_MS);
+  await settle(page);
+  await advance(page, POLL_MS);
+  await settle(page);
+  const stale = (ctx.urls.njtArrivals ?? []).slice(asked).filter((u) => u.includes(`/112?g=${A}`));
+  expect(stale.length, "both surfaces asked when opened and again on their cadence").toBeGreaterThanOrEqual(4);
+  for (const text of [await popupText(page), (await panel(page)).detail]) {
+    expect(text).toContain("Newark Penn Station");
+    expect(text).not.toMatch(/409|schedule|decoded|no longer|stale|unavailable/);
+  }
+  const texts = await regionTexts(page);
+  for (const id of Object.keys(texts)) {
+    expect(texts[id].filter((text) => /409|schedule|decoded|no longer/.test(text)), `nothing of the 409 in #${id}`).toEqual([]);
+  }
+});
+
+test("R2o. a publication with no shapes: NJ Transit's trains glide on the stops table alone, as on main", async ({ page }) => {
+  // The review round's F2. /api/njt-routes answers a ready [] for a publication with no shapes.txt,
+  // which its loader never takes, so the routes table never loads. The glide's target is a stop:
+  // it joins the stops table alone, and only its slice along the track needs the routes table.
+  const ctx = await installMocks(page);
+  Object.assign(ctx.stamps, STAMPED_A);
+  Object.assign(ctx.rows, STAMPED_A);
+  ctx.overrides.njtRoutes = (route) => json(route, [], 200, { "X-Static-Generations": `njt=${A}` });
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await expect
+    .poll(async () => page.evaluate(() => [...staticTables.values()].filter((t) => t.loaded).length), { timeout: 15_000 })
+    .toBe(10);
+  await settle(page);
+  await advance(page, POLL_MS);
+  await settle(page);
+  const train = () =>
+    page.evaluate(() => {
+      const record = njtTrainRecords.get("NJ_3800");
+      return {
+        routesLoaded: staticTables.get("njtRoutes").loaded,
+        glides: !!record.glide,
+        slice: record.glide ? !!record.glide._route : null,
+      };
+    });
+  expect(await train()).toEqual({ routesLoaded: false, glides: true, slice: false });
+
+  // The routes table lands (a later publication with shapes, the same stamp here): the train
+  // glides along the track, the slice's own join made.
+  delete ctx.overrides.njtRoutes;
+  await advance(page, 60_000);
+  await settle(page);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await train()).toEqual({ routesLoaded: true, glides: true, slice: true });
+
+  // The server moves to B (the same stations, so the train's stop is the same place). The stops
+  // table follows and the routes table cannot: the train glides on the stops, which join, and
+  // never along a route table of another stamp, which does not.
+  ctx.overrides.njtRoutes = (route) => json(route, { detail: "warming" }, 503);
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await page.evaluate(() => [staticTableStamps("njtStops"), staticTableStamps("njtRoutes")])).toEqual([{ njt: B }, { njt: A }]);
+  expect(await train()).toEqual({ routesLoaded: true, glides: true, slice: false });
+});
+
+test("R2p. a refetch abandoned before any answer is asked again when the envelopes name its stamp again", async ({ page }) => {
+  // The review round's F3: an attempt abandoned because a late answer moved the envelope's stamp
+  // back for a moment took no answer, so its stamp is not "asked" (ruling 26 counts answers).
+  const ctx = await boot(page);
+  let refused = 0;
+  ctx.overrides.njtStops = (route, fixtures) => {
+    if (refused === 0 && route.request().url().includes(`g=${B}`)) {
+      refused++;
+      return json(route, { detail: "warming" }, 503);
+    }
+    const body = ctx.tables.njtStops ? ctx.tables.njtStops() : fixtures.njtStops();
+    return json(route, body, 200, { "X-Static-Generations": `njt=${ctx.stamps.njt}` });
+  };
+  renumber(ctx); // the server decodes B
+  await advance(page, POLL_MS); // the trains poll names B: the stations' refetch is refused once
+  await settle(page);
+  const stations = () => page.evaluate(() => JSON.stringify(staticTableStamps("njtStops")));
+  expect(refused).toBe(1);
+  expect(await stations(), "still A, its retry backing off").toBe(JSON.stringify({ njt: A }));
+  // A late answer the server gave before its decode lands now and names A: the retry finds the
+  // stamp moved on and asks nothing.
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), A);
+  await advance(page, 2_000);
+  await settle(page);
+  expect((ctx.urls.njtStops ?? []).filter((u) => u.includes(`g=${B}`)).length, "abandoned, not asked again yet").toBe(1);
+  // The next poll names B again. B was never answered, so it is asked again and the table follows.
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await stations()).toBe(JSON.stringify({ njt: B }));
+  expect((await drawn(page, "NJT")).keys).toEqual(["NJT|105", "NJT|107", "NJT|109"]);
+});
+
+test("R2q. a step of a swap that throws undoes every step before it: the old tables stand whole, then the retry lands", async ({ page }) => {
+  // The review round's F9, ruling 30's other half: R2k's table throws in its build, before any
+  // step runs. Here each NJ Transit swap's last step throws once, after the coordinates, the
+  // registry, the route tables and the lines have each been swapped.
+  const ctx = await boot(page);
+  const before = await drawn(page, "NJT");
+  const tablesNow = () =>
+    page.evaluate(() =>
+      JSON.stringify({
+        coords: [...njtStopCoords].sort(),
+        index: [...njtRouteIndex.keys()].sort(),
+        names: [...njtRouteNames].sort(),
+        ids: stationRegistry.filter((e) => e.key.startsWith("NJT|")).map((e) => [e.key, e.arrivalsUrl]).sort(),
+      }),
+    );
+  const tablesBefore = await tablesNow();
+  await page.evaluate(() => {
+    const real = forgetNjtGlides;
+    const thrown = new Set();
+    window.forgetNjtGlides = (table, undo) => {
+      if (!thrown.has(table)) {
+        thrown.add(table);
+        throw new Error(`a step of ${table}'s swap failed`);
+      }
+      return real(table, undo);
+    };
+  });
+  renumber(ctx);
+  ctx.tables.njtRoutes = () => fx.njtRoutes().map((r) => ({ ...moved(r), name: `${r.name} (renamed)` }));
+  await advance(page, POLL_MS);
+  await settle(page);
+  const during = await drawn(page, "NJT");
+  expect(during).toEqual(before);
+  expect(await tablesNow()).toBe(tablesBefore);
+  // The loader's retry asks again, and the swap that does not throw lands whole.
+  await advance(page, 4 * POLL_MS);
+  await settle(page);
+  const after = await drawn(page, "NJT");
+  expect(after.keys).toEqual(["NJT|105", "NJT|107", "NJT|109"]);
+  expect(after.stamps).toEqual([JSON.stringify({ njt: B }), JSON.stringify({ njt: B })]);
+  expect(await page.evaluate(() => [...njtRouteNames.values()].every((name) => name.endsWith("(renamed)")))).toBe(true);
+});
+
 /* ---------------- Known gaps at merge, pinned as built ---------------- */
 
 test("R2l. AS BUILT (a known gap): while NJ Transit's trains poll fails after a swap, its alerts stay off its stations", async ({ page }) => {

@@ -4770,7 +4770,7 @@ AirTrain file's sha256 (`data/airtrain_jfk.json`, 4.4).
 
 - `backend/static_shared.py`: `stamp`, the one function that makes a stamp (item 17).
 - `backend/cache.py`: `serve_stamped_static`, the two URLs' rule for the stamped endpoints (items 19, 20 and 30). It serializes the body once per generation through the route's own response field, so the bytes are the ones FastAPI sent before. It also makes the strong ETag, compares `If-None-Match` weakly (`etag_matches`) and answers a bodiless 304. `generation_stamp` and `log_stamp_fault_once` hold the fault rule. `_static_endpoint_ready` is unchanged for its ten callers.
-- `backend/routes/njt.py`: `/api/njt-stops` and `/api/njt-routes` are stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry `static_generations`. The board answers its stale `g` (item 23) with a fixed sentence: "This board's stop id is from an NJ Transit schedule the server no longer serves its departures under."
+- `backend/routes/njt.py`: `/api/njt-stops` and `/api/njt-routes` are stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry `static_generations`. The board answers its stale `g` (item 23) with a fixed sentence: "This board's stop id is from an NJ Transit schedule other than the one the server's departures were decoded under." (First built as "... the server no longer serves its departures under.", which is false where the page's tables are newer than the rows; the review round's F11.)
 - `backend/routes/airtrain.py`, `backend/airtrain_static.py`, `backend/main.py`: AirTrain's stamp, the sha256 of the bytes read at startup.
 - `backend/routes/status.py`: `AlertFeed`'s `static_generations` (item 22).
 - `backend/models.py`: the field on `NjtFeed`, `NjtStationArrivals` and `AlertFeed`. A null is left off the wire.
@@ -4794,29 +4794,39 @@ AirTrain file's sha256 (`data/airtrain_jfk.json`, 4.4).
 - `tests/contract/reload.contract.spec.js` C7a, with the simulator's `renumbered` publication and the browser tier's refresh timer compressed to 6 s.
 - The A06 frontend witness, rewritten.
 
+**At the review round (the review fixes commit).** Each fix with its test and the mutant it kills (below).
+
+- `frontend/systems/njt.js`: the glide joins the stops table alone, and its slice along the track joins both NJ Transit tables (F2; choice 13). `reload.spec.js` R2o.
+- `frontend/systems/shared.js`: an attempt abandoned before the tables took any answer leaves its stamp to be asked again (F3; choice 14). `reload.spec.js` R2p. And R2q, a step of a swap that throws, undone (F9).
+- `backend/routes/njt.py`: the 409's sentence, true whichever side is newer (F11).
+- `frontend/systems/subway.js`: the loader-contract comment no longer says a loader is never called again (F10).
+- Tests for reaches the round found short: `reload.spec.js` R2n, a fresh open's 409 on either surface (F4); `test_the_stamped_answer_validates_against_the_routes_model_as_fastapi_does` (F6); the lifespan smoke test asking `/api/airtrain` (F7); two same-station cases in `helpers.test.js` (F8).
+
 #### The gates, at the fork point and on each commit
 
 Every tier was run locally under `CI=1`, each port killed by port first.
 
-| Gate | `fa45da7` | `6442471` (backend) | `3d29625` (page) | `3c455a0` (contract) | the documents commit |
-| --- | --- | --- | --- | --- | --- |
-| ruff, ruff format, contract lint, mypy (31 files) | clean | clean | clean | clean | clean |
-| pytest | 3434 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped |
-| node | 446 | 446 | 454 | 454 | 454 |
-| 2026-09-05 harness | `15 passed: 4 VERIFIED, 2 PARTLY, 0 REFUTED, 8 FIXED, 1 MEASURED` | the same | the same | the same | the same |
-| 2026-10-12 harness | `13 passed: 6 VERIFIED, 0 PARTLY, 0 REFUTED, 7 FIXED` | the same | `13 passed: 5 VERIFIED, 1 PARTLY, 0 REFUTED, 7 FIXED` | the same as `3d29625` | the same as `3d29625` |
-| A06 frontend witness alone | exit 0, VERIFIED | exit 0, VERIFIED | exit 0, PARTLY | exit 0, PARTLY | exit 0, PARTLY |
-| e2e | 385 passed | 385 passed | 405 passed | 405 passed | 405 passed |
-| contract API | 45 passed, 2 failed | 45 passed, 2 failed | 46 passed, 1 failed | 46 passed, 1 failed | 45 passed, 2 failed |
-| contract e2e | 5 passed | 5 passed | 5 passed | 6 passed (C7a added) | 6 passed |
+| Gate | `fa45da7` | `6442471` (backend) | `3d29625` (page) | `3c455a0` (contract) | `2a15b44` (documents) | the review fixes commit |
+| --- | --- | --- | --- | --- | --- | --- |
+| ruff, ruff format, contract lint, mypy (31 files) | clean | clean | clean | clean | clean | clean |
+| pytest | 3434 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3531 passed, 1 skipped | 3532 passed, 1 skipped |
+| node | 446 | 446 | 454 | 454 | 454 | 454 |
+| 2026-09-05 harness | `15 passed: 4 VERIFIED, 2 PARTLY, 0 REFUTED, 8 FIXED, 1 MEASURED` | the same | the same | the same | the same | the same |
+| 2026-10-12 harness | `13 passed: 6 VERIFIED, 0 PARTLY, 0 REFUTED, 7 FIXED` | the same | `13 passed: 5 VERIFIED, 1 PARTLY, 0 REFUTED, 7 FIXED` | the same as `3d29625` | the same as `3d29625` | the same as `3d29625` |
+| A06 frontend witness alone | exit 0, VERIFIED | exit 0, VERIFIED | exit 0, PARTLY | exit 0, PARTLY | exit 0, PARTLY | exit 0, PARTLY |
+| e2e | 385 passed | 385 passed | 405 passed | 405 passed | 405 passed | 409 passed (R2n to R2q added) |
+| contract API | 45 passed, 2 failed | 45 passed, 2 failed | 46 passed, 1 failed | 46 passed, 1 failed | 45 passed, 2 failed | 45 passed, 2 failed |
+| contract e2e | 5 passed | 5 passed | 5 passed | 6 passed (C7a added) | 6 passed | 6 passed, on its second run (below) |
 
 The contract API tier's failures are the known local ones, which fail at `fa45da7` too and vary from run to run:
 
 - `test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines`, on every run.
 - `test_most_subway_groups_down_reaches_healthz`, at the fork and on the documents commit.
-- `test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines`, at `6442471` and `3c455a0`.
+- `test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines`, at `6442471`, `3c455a0` and the review fixes commit.
 
 Commit `3d29625`'s gate ran with 401 e2e tests. R2j to R2m were then added and the whole e2e tier was run again on the committed tree: 405 passed.
+
+On the review fixes commit the contract browser tier's first run failed C7a, and not in the reload: the page's first load took 120.2 s of the test's 150 s, its load event held by map tiles from `tile.openstreetmap.org` that hung for 60 to 120 s each (the trace's network log), and the time ran out while the spec restored the publication; the swap took 7.9 s and the page followed in 7.0 s. The tiles answered in 0.07 s a minute later, and the tier was run again on the same tree: 6 passed.
 
 #### The witness's two runs
 
@@ -4864,6 +4874,43 @@ Each mutant was run at `3c455a0` in a scratch worktree of its own, never in the 
 | 23 | Alerts spoken again when they return (the memo cleared while the stamps differ) | R2h |
 | 24 | Item 30's guard removed | `test_a_generation_with_no_readable_content_is_served_unstamped` |
 
+The review round's fixes added thirteen more, each run the same way on the review fixes commit's code (its tree before these documents' cells were filled; the code is the same). Every one is killed. Mutant 7r is mutant 7 on the code as fixed, since its line moved.
+
+| # | Mutant | Killed by |
+| --- | --- | --- |
+| 7r | The glide joining across stamps, on the code as fixed (its stops gate removed) | the witness (trains glided across stamps); R2i |
+| 25 | The glide gated on both NJ Transit tables again (F2) | R2o (no glide while the routes table is unloaded) |
+| 26 | The slice along the track joined across stamps (F2) | R2o (a slice along a routes table of another stamp). The witness survives: its world swaps both tables together |
+| 27 | An abandoned attempt's stamp kept as asked (F3) | R2p |
+| 28 | The popup's 409 branch removed (F4) | R2n (the sentence printed in the popup) |
+| 29 | The panel's 409 branch removed (F4) | R2n (the sentence printed and spoken in the panel) |
+| 30 | The stamped path's validation skipped (F6) | `test_the_stamped_answer_validates_against_the_routes_model_as_fastapi_does` |
+| 31 | The lifespan's digest paired with another payload (F7) | `test_lifespan_starts_polls_and_shuts_down_cleanly` (served unstamped) |
+| 32 | The old table's count of a name not checked (F8) | `helpers.test.js` (item 28) |
+| 33 | `swapStatic`'s undo loop removed (F9) | R2q |
+| 34 | The 409's sentence as first built (F11) | `test_the_board_answers_g` |
+| 35 | Every join refused, `staticJoin` always false (F5) | `helpers.test.js` (Q24); R2g, R2o. The witness survives (F5) |
+| 36 | Every station-alert join refused (F5) | `helpers.test.js` (Q24); R2h, R2l, R2m. The witness survives (F5) |
+
+#### The review round
+
+The `adversarial-review` workflow ran on `2a15b44` over `fa45da7...2a15b44` (5,276 changed lines): five finders (silent failure, removed behaviour, boundary and type, test vacuity, operator reality), a triage, one verifier of its own and three batched, each agent in a worktree of its own at that commit. It found 18 candidates; triage merged 6 as duplicates of others, and of the 12 it judged, 11 were confirmed and 1 refuted. Each is sorted under the standard this step merges on (the brief's section 9). The verifier of F1 ran a scratch Playwright spec on the e2e port, which its brief forbade; no gate of this branch was running then.
+
+| # | The finding | Sorted | Why | Done |
+| --- | --- | --- | --- | --- |
+| F1 | High. A page whose NJ Transit tables are newer than the server's rows gets a 409 on every board, and a board opened fresh, in the popup or the panel, shows "Loading arrivals…" for as long as the rows trail; the glide and the route names are off as long | **Holds the merge**: the page showing fewer boards than `main` | `main` answers the same board 200 with that station's kept rows, less those departed, and the feed's line. The state needs a promotion while the trains poll has decoded nothing usable for one timer period (Q21's bound, 6 h, `static_refresh.py`'s `held_unjudged_since`), and lasts one poll at most for a page that loads between a swap and the next decode (ruling 26's case). Under a renumbering `main`'s board in that state is another station's | Not fixed. Rulings 26 and 28 build it as written (a fresh open's prior state is its loading line), and each fix changes a ruling: 28 (a fresh open's 409 shown as a failed open), 19 (a `g` naming the rows' generation answered with that generation, which the server still holds while the rows trail), or the standard (an exception disclosed as Q24's is). Recorded under Known gaps, owed by this branch before its merge, for Claude's ruling |
+| F2 | Medium. The glide was gated on both NJ Transit tables, so a publication with no shapes.txt, whose routes table never loads, left every train unglided for its life, and every boot left them so until the routes table landed | **Holds the merge**: riders worse off than `main`, which glides on the stops alone | The glide's target is a stop; only its slice along the track reads the routes | Fixed (choice 13). R2o; mutants 25 and 26 |
+| F3 | Medium. An attempt abandoned because a late answer moved the envelope's stamp back kept that stamp as asked, so the tables could stay behind the rows until the next publication | **Holds the merge**: riders worse off than `main` (boards 409, no glide, alerts off), in a rare race | Ruling 26 counts an answer, and an abandoned attempt took none | Fixed (choice 14). R2p; mutant 27 |
+| F4 | Low, plausible. Nothing pinned the 409 branches on a fresh open: R2g's 409s land on boards with a body, which `main`'s failed-refresh path keeps too | Does not hold: a test's reach | | Fixed, since its mutants survived every tier: R2n; mutants 28 and 29 |
+| F5 | Low. The A06 witness has no positive control for its two across-stamps counts: a page whose joins always refuse passes both | Does not hold: a test's reach | Its mutants are killed elsewhere: every join refused by R2o, every station-alert join refused by R2h (mutants 35 and 36) | The witness's own control recorded under Known gaps, owed to Step 4, which rewrites the witness |
+| F6 | Low. No test reached the stamped path's validation, the step that strips a key the model does not name | Does not hold: a test's reach | AirTrain's loader drops the file's `_provenance`, so no served body changed | Fixed: `test_the_stamped_answer_validates_against_the_routes_model_as_fastapi_does`; mutant 30 |
+| F7 | Low. No test pinned the lifespan's pairing of AirTrain's payload with its digest | Does not hold: a test's reach | | Fixed: the lifespan smoke test asks `/api/airtrain`; mutant 31 |
+| F8 | Low. The same-station rule's count of a name in the old table was untested | Does not hold: a test's reach | | Fixed: two cases in `helpers.test.js`; mutant 32 |
+| F9 | Low. No test ran `swapStatic`'s undo: R2k's table throws in its build, before any step | Does not hold: a test's reach | | Fixed: R2q; mutant 33 |
+| F10 | Low. `subway.js`'s loader-contract comment said a loader that returned true is never called again | Does not hold: a comment's words | | Fixed: the comment. Words, so no mutant |
+| F11 | Low. The 409's sentence, "no longer serves", is false where the page's tables are newer than the rows | Does not hold: words the page never prints | | Fixed: the sentence, its literal pinned by `test_the_board_answers_g`; mutant 34 |
+| F12 | Refuted. The README says a reload revalidates `/api/njt-stops`, and for up to an hour after the deploy a browser can answer a reload from `fa45da7`'s `max-age=3600` copy | Does not hold: the README's words | The page names no stamp until its first trains answer, which starts the refetch (choice 5) | A sentence in the README, and an item on the day-one list |
+
 #### Choices made where the prompt is silent
 
 1. **A null stamp is left off the wire.** `static_generations` is omitted rather than served null. Why: the served golden `q10_first_poll_boards.json`, whose NJ Transit board has no decoded rows, would otherwise gain a null key and move. The page reads an absent field and a null one alike.
@@ -4875,9 +4922,12 @@ Each mutant was run at `3c455a0` in a scratch worktree of its own, never in the 
 7. **The ETag is `"<g>.<body>"`**, the stamps as in `g` and 16 hexadecimal digits of the body's sha256, joined by a full stop.
 8. **The witness swaps NJ Transit's generation at 20 minutes, not at 360 s.** It keeps its old record's restart into a changed publication between 60 and 360 s. The swaps come at 20 minutes, rows at 40, and at 13 h 30 min, rows at 13 h 32 min. Why: each loader has taken its first answer before the first swap, and a second page can load at 30 minutes, after the swap and before the rows (item 26's case), inside the hour.
 9. **The witness reads the backend's policy from the real app.** A contained Python probe (`-I -B`, hermetic) reads the backend's cache headers, stamps and stale answer, rather than restating them.
-10. **A board's joins are made under its own envelope's stamp.** Between a board's answer and the table's reload, a route can read as its code where `main` names it, for at most one poll.
+10. **A board's joins are made under its own envelope's stamp.** Between a board's answer and the table's reload, a route can read as its code where `main` names it, for at most one poll. (Amended at the review round, F1: one poll where the tables trail the rows. Where they are newer than the rows it lasts as long as the rows trail, which is F1's state, held for Claude's ruling.)
 11. **The browser contract tier runs with `NJT_REFRESH_PERIOD_S=6` for every spec.** The other specs leave the publication as it is, so their checks read `unchanged` on the pollers' token.
 12. **The moved popup's axe scan is held to its scan before the swap** (Known gaps at merge). The panel's moved station takes the full gate, with `incomplete` findings included.
+13. **Each join on the tables it reads (ruling 24, at the review round's F2).** The glide's target is a stop, so the glide needs the stops table's stamp to equal the rows'. Its slice along the track reads the routes as well and needs both. Without the slice a train glides in a straight line from stop to stop, as on `main` wherever the routes table is not loaded.
+14. **An abandoned refetch leaves its stamp unasked (ruling 26, at the review round's F3).** Ruling 26 counts an answer: an attempt abandoned before the tables took any answer leaves its stamp to be asked again if the envelopes name it again.
+15. **The 409's sentence (item 23, at the review round's F11)** is "This board's stop id is from an NJ Transit schedule other than the one the server's departures were decoded under.", true whichever side is newer. The page never prints it.
 
 #### Known gaps at merge
 
@@ -4885,6 +4935,7 @@ Every gap known at merge, each with the branch that owes it and the case that is
 
 | Gap | Owed by | First test |
 | --- | --- | --- |
+| **HOLDS THE MERGE. A page whose NJ Transit tables are newer than the server's rows shows "Loading arrivals…" on a board opened fresh, in the popup or the panel, for as long as the rows trail** (the review round's F1). Every board is answered 409, and the glide and route names are off as long; on `main` the same board shows that station's kept rows and the feed's line. It needs a promotion while the trains poll has decoded nothing usable for one timer period (Q21's bound), or lasts one poll for a page loaded between a swap and the next decode | this branch, before its merge, on Claude's ruling (the review round's row for F1 names three ways) | `reload.spec.js`: the server's tables on B and its rows on A, a page loaded then, `NJT|105` opened by its marker and by `selectStation`; after three polls each surface shows the ruled state and never the loading line |
 | **Every reload path but NJ Transit's is pinned against fixtures only**, until a server names those archives' stamps | Step 4 | `reload.spec.js` R1 for the subway, LIRR, Metro-North, PATH and the ferry. The witness's nine loaders then flip from "no stamp named, unchanged by rule" |
 | **While NJ Transit's trains poll fails after a swap, its alerts stay off its stations for as long as the outage lasts.** The page's tables follow the rows' generation and `AlertFeed` names the newer one; the banner still carries the alerts. This is Q24's window, longer than "until the reload lands". Pinned as built, not fixed here (the brief) | a later branch that re-rules Q24's join | `reload.spec.js` R2l: five minutes of the outage, the alerts off and the tables on A, then back with the rows |
 | **After each swap, alerts can stay off NJ Transit's stations until the next 60 s alerts poll names the new stamp** | the same later branch | `reload.spec.js` R2m |
@@ -4892,6 +4943,7 @@ Every gap known at merge, each with the branch that owes it and the case that is
 | **The stamp names the publication and not the build**, so the stamped URL can serve an older build's body for up to an hour after a deploy (3.7) | accepted (3.7) | `test_two_builds_of_one_archive_whose_bodies_differ_have_two_etags_and_one_stamp` |
 | **An NJ Transit station popup has axe `incomplete` findings on `main`**: colour contrast axe cannot decide on its kicker's rail route tags. So the moved popup is held to "no violation, and no incomplete finding beyond its scan before the swap" rather than to none | a branch for the popup kicker's contrast | `a11y.spec.js` A1r's scan before the swap |
 | **What Railway's edge does to the validator is unmeasured** until day one | this step's watch | a conditional GET through the edge, answered 304 or recorded as it is |
+| **The A06 witness has no positive control for its two across-stamps counts**: a page whose joins always refuse passes both (the review round's F5). Its two mutants are killed by `reload.spec.js` R2o and R2h | Step 4, which rewrites the witness's other loaders | the witness's own check that NJ Transit's trains glide and its alerts join while the stamps agree |
 
 ### 6.4 Step 4: the other five archives and the bus index, with F06/A05's per-component retry
 

@@ -117,7 +117,7 @@ async function installMocks(page) {
     if (key === "njtArrivals" && ctx.rows.njt) {
       const g = new URL(route.request().url()).searchParams.getAll("g");
       if (g.length && (g.length !== 1 || g[0] !== ctx.rows.njt)) {
-        return json(route, { detail: "This board's stop id is from an NJ Transit schedule the server no longer serves its departures under." }, 409,
+        return json(route, { detail: "This board's stop id is from an NJ Transit schedule other than the one the server's departures were decoded under." }, 409,
           { "X-Static-Generations": `njt=${ctx.rows.njt}`, "Cache-Control": "no-store" });
       }
     }

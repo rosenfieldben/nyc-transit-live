@@ -4929,6 +4929,12 @@ test("Step 3: RULING 28: the same station is the system and the id and name, or 
   assert.equal(stamps.sameStationEntry(twins[0], twins, [e("NJT|5", "Union"), e("NJT|7", "Union")]).key, "NJT|5");
   assert.equal(stamps.sameStationEntry(twins[0], twins, [e("NJT|8", "Union"), e("NJT|7", "Union")]), null,
     "two of a name in either table and neither id: no match");
+  // Two of a name before and one after is no match either: the one left may be the other twin's
+  // (the review round's F8; the guard on the old table's count is what stops the board moving).
+  assert.equal(stamps.sameStationEntry(twins[1], twins, [e("NJT|9", "Union")]), null,
+    "two of a name before, one after, neither id: no match");
+  // And one before, two after, the same.
+  assert.equal(stamps.sameStationEntry(e("NJT|4", "Union"), [e("NJT|4", "Union")], [e("NJT|8", "Union"), e("NJT|7", "Union")]), null);
   // The system must match.
   assert.equal(stamps.sameStationEntry(e("NJT|12", "Jamaica"), [e("NJT|12", "Jamaica")], [e("LIRR|12", "Jamaica")]), null);
   // The panel's focused row follows the same rule, and lands on the search box (null) where there is none.

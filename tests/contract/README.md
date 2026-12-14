@@ -154,6 +154,16 @@ a pytest scenario can watch a window expire; the browser tier's claims are about
 markers that are still on the map AND dimmed, and a 20s cap would drop them before
 the 25s threshold could dim them. Nothing in the browser tier asserts the cap.
 
+And it compresses one more (Release 2, Step 3): `NJT_REFRESH_PERIOD_S` is 6, so
+NJ Transit's refresh worker checks the simulator's publication every six seconds.
+`reload.contract.spec.js` "C7a" republishes NJ Transit with Newark Penn renumbered
+(the simulator's `renumbered` publication, which only NJ Transit serves, its trips
+calling at the new id), and a page open since before the swap must follow it: no
+marker for the gone id, the panel's station moved to the new one, and every board
+asked with `?g=`. Every other spec leaves the publication as it is, so each of
+those checks reads `unchanged` on the pollers' token and mints nothing; C7a puts
+the publication back and waits for the backend and the page to take it back.
+
 ## Deliberately NOT here
 
 - **C4's orphan and overlap invariants.** They are properties of a static dataset,

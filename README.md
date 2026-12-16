@@ -1082,17 +1082,27 @@ served as before. Each of the three has two URLs:
   reload from that copy, served `max-age=3600` and unstamped; the page then refetches on its
   first trains answer, which names a stamp the copy does not;
 - **the stamped URL**, `?g=<stamp>` (the stamps in the header's order, joined by a hyphen),
-  served `public, max-age=3600`, since it names one publication for its whole life. A `g`
-  naming any other publication, or malformed, is answered with the live one under
-  `no-cache`, its stamp in the header; `g` is never echoed. The stamp names the publication
-  and not the build, so for up to an hour after a deploy that changes a payload, a stamped
-  URL can serve the older body, as every static URL could before.
+  served `public, max-age=3600`, since it names one publication for its whole life. On
+  `/api/njt-stops` and `/api/njt-routes`, a `g` naming the publication the trains' rows were
+  decoded under, while a newer one is live, is answered with that publication's table, its
+  own stamp in the header and its own `ETag`, under `no-cache` (a conditional request for it
+  answers 304): the server still holds it, and a page whose tables are newer than the rows
+  (one loaded between a swap and the next decode, or after a promotion while the trains poll
+  decoded nothing) takes the rows' tables and opens their boards. Only the live publication's
+  stamped URL keeps the hour. A `g` naming any other publication, or malformed, is answered
+  with the live one under `no-cache`, its stamp in the header, and once the rows move on the
+  old publication's `g` is one of these; `g` is never echoed. The stamp names the
+  publication and not the build, so for up to an hour after a deploy that changes a payload,
+  a stamped URL can serve the older body, as every static URL could before.
 
 A loading endpoint is still a 503 and a failed or unconfigured one still `[]` under
 `no-cache`, neither stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry
 `static_generations` (`{"njt": "<stamp>"}`), the stamp of the publication their rows were
-decoded under, and `/api/alerts` the stamp of the publication the server holds; a stamp
-that is not there is left off. A board asked with a `g` other than its rows' stamp answers
+decoded under, and `/api/alerts` the stamp of the publication the server held when NJ
+Transit's alerts were last fetched successfully, so alerts fetched before a swap keep the
+stamp they were fetched under, through failed polls too, and are never joined to the new
+tables; a stamp that is not there (no successful fetch yet, or none held at it) is left
+off. A board asked with a `g` other than its rows' stamp answers
 **409** (`no-store`, the rows' stamp in its header, a fixed sentence), never the departures
 of whichever station the id names now; a board asked with no `g` is answered as before, so a
 tab still running the page from before the deploy behaves as it did. If a stamp, a

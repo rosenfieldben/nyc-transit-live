@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
 import static_refresh
 from cache import (
     STATIC_GENERATIONS_HEADER,
+    RowsGeneration,
     _require_filled_cache,
     _serve_cached,
     _static_endpoint_ready,
@@ -88,10 +90,28 @@ async def get_njt_stops(request: Request, response: Response) -> Response | list
         # and no validator.
         _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading.")
         return []
-    stops = generation.stops
-    station_routes = generation.station_routes
+    # THE STAMP (Release 2, Step 3): the bare URL under no-cache with an ETag, the stamped
+    # URL under max-age; the same JSON bytes as before for the same generation (cache.py).
+    # The `g` of the generation the trains' rows were decoded under is answered with that
+    # generation while the rows trail the live one (item 32).
+    return serve_stamped_static(
+        request,
+        response,
+        endpoint="/api/njt-stops",
+        source=generation,
+        digests=((_NJT_SYSTEM, generation.identity.content),),
+        content=_stations_of(generation),
+        rows=_rows_generation(app.state, _stations_of),
+    )
+
+
+def _stations_of(generation) -> Callable[[], list[dict]]:
+    """/api/njt-stops' payload for one generation, as the route built it before Step 3, read
+    from the generation when it is made."""
 
     def stations() -> list[dict]:
+        stops = generation.stops
+        station_routes = generation.station_routes
         # Merge the routes-per-station index (H5) onto each stop dict without mutating
         # the cached app.state stops. Each station carries the route ids its trips run
         # under, which is what the feed says: Port Jervis's came back as MAIN and BERG
@@ -100,16 +120,29 @@ async def get_njt_stops(request: Request, response: Response) -> Response | list
         # njt_static.derive_njt_stop_routes, whose docstring the fixture refresh revisits).
         return [{**stop, "routes": station_routes.get(sid, [])} for sid, stop in stops.items()]
 
-    # THE STAMP (Release 2, Step 3): the bare URL under no-cache with an ETag, the stamped
-    # URL under max-age; the same JSON bytes as before for the same generation (cache.py).
-    return serve_stamped_static(
-        request,
-        response,
-        endpoint="/api/njt-stops",
-        source=generation,
-        digests=((_NJT_SYSTEM, generation.identity.content),),
-        content=stations,
-    )
+    return stations
+
+
+def _routes_of(generation) -> Callable[[], list[dict]]:
+    """/api/njt-routes' payload for one generation, as the route built it before Step 3, read
+    from the generation when it is made."""
+    return lambda: generation.routes
+
+
+def _rows_generation(state: object, content_of) -> RowsGeneration | None:
+    """The generation the trains' rows were decoded under (app.state.njt_rows_generation), as
+    a stamped endpoint answers it (Release 2, Step 3; "Open at the build" item 32), or None
+    where none is held. The process holds it for as long as the rows were decoded under it,
+    so a page whose tables are newer than the rows can take the rows' tables and open their
+    boards; serve_stamped_static answers it only for its own `g`, and only where it is not
+    the live generation."""
+    rows = getattr(state, "njt_rows_generation", None)
+    if rows is None:
+        return None
+    # Read defensively: a generation whose `content` cannot be read has no stamp, and its `g`
+    # is then never asked for (cache._rows_answer logs the fault once, item 30).
+    digest = getattr(getattr(rows, "identity", None), "content", None)
+    return RowsGeneration(source=rows, digests=((_NJT_SYSTEM, digest),), content=content_of(rows))
 
 
 @router.get("/api/njt-routes", response_model=list[NjtRoute])
@@ -149,14 +182,15 @@ async def get_njt_routes(request: Request, response: Response) -> Response | lis
         # As before this step for every state but ready ("Open at the build" item 21).
         _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading.")
         return []
-    routes = generation.routes
+    # As /api/njt-stops: the rows' generation answered for its own `g` (item 32).
     return serve_stamped_static(
         request,
         response,
         endpoint="/api/njt-routes",
         source=generation,
         digests=((_NJT_SYSTEM, generation.identity.content),),
-        content=lambda: routes,
+        content=_routes_of(generation),
+        rows=_rows_generation(app.state, _routes_of),
     )
 
 

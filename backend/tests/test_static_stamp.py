@@ -16,7 +16,8 @@ under test:
   - `g`: live, a generation no longer held, malformed (each with its Cache-Control), and never
     reflected;
   - the arrivals board's 409, and the order of its checks;
-  - AlertFeed's stamp across a swap;
+  - the rows' generation answered for its own `g` while the rows trail the live one (item 32);
+  - AlertFeed's stamp, as of each system's last successful fetch, across a swap (item 36);
   - a swap held at the trains poll's await: no response pairs rows of one generation with the
     stamp of the other;
   - item 30's fault: an endpoint answers 200 unstamped under no-cache, logged once.
@@ -45,6 +46,7 @@ import njt_static
 import pollers
 import static_refresh
 import static_shared
+from feeds import AlertsFetch, AllAlertFeedsFailed
 from feeds import njt as njt_feed
 
 pytestmark = pytest.mark.anyio
@@ -831,15 +833,229 @@ async def test_the_never_filled_503_comes_before_g(rows_world):
     assert (await get(f"/api/njt-arrivals/105?g={STAMP_B}")).status_code == 503
 
 
-async def test_alerts_name_the_generation_the_server_holds_across_a_swap(rows_world):
-    """Q24 (item 22): AlertFeed names the generation the server HOLDS as it answers, not the
-    rows', so across a swap it moves before the trains do. None held: no key at all."""
-    app_module.app.state.alerts_cache.update(alerts=[], fetched_at=TU_NOW, health={})
-    assert (await get("/api/alerts")).json()["static_generations"] == {"njt": STAMP_A}
+# ---------------------------------------------------------------------------
+# The rows' generation, answered for its own `g` while the rows trail (item 32)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+async def test_the_rows_g_is_the_rows_generation_while_the_rows_trail(rows_world, path):
+    """Item 32 (F1's ruling). Rows decoded under A, B promoted: the `g` of A, the generation the
+    rows were decoded under, is answered with A's tables, A's stamp in the header, A's own ETag
+    and no-cache, and a bodiless 304 for A's ETag. The bare URL and B's `g` answer exactly as
+    before in that world, and a board asked with A's `g` is A's. Once the next decode moves the
+    rows to B, A's `g` is any other `g`: B under no-cache. Mutations 37 to 42 fail here."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    while_a = await get(path)  # A live and the rows' own: what A's tables are, as served
+    assert while_a.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert while_a.headers["etag"].startswith('"a1a1a1a1a1a1a1a1.')
+    static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    assert app_module.app.state.njt_rows_generation is a
+
+    rows = await get(f"{path}?g={STAMP_A}")
+    assert rows.status_code == 200
+    assert rows.headers["cache-control"] == "no-cache"
+    assert rows.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert rows.headers["etag"] == while_a.headers["etag"]
+    assert rows.content == while_a.content
+    revalidated = await get(f"{path}?g={STAMP_A}", **{"if-none-match": while_a.headers["etag"]})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
+    assert revalidated.headers["cache-control"] == "no-cache"
+    assert revalidated.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert revalidated.headers["etag"] == while_a.headers["etag"]
+
+    # The bare URL and the live `g` are unchanged in that world: B's, each under its rule.
+    bare = await get(path)
+    live = await get(f"{path}?g={STAMP_B}")
+    for response, cache_control in ((bare, "no-cache"), (live, "public, max-age=3600")):
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == cache_control
+        assert response.headers["x-static-generations"] == "njt=b2b2b2b2b2b2b2b2"
+        assert response.headers["etag"].startswith('"b2b2b2b2b2b2b2b2.')
+    assert bare.headers["etag"] == live.headers["etag"] != while_a.headers["etag"]
+    # The bare URL's validator is B's alone: A's is answered in full.
+    assert (await get(path, **{"if-none-match": while_a.headers["etag"]})).status_code == 200
+    if path == "/api/njt-stops":
+        # B gave A's ids other names (_generation_b): the two bodies differ in what a rider reads.
+        assert bare.content != while_a.content
+        assert {s["id"]: s["name"] for s in rows.json()}["105"] == a.stops["105"]["name"]
+        assert {s["id"]: s["name"] for s in bare.json()}["105"] != a.stops["105"]["name"]
+
+    # A board asked with the rows' `g` is the rows' generation's board.
+    board = await get(f"/api/njt-arrivals/105?g={STAMP_A}")
+    assert board.status_code == 200
+    assert board.json()["stop_name"] == a.stops["105"]["name"]
+    assert board.json()["static_generations"] == {"njt": STAMP_A}
+
+    # The next decode moves the rows to B: A's `g` is now any other `g`, B under no-cache.
+    await pollers._refresh_njt(app_module.app, None)
+    moved_on = await get(f"{path}?g={STAMP_A}")
+    assert moved_on.status_code == 200
+    assert moved_on.headers["cache-control"] == "no-cache"
+    assert moved_on.headers["x-static-generations"] == "njt=b2b2b2b2b2b2b2b2"
+    assert moved_on.headers["etag"] == bare.headers["etag"]
+    assert moved_on.content == bare.content
+
+
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+async def test_one_stamp_held_twice_is_the_live_ones(rows_world, path):
+    """Where the rows' generation and the live one carry one stamp (a republication of the same
+    bytes), the request is the live one's: its body, under public, max-age=3600."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    again = njt_static.NjtGeneration(**{**vars(_generation_b(a)), "identity": a.identity})
+    static_refresh.assign_njt(app_module.app, again, now=TU_NOW)
+    assert app_module.app.state.njt_rows_generation is a
+    response = await get(f"{path}?g={STAMP_A}")
+    assert response.headers["cache-control"] == "public, max-age=3600"
+    assert response.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert response.content == (await get(path)).content
+    if path == "/api/njt-stops":
+        assert {s["id"]: s["name"] for s in response.json()}["105"] == again.stops["105"]["name"]
+
+
+async def test_alternating_requests_make_two_bodies_per_endpoint(rows_world, monkeypatch):
+    """The body and ETag are made once per generation per endpoint with both in play: six
+    requests alternating between the rows' `g` and the bare URL make two bodies per endpoint,
+    and an answer made for a generation no longer held is dropped once the rows move on.
+    Mutation 43 (the body remade on each alternation) makes six."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    made = []
+    real = cache._make_stamped_body
+
+    def counting(*args, **kwargs):
+        made.append(args[0].url.path)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cache, "_make_stamped_body", counting)
+    for path in ("/api/njt-stops", "/api/njt-routes"):
+        for query in (f"?g={STAMP_A}", "", f"?g={STAMP_A}", "", f"?g={STAMP_A}", ""):
+            assert (await get(path + query)).status_code == 200
+    assert sorted(made) == ["/api/njt-routes"] * 2 + ["/api/njt-stops"] * 2
+    bodies = app_module.app.state.stamped_static_bodies
+    assert {path: len(held) for path, held in bodies.items()} == {
+        "/api/njt-stops": 2,
+        "/api/njt-routes": 2,
+    }
+    await pollers._refresh_njt(app_module.app, None)
+    for path in ("/api/njt-stops", "/api/njt-routes"):
+        assert (await get(path)).status_code == 200
+    assert {path: len(held) for path, held in bodies.items()} == {
+        "/api/njt-stops": 1,
+        "/api/njt-routes": 1,
+    }
+    assert len(made) == 4
+
+
+# ---------------------------------------------------------------------------
+# AlertFeed's stamp: the generation held at each system's last successful fetch (item 36)
+# ---------------------------------------------------------------------------
+
+NJT_ALERT = {
+    "id": "njt-penn-platforms",
+    "system": "njt",
+    "header": "Platforms closed",
+    "description": None,
+    "effect": "NO_SERVICE",
+    "cause": "MAINTENANCE",
+    "routes": [],
+    "stops": ["105"],
+    "starts_at": None,
+    "ends_at": None,
+}
+
+
+@pytest.fixture
+def alerts_world(rows_world, monkeypatch):
+    """The real alerts poll over a stubbed fetch, NJ Transit configured (dummy credentials, the
+    fetch stubbed, so nothing is sent), each poll's outcome queued: a set of failed systems, or
+    "all" for a poll in which every feed failed."""
+    monkeypatch.setenv(njt_auth.USERNAME_VAR, "stamp-test-user")
+    monkeypatch.setenv(njt_auth.PASSWORD_VAR, "stamp-test-password")
+    # Refilled in place: rows_world patched app.state.alerts_cache already, and a second patch of
+    # one app.state attribute breaks its teardown under pytest 9.2.
+    entry = app_module.app.state.alerts_cache
+    entry.clear()
+    entry.update(app_module._fresh_alerts_entry())
+    assert "njt" in entry["health"]
+    outcomes: list = []
+
+    async def fetch(_client):
+        failed = outcomes.pop(0)
+        if failed == "all":
+            raise AllAlertFeedsFailed({system: "upstream 502" for system in ("njt", "subway")})
+        return AlertsFetch(
+            alerts=[] if "njt" in failed else [dict(NJT_ALERT)],
+            suppressed=0,
+            failed={system: "upstream 502" for system in failed},
+            served_empty=[],
+            headers={},
+        )
+
+    monkeypatch.setattr(app_module, "fetch_service_alerts", fetch)
+
+    async def poll(failed) -> dict:
+        outcomes.append(failed)
+        await pollers._refresh_alerts(app_module.app, None)
+        return (await get("/api/alerts")).json()
+
+    return poll
+
+
+async def test_alerts_name_the_generation_held_at_their_last_successful_fetch(
+    rows_world, alerts_world
+):
+    """Item 36. AlertFeed names, for NJ Transit, the stamp of the generation the server held when
+    its alerts were last fetched successfully, never the one held as it answers: across a swap
+    between two alert polls it stays A until the next successful NJ Transit fetch; a poll in
+    which every feed failed, and one in which another system alone succeeded, leave it with the
+    alerts kept; the next success moves it. Mutations 51 to 53 fail here."""
+    poll = alerts_world
+    first = await poll(set())
+    assert first["static_generations"] == {"njt": STAMP_A}
+    assert [alert["id"] for alert in first["alerts"]] == ["njt-penn-platforms"]
+
     static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
-    assert (await get("/api/alerts")).json()["static_generations"] == {"njt": STAMP_B}
-    app_module.app.state.static = {}
+    between = await get("/api/alerts")
+    assert between.json()["static_generations"] == {"njt": STAMP_A}
+
+    outage = await poll("all")
+    assert outage["static_generations"] == {"njt": STAMP_A}
+    assert [alert["id"] for alert in outage["alerts"]] == ["njt-penn-platforms"]
+
+    others_only = await poll({"njt"})
+    assert others_only["static_generations"] == {"njt": STAMP_A}
+    assert [alert["id"] for alert in others_only["alerts"]] == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in others_only["alerts"]] == ["retained"]
+
+    moved = await poll(set())
+    assert moved["static_generations"] == {"njt": STAMP_B}
+
+
+async def test_alerts_name_no_stamp_before_a_fetch_or_where_none_was_held(
+    rows_world, alerts_world, monkeypatch
+):
+    """Left off where no successful NJ Transit fetch has landed, and where none was held at the
+    last one; and left as it was by the retention cap."""
+    poll = alerts_world
+    entry = app_module.app.state.alerts_cache
+    entry.update(alerts=[], fetched_at=TU_NOW)
     assert "static_generations" not in (await get("/api/alerts")).json()
+    assert (await poll({"njt"})).get("static_generations") is None
+    assert (await poll(set()))["static_generations"] == {"njt": STAMP_A}
+    # Past the retention cap with NJ Transit failing: its kept alerts drop, its stamp stays.
+    later = TU_NOW + pollers.ALERT_RETENTION_MAX_S + 60
+    await poll({"njt"})
+    monkeypatch.setattr(app_module.time, "time", lambda: later)
+    capped = await poll({"njt"})
+    assert capped["alerts"] == []
+    assert capped["static_generations"] == {"njt": STAMP_A}
+    app_module.app.state.static = {}
+    assert "static_generations" not in await poll(set())
 
 
 async def test_a_swap_held_at_the_trains_polls_await_pairs_no_rows_with_the_others_stamp(

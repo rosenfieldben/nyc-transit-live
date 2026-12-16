@@ -37,10 +37,12 @@ from cache import (
     _sanitize_detail,
     _sanitize_upstream,
     fresh_alert_health,
+    generation_stamp,
 )
 from feeds import (
     ALERT_RETENTION_MAX_S,
     FERRY_SYSTEM,
+    NJT_ALERT_SYSTEM,
     NJT_ALERTS_SERVED_EMPTY_DETAIL,
     PATH_SYSTEM,
     RAILROAD_FEED_URLS,
@@ -1796,6 +1798,36 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
         headers=fetched.headers,
     )
     entry.update(fetched_at=now, error=None, suppressed=fetched.suppressed)
+    _note_alert_generations(app.state, entry, fetched.failed)
+
+
+# The alert systems whose stations come from a stamped archive, each with that archive
+# (Release 2, Step 3; the design's "Open at the build" item 36): NJ Transit's alone until
+# Step 4 names the others' generations.
+STAMPED_ALERT_ARCHIVES = {NJT_ALERT_SYSTEM: static_refresh.NJT}
+
+
+def _note_alert_generations(state: object, entry: dict, failed: Mapping[str, str]) -> None:
+    """AlertFeed's stamps, as of each system's last successful fetch (item 36).
+
+    For each system whose stations come from a stamped archive, the stamp of the generation
+    the server holds now, in the same synchronous block as the alerts this poll fetched for
+    it, so the stamp names the alerts it was fetched with. A system that failed this poll,
+    one whose alerts are retained, and the retention cap leave its stamp as it was: the alerts
+    kept are the ones the stamp was taken with. A system not polled (no credentials) is left
+    alone, and a fetch that lands while no generation is held, or whose stamp cannot be made,
+    leaves it off. /api/alerts names these, never the generation held as it answers, which
+    would relabel alerts fetched before a swap with the new stamp and join them to the new
+    tables: one station's closure on another, where a swap renumbers stops."""
+    stamps = entry.setdefault("static_generations", {})
+    for system, archive in STAMPED_ALERT_ARCHIVES.items():
+        if system not in entry["health"] or system in failed:
+            continue
+        held = generation_stamp("/api/alerts", static_refresh.njt_generation(state))
+        if held is None:
+            stamps.pop(archive, None)
+        else:
+            stamps[archive] = held
 
 
 async def _poll_alerts(app: FastAPI) -> None:

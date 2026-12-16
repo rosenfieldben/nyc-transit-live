@@ -13,6 +13,7 @@
 const { test, expect } = require("@playwright/test");
 
 const { APP_PORT, SIM_PORT } = require("./playwright.contract.config.js").metadata;
+const { openMap, takeUnexpectedHosts, expectNoUnexpectedHosts } = require("./open_map.js");
 const SIM = `http://127.0.0.1:${SIM_PORT}`;
 const APP = `http://127.0.0.1:${APP_PORT}`;
 const PAGE = "/?contract=1";
@@ -26,6 +27,11 @@ const simState = async (request) => (await request.get(`${SIM}/__control`)).json
 const njtContent = async (request) =>
   ((await (await request.get(`${APP}/api/status`)).json()).static_archives.njt || {}).generation?.content ?? null;
 const pageStamp = (page) => page.evaluate(() => (staticTableStamps("njtStops") || {}).njt ?? null);
+
+// The hosts the page reached for, asserted after the test's own restore (its finally).
+test.afterEach(() => {
+  expectNoUnexpectedHosts(takeUnexpectedHosts());
+});
 
 test("C7a. a page open since before NJ Transit's swap follows it: no gone id, the renumbered board by its new id, every board stamped", async ({
   page,
@@ -42,7 +48,9 @@ test("C7a. a page open since before NJ Transit's swap follows it: no gone id, th
   const stampBefore = before.slice(0, 16);
 
   try {
-    await page.goto(PAGE);
+    // Through openMap, as every spec of the tier opens: its default-deny rule aborts the tiles, and
+    // domcontentloaded waits on none of them (open_map.js).
+    await openMap(page, PAGE);
     await expect.poll(() => pageStamp(page), { timeout: 60_000 }).toBe(stampBefore);
     const stampedAt = Date.now();
     // A rider's board on Newark Penn, by the id the page's table holds (112), asked on its cadence.

@@ -4864,11 +4864,11 @@ test("Step 3: RULING 25: which loader is behind", () => {
   const loader = (over = {}) => ({ archives: ["njt"], loaded: true, stamps: { njt: A }, inFlight: false, askedFor: null, ...over });
   const asked = (l, live) => stamps.staticLoaderDecision(l, live);
   assert.equal(asked(loader(), { njt: A }).refetch, false, "current");
-  assert.deepEqual(asked(loader(), { njt: B }), { refetch: true, reason: "behind", g: B, key: B });
+  assert.deepEqual(asked(loader(), { njt: B }), { refetch: true, reason: "behind", g: B, key: B, forget: false });
   assert.equal(asked(loader(), {}).refetch, false, "an archive no live answer names is unchanged");
   assert.equal(asked(loader(), { subway: B }).refetch, false, "another archive's stamp starts nothing");
   assert.equal(asked(loader({ loaded: false }), { njt: B }).refetch, false, "not loaded: its boot retry is in flight");
-  assert.deepEqual(asked(loader({ stamps: null }), { njt: B }), { refetch: true, reason: "behind", g: B, key: B },
+  assert.deepEqual(asked(loader({ stamps: null }), { njt: B }), { refetch: true, reason: "behind", g: B, key: B, forget: false },
     "a table with no stamp where the envelope names one");
   // A table AHEAD of the rows is behind by the same rule, and asks once (ruling 26's Why).
   assert.equal(asked(loader({ stamps: { njt: C } }), { njt: B }).refetch, true);
@@ -4897,7 +4897,7 @@ test("Step 3: RULING 26: one request per loader per envelope stamp, never two in
 test("Step 3: the railroad's two archives: g names both in the header's order, the key the envelope's alone", () => {
   const l = { archives: ["railroad_LIRR", "railroad_MNR"], loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B }, inFlight: false, askedFor: null };
   const d = stamps.staticLoaderDecision(l, { railroad_LIRR: C });
-  assert.deepEqual(d, { refetch: true, reason: "behind", g: `${C}-${B}`, key: `${C}-` });
+  assert.deepEqual(d, { refetch: true, reason: "behind", g: `${C}-${B}`, key: `${C}-`, forget: false });
   // A table that names neither stamp is asked by the bare URL.
   assert.equal(stamps.staticLoaderDecision({ ...l, stamps: null }, { railroad_LIRR: C }).g, null);
   assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A, railroad_MNR: B }), `${A}-${B}`);
@@ -4965,4 +4965,79 @@ test("Step 3: Q24: a system's alerts join its stations only while AlertFeed's st
   assert.deepEqual(stamps.stationTableOf({ kind: "railroad", system: "MNR" }), { loader: "railroadStops", archive: "railroad_MNR" });
   assert.equal(stamps.stationTableOf({ kind: "airtrain" }), null, "no live answer names AirTrain");
   stamps.staticTables.delete("njtStops");
+});
+
+test("Step 3: ITEM 33: a vehicle row is joined under its own envelope's stamp, and nothing a board or a 409 names", () => {
+  const t = stamps.defineStaticTable("njtStops", ["njt"]);
+  t.loaded = true;
+  t.stamps = { njt: A };
+  try {
+    // The trains' envelope named A, and its rows were applied: they join A's table.
+    stamps.noteRowsStamps("njt", { njt: A });
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), true);
+    // A board's envelope or a 409 names B: the reload trigger moves (noteLiveStamps does exactly
+    // this assignment), the rows on screen do not, and once the table is B they join nothing.
+    Object.assign(stamps.liveStamps, { njt: B });
+    assert.deepEqual({ ...stamps.rowsStamps }, { njt: A }, "the trigger moved, the rows' stamp did not");
+    t.stamps = { njt: B };
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), false, "A's rows against B's table");
+    // A failed poll applies nothing, so the kept rows keep A; only B's rows, applied, move it.
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), false);
+    stamps.noteRowsStamps("njt", { njt: B });
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), true, "B's rows, B's table");
+    // One source per archive: another source's rows leave NJ Transit's stamp alone, and a source
+    // whose envelope names none joins as before Step 3, for its own archives only.
+    stamps.noteRowsStamps("subways", { subway: C });
+    assert.deepEqual({ ...stamps.rowsStamps }, { njt: B, subway: C });
+    stamps.noteRowsStamps("subways", null);
+    assert.deepEqual({ ...stamps.rowsStamps }, { njt: B });
+    stamps.noteRowsStamps("njt", null);
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), true, "an envelope naming no stamp joins as before Step 3");
+    // A drawn link carries its table's stamp for its key's archive, and opens only while the table holds it.
+    t.stamps = { njt: A };
+    const penn = { key: "NJT|105", kind: "njt" };
+    assert.equal(stamps.stationLinkStamp(penn), A);
+    assert.equal(stamps.stationLinkOpens(A, stamps.stationLinkStamp(penn)), true);
+    t.stamps = { njt: B };
+    assert.equal(stamps.stationLinkOpens(A, stamps.stationLinkStamp(penn)), false, "a link drawn before the swap opens nothing");
+    assert.equal(stamps.stationLinkOpens(null, stamps.stationLinkStamp(penn)), false, "nor one drawn from an unstamped table");
+    t.stamps = null;
+    assert.equal(stamps.stationLinkStamp(penn), null);
+    assert.equal(stamps.stationLinkOpens(null, null), true, "an unstamped table's link, as before Step 3");
+    assert.equal(stamps.stationLinkOpens(undefined, null), true);
+    assert.equal(stamps.stationLinkStamp({ key: "AT|1", kind: "airtrain" }), null);
+  } finally {
+    stamps.staticTables.delete("njtStops");
+    for (const source of ["njt", "subways"]) stamps.noteRowsStamps(source, null);
+    delete stamps.liveStamps.njt;
+  }
+});
+
+test("Step 3: ITEM 34: the asked memory lasts while the mismatch it was asked under lasts, and ends when the stamps agree", () => {
+  const l = { archives: ["njt"], loaded: true, stamps: { njt: B }, inFlight: false, askedFor: null };
+  // Tables B, rows A: A is asked for once, and answered B (the server's word).
+  const first = stamps.staticLoaderDecision(l, { njt: A });
+  assert.equal(first.refetch, true);
+  assert.equal(first.forget, false);
+  l.askedFor = first.key;
+  // A continuous mismatch asks once: nothing more however many polls name A, and nothing forgotten.
+  for (let poll = 0; poll < 40; poll++) {
+    const d = stamps.staticLoaderDecision(l, { njt: A });
+    assert.deepEqual([d.refetch, d.reason, d.forget], [false, "asked", false]);
+  }
+  // The rows move to B and the two agree: the memory is cleared.
+  const agree = stamps.staticLoaderDecision(l, { njt: B });
+  assert.deepEqual([agree.refetch, agree.reason, agree.forget], [false, "current", true]);
+  l.askedFor = null;
+  // The server restored to exactly A: the rows name A again, and A is asked for again.
+  const again = stamps.staticLoaderDecision(l, { njt: A });
+  assert.deepEqual([again.refetch, again.g, again.forget], [true, A, false]);
+  // Nothing is forgotten where nothing agreed: not loaded, unnamed, in flight.
+  assert.equal(stamps.staticLoaderDecision({ ...l, loaded: false }, { njt: B }).forget, false);
+  assert.equal(stamps.staticLoaderDecision(l, {}).forget, false);
+  assert.equal(stamps.staticLoaderDecision({ ...l, inFlight: true }, { njt: A }).forget, false);
+  // The railroad's two archives agree only when every named one does.
+  const r = { archives: ["railroad_LIRR", "railroad_MNR"], loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B }, inFlight: false, askedFor: `${C}-` };
+  assert.equal(stamps.staticLoaderDecision(r, { railroad_LIRR: A, railroad_MNR: C }).forget, false);
+  assert.equal(stamps.staticLoaderDecision(r, { railroad_LIRR: A, railroad_MNR: B }).forget, true);
 });

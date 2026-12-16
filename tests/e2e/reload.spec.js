@@ -10,9 +10,9 @@
    others is driven here through fixtures that name a stamp and change it (mock.js's ctx.stamps,
    ctx.rows and ctx.tables). */
 const { test, expect } = require("@playwright/test");
-const { installMocks, json } = require("./mock");
+const { installMocks, json, latch } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, freeze, settle } = require("./clock");
+const { advance, freeze, settle, settleHolding } = require("./clock");
 
 const A = "a1a1a1a1a1a1a1a1";
 const B = "b2b2b2b2b2b2b2b2";
@@ -684,6 +684,294 @@ test("R2q. a step of a swap that throws undoes every step before it: the old tab
   expect(after.keys).toEqual(["NJT|105", "NJT|107", "NJT|109"]);
   expect(after.stamps).toEqual([JSON.stringify({ njt: B }), JSON.stringify({ njt: B })]);
   expect(await page.evaluate(() => [...njtRouteNames.values()].every((name) => name.endsWith("(renamed)")))).toBe(true);
+});
+
+/* ---------------- the correction round's items, each pinned (6.3's record) ---------------- */
+
+// A page booted onto a server whose NJ Transit tables and rows are on different stamps: `setup` runs
+// on the mock's context before the page loads, after every archive is stamped A. `held` is the
+// number of fetches the setup holds out once the page has booted (settleHolding).
+async function bootInto(page, setup, { held = 0 } = {}) {
+  const ctx = await installMocks(page);
+  Object.assign(ctx.stamps, STAMPED_A);
+  Object.assign(ctx.rows, STAMPED_A);
+  setup(ctx);
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await expect
+    .poll(async () => page.evaluate(() => [...staticTables.values()].filter((t) => t.loaded).length), { timeout: 15_000 })
+    .toBe(11);
+  if (held) await settleHolding(page, { fetches: held });
+  else await settle(page);
+  return ctx;
+}
+
+const LOADING = /Loading arrivals/;
+const njtStamps = (page) => page.evaluate(() => [staticTableStamps("njtStops"), staticTableStamps("njtRoutes")]);
+
+test("R2r. item 32 (F1): a page whose tables are newer than the rows takes the rows' tables, and both surfaces show the board", async ({ page }) => {
+  // F1's first test (6.3's Known gaps, now fixed): the server's tables on B, its rows on A, a page
+  // loaded then. The mock answers by item 32: A's `g` is answered with A's tables. The stations'
+  // answer for A's `g` is held until the rider has opened New York Penn under the table the page
+  // loaded, B's, so the boards are asked under B first (and answered 409, as in F1).
+  const gate = latch();
+  const ctx = await bootInto(
+    page,
+    (c) => {
+      c.tables.njtStops = () => NJT_RENUMBERED();
+      c.stamps.njt = B;
+      c.rowsTables.njtStops = async (route, fixtures) => {
+        await gate.held;
+        return fixtures.njtStops();
+      };
+    },
+    { held: 1 },
+  );
+  expect((await njtStamps(page))[0]).toEqual({ njt: B });
+  // New York Penn, by its marker and by selectStation, opened under the table the page loaded.
+  await page.evaluate(() => {
+    stationRegistry.find((e) => e.key === "NJT|105").marker.openPopup();
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|105");
+  });
+  await settleHolding(page, { fetches: 1 });
+  expect((ctx.urls.njtArrivals ?? []).filter((u) => u.includes(`/105?g=${B}`)).length, "both boards asked under B").toBe(2);
+  gate.release();
+  await settle(page);
+  for (let poll = 0; poll < 3; poll++) {
+    await advance(page, POLL_MS);
+    await settle(page);
+  }
+  expect(await njtStamps(page)).toEqual([{ njt: A }, { njt: A }]);
+  expect((ctx.urls.njtStops ?? []).filter((u) => u.includes(`g=${A}`)).length, "one request for the rows' stamp").toBe(1);
+  for (const text of [await popupText(page), (await panel(page)).detail]) {
+    expect(text).toContain("New York Penn Station");
+    expect(text).toContain("Northeast Corridor");
+    expect(text).not.toMatch(LOADING);
+  }
+  expect((await panel(page)).key).toBe("NJT|109");
+
+  // The rows move to B: the page follows, and both surfaces with it.
+  ctx.rows.njt = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
+  expect((await drawn(page, "NJT")).keys).toEqual(["NJT|105", "NJT|107", "NJT|109"]);
+  expect((await panel(page)).key).toBe("NJT|105");
+  for (const text of [await popupText(page), (await panel(page)).detail]) {
+    expect(text).toContain("New York Penn Station");
+    expect(text).toContain("Northeast Corridor");
+    expect(text).not.toMatch(LOADING);
+  }
+});
+
+// ITEM 33's world: B exchanges stop ids 12 and 112 and moves every station north, so a key carried
+// across tables names the other station and a coordinate names its table.
+const NJT_EXCHANGED = () =>
+  fx.njtStops().map((s) => ({ ...moved(s), id: s.id === "12" ? "112" : s.id === "112" ? "12" : s.id }));
+
+test("R2s. item 33: a board's 409 moves the tables and not the trains' joins: no link, no glide and no press across stamps", async ({ page }) => {
+  const ctx = await boot(page);
+  // New York Penn's board in the panel, then train 6633's popup (selecting a station closes the
+  // map's popups, so in this order): it dwells at stop 12, Hoboken under A, and its open popup
+  // links Hoboken, stamped A.
+  await page.evaluate(() => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|109");
+  });
+  await settle(page);
+  await page.evaluate(() => njtTrainRecords.get("NJ_6633").marker.openPopup());
+  await settle(page);
+  const drawnLink = await page.evaluate(() => {
+    const [popup] = openPopupsOnMap();
+    const link = popup.getElement().querySelector(".xlink");
+    return link ? link.outerHTML : null;
+  });
+  expect(drawnLink).toContain("Also here: Hoboken");
+  expect(drawnLink).toContain(`data-table-stamp="${A}"`);
+  const bCoords = NJT_EXCHANGED().map((s) => round([s.lat, s.lon]));
+
+  // The server moves to B, and before the next trains poll New York Penn's board is asked (the
+  // panel's own refresh): its 409 names B, and the tables follow.
+  ctx.tables.njtStops = NJT_EXCHANGED;
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate(() => fetchPanelArrivals({ refresh: true }));
+  await settle(page);
+  expect((ctx.urls.njtArrivals ?? []).some((u) => u.includes(`/109?g=${A}`)), "the board was forced first").toBe(true);
+  expect(await njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
+
+  const acrossStamps = async (label) => {
+    const state = await page.evaluate(() => {
+      const record = njtTrainRecords.get("NJ_6633");
+      const [popup] = openPopupsOnMap();
+      return {
+        rows: { ...rowsStamps },
+        built: njtTrainPopup(record).includes("Also here"),
+        shown: popup && popup._source === record.marker ? !!popup.getElement().querySelector(".xlink") : null,
+        glides: [...njtTrainRecords.values()].filter((r) => r.glide).map((r) => [r.glide.latitude, r.glide.longitude]),
+      };
+    });
+    expect(state.rows.njt, `${label}: the trains on screen are A's`).toBe(A);
+    expect(state.built, `${label}: no link built`).toBe(false);
+    expect(state.shown, `${label}: no link in the open popup`).toBe(false);
+    for (const at of state.glides) expect(bCoords, `${label}: no glide toward a B coordinate`).not.toContainEqual(round(at));
+    // A link drawn before the swap, pressed: it opens nothing (and asks for no board).
+    const asked = (ctx.urls.njtArrivals ?? []).length;
+    // (Pressed from a holder of its own, removed after, as a popup not yet repainted would hold it:
+    // the cross-link's handler is the document's, in the capture phase.)
+    const opened = await page.evaluate((html) => {
+      const holder = document.createElement("div");
+      document.body.appendChild(holder);
+      holder.innerHTML = html;
+      holder.querySelector(".xlink").click();
+      holder.remove();
+      return stationRegistry.filter((e) => e.key.startsWith("NJT|")).filter((e) => e.marker.isPopupOpen()).map((e) => e.key);
+    }, drawnLink);
+    await settle(page);
+    expect(opened, `${label}: pressing a link drawn before the swap opens nothing`).toEqual([]);
+    expect((ctx.urls.njtArrivals ?? []).slice(asked).filter((u) => /\/(12|112)\?/.test(u))).toEqual([]);
+  };
+  await acrossStamps("from the 409");
+
+  // Then the same with the next trains poll failing: the kept rows keep their stamp.
+  ctx.overrides.njt = (route) => json(route, { detail: "upstream unavailable" }, 502);
+  await advance(page, POLL_MS);
+  await settle(page);
+  await acrossStamps("the next trains poll failed");
+
+  // And B's rows, applied, join B's table: the link is back, stamped B, naming what 12 is under B.
+  delete ctx.overrides.njt;
+  await advance(page, POLL_MS);
+  await settle(page);
+  const back = await page.evaluate(() => [rowsStamps.njt, njtTrainPopup(njtTrainRecords.get("NJ_6633"))]);
+  expect(back[0]).toBe(B);
+  expect(back[1]).toContain("Also here: Newark Penn Station");
+  expect(back[1]).toContain(`data-table-stamp="${B}"`);
+});
+
+test("R2t. item 34: a stamp answered with another is asked again once the stamps have agreed, and the open board recovers", async ({ page }) => {
+  // A server that does not hold the stamp asked for (the rows' generation not answered for its
+  // own `g`): tables B, rows A.
+  const ctx = await bootInto(page, (c) => {
+    c.holdsRows = false;
+    c.tables.njtStops = () => NJT_RENUMBERED();
+    c.stamps.njt = B;
+  });
+  await page.evaluate(() => (window.__notReloaded = true));
+  const askedA = () => (ctx.urls.njtStops ?? []).filter((u) => u.includes(`g=${A}`)).length;
+  for (let poll = 0; poll < 3; poll++) {
+    await advance(page, POLL_MS);
+    await settle(page);
+  }
+  expect(askedA(), "a continuous mismatch asks once").toBe(1);
+  expect(await njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
+
+  // The rows move to B, and the stamps agree.
+  ctx.rows.njt = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  // The server is restored to exactly A, tables and rows; a rider opens New York Penn's board.
+  delete ctx.tables.njtStops;
+  ctx.stamps.njt = A;
+  ctx.rows.njt = A;
+  await registryOpen(page, "NJT|105");
+  await settle(page);
+  for (let poll = 0; poll < 3; poll++) {
+    await advance(page, POLL_MS);
+    await settle(page);
+  }
+  expect(askedA(), "one new request for A").toBe(2);
+  expect(await njtStamps(page)).toEqual([{ njt: A }, { njt: A }]);
+  const board = await popupText(page);
+  expect(board).toContain("New York Penn Station");
+  expect(board).toContain("Northeast Corridor");
+  expect(board).not.toMatch(LOADING);
+  expect(await page.evaluate(() => window.__notReloaded), "no page reload").toBe(true);
+});
+
+// ITEM 35's world: B exchanges 109 and 112 (New York Penn and Newark Penn trade ids), so an alert on
+// stop 109, fetched under A, names New York Penn and would name Newark Penn joined to B's table.
+const NJT_PENNS_EXCHANGED = () =>
+  fx.njtStops().map((s) => ({ ...s, id: s.id === "109" ? "112" : s.id === "112" ? "109" : s.id }));
+
+test("R2u. item 35: the table's stamp is part of the swap: no render of it joins the new table under the old stamp", async ({ page }) => {
+  const ctx = await boot(page, { alerts: () => fx.stationAlertList() });
+  ctx.alertStamps.njt = A;
+  await advance(page, 60_000); // the alerts poll names A
+  await settle(page);
+  // Newark Penn (112 under A) open in the panel and in a popup.
+  await registryOpen(page, "NJT|112");
+  await page.evaluate(() => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|112");
+  });
+  await settle(page);
+  await advance(page, 1_000);
+  await settle(page);
+  const pennAlert = "New York Penn Station platforms closed";
+  expect((await panel(page)).detail).toContain("Newark Penn Station");
+  expect((await panel(page)).detail).not.toContain(pennAlert);
+  const memoBefore = await page.evaluate(() => JSON.stringify(panelAlertsAnnounced));
+
+  // The server moves to B, whose ids trade New York Penn's and Newark Penn's, and AlertFeed still names
+  // A (its alerts were fetched under A). The boards' answers are held, so what is on screen after the
+  // swap is the swap's own render, with no clock moved.
+  const gate = latch();
+  ctx.overrides.njtArrivals = async (route, fixtures) => {
+    await gate.held;
+    return json(route, { ...fixtures.njtArrivals(), static_generations: { njt: B } });
+  };
+  ctx.tables.njtStops = NJT_PENNS_EXCHANGED;
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
+  await settleHolding(page, { fetches: 2 }); // the moved popup's board and the moved panel's
+  expect(await page.evaluate(() => staticTableStamps("njtStops"))).toEqual({ njt: B });
+  const moved = await panel(page);
+  expect(moved.key).toBe("NJT|109");
+  expect(moved.detail).toContain("Newark Penn Station");
+  expect(moved.detail, "the panel's first render after the swap shows no alert across stamps").not.toContain(pennAlert);
+  expect(await popupText(page)).not.toContain(pennAlert);
+  const memo = await page.evaluate(() => JSON.stringify(panelAlertsAnnounced));
+  expect(memo, "the memo took nothing across stamps").toBe(memoBefore);
+  expect(memo).not.toContain("njt-stop");
+  gate.release();
+  await settle(page);
+  await advance(page, 1_000);
+  await settle(page);
+  expect((await panel(page)).detail).not.toContain(pennAlert);
+  expect(await popupText(page)).not.toContain(pennAlert);
+
+  // A commit that throws restores the stamp with the tables: the server moves to C, the stations'
+  // swap throws once after its steps, and the page holds B's tables under B's stamp until the retry.
+  delete ctx.overrides.njtArrivals;
+  await page.evaluate(() => {
+    const real = forgetNjtGlides;
+    let thrown = false;
+    window.forgetNjtGlides = (table, undo) => {
+      if (table === "njtStops" && !thrown) {
+        thrown = true;
+        throw new Error("a step of the stations' swap failed");
+      }
+      return real(table, undo);
+    };
+  });
+  const C = "c3c3c3c3c3c3c3c3";
+  ctx.tables.njtStops = () => NJT_RENUMBERED();
+  ctx.stamps.njt = C;
+  ctx.rows.njt = C;
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), C);
+  await settle(page);
+  expect(await page.evaluate(() => staticTableStamps("njtStops")), "the stamp restored with the tables").toEqual({ njt: B });
+  expect((await drawn(page, "NJT")).keys).toEqual(["NJT|109", "NJT|112", "NJT|12"]);
+  expect(await page.evaluate(() => stationRegistry.find((e) => e.key === "NJT|109").name)).toBe("Newark Penn Station");
+  await advance(page, 2_000);
+  await settle(page);
+  expect(await page.evaluate(() => staticTableStamps("njtStops"))).toEqual({ njt: C });
+  expect((await drawn(page, "NJT")).keys).toEqual(["NJT|105", "NJT|107", "NJT|109"]);
 });
 
 /* ---------------- Known gaps at merge, pinned as built ---------------- */

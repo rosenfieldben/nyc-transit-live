@@ -81,6 +81,15 @@ const sources = {
 // index. Derived once rather than duplicated as a field on every row.
 const sourceKeys = new Map(Object.entries(sources).map(([key, source]) => [source, key]));
 
+// ONE SOURCE'S ROWS AND THEIR STAMP, IN ONE BLOCK (Release 2, Step 3; item 33): a vehicle row is
+// joined to a table only under the stamp of the envelope that supplied it, so that stamp moves
+// here, with the rows, and nowhere else. A failed poll, and an empty one that keeps the last
+// rows, apply nothing and leave the stamp the kept rows came with.
+function applyRows(source, rows, body) {
+  noteRowsStamps(sourceKeys.get(source), body.static_generations);
+  source.apply(rows);
+}
+
 async function refreshSource(source) {
   source.inFlight = true;
   try {
@@ -115,8 +124,9 @@ async function refreshSource(source) {
     // apply() below, because the apply paths dim and freeze from these ages and a
     // marker created this poll has to be dim on its first frame.
     Object.assign(source, ingestEnvelope(body, sourceKeys.get(source)));
-    // THE ROWS' STAMPS, NOTED BEFORE THE ROWS ARE DRAWN (Release 2, Step 3; rulings 24 and 25),
-    // so this poll's joins are made within one stamp and a table behind them starts its reload.
+    // THE ROWS' STAMPS START THE RELOAD (Release 2, Step 3; ruling 25): a table behind them
+    // starts its refetch. The rows are joined under their stamps where they are applied below
+    // (applyRows, item 33), and not before: an empty poll that keeps the last rows keeps theirs.
     noteLiveStamps(body.static_generations);
     if (source.onSystems) source.onSystems(source.systems);
     // Rebuild the age index NOW, before apply() runs: the apply paths read it to dim
@@ -140,7 +150,7 @@ async function refreshSource(source) {
       // deliberate divergence from the other feeds' transient grace, mirroring the
       // server-side empty-replaces / failure-retains split 14b implements. An empty
       // ferry poll is a NORMAL nightly state, so it records no error.
-      source.apply([]);
+      applyRows(source, [], body);
       source.count = 0;
       source.error = null;
       source.emptyRunStart = null;
@@ -155,12 +165,12 @@ async function refreshSource(source) {
       source.emptyRunStart = decision.emptyRunStart;
       source.error = decision.error;
       if (decision.applyEmpty) {
-        source.apply([]); // seen-set sweep removes every marker
+        applyRows(source, [], body); // seen-set sweep removes every marker
         source.count = 0;
       }
       return;
     }
-    source.apply(data);
+    applyRows(source, data, body);
     source.count = data.length;
     source.error = null;
     source.emptyRunStart = null; // a non-empty poll ends the empty run

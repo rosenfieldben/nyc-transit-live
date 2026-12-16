@@ -6338,18 +6338,23 @@ function staticLoaderKey(archives, live) {
 // envelope stamp, and never while a refetch is in flight. `g` is the loader's stamps in the
 // header's order, the envelope's where it names one and the table's otherwise, or null where
 // either is unknown, which asks for the bare URL.
+// ITEM 34: `forget` is true where the tables and the live stamps agree, and the memory of
+// what was asked (askedFor) is then cleared: an envelope stamp is not asked for again while
+// the mismatch it was asked under lasts, and is asked for again once it returns after the two
+// agreed. Kept, an ask answered with another stamp would leave that stamp unasked for the life
+// of the page, though the server may hold it again.
 function staticLoaderDecision(loader, live) {
-  const none = (reason) => ({ refetch: false, reason, g: null, key: null });
+  const none = (reason) => ({ refetch: false, reason, g: null, key: null, forget: false });
   if (!loader || !loader.loaded) return none("not loaded");
   const named = loader.archives.filter((archive) => live && live[archive] != null);
   if (!named.length) return none("unnamed");
   const table = loader.stamps || {};
-  if (named.every((archive) => table[archive] === live[archive])) return none("current");
+  if (named.every((archive) => table[archive] === live[archive])) return { ...none("current"), forget: true };
   if (loader.inFlight) return none("in flight");
   const key = staticLoaderKey(loader.archives, live);
   if (loader.askedFor === key) return none("asked");
   const parts = loader.archives.map((archive) => (live[archive] != null ? live[archive] : table[archive] ?? null));
-  return { refetch: true, reason: "behind", g: parts.every((part) => part != null) ? parts.join("-") : null, key };
+  return { refetch: true, reason: "behind", g: parts.every((part) => part != null) ? parts.join("-") : null, key, forget: false };
 }
 
 // Ruling 26: an answer is the server's word on what it holds. The tables take it where its
@@ -6440,15 +6445,24 @@ function reloadedRowFocus(focusedKey, oldEntries, newEntries, rowKeys) {
    boards included, and those are driven in node without systems/shared.js loaded. No DOM, no
    Leaflet: the fetch, the swap and the reload are systems/shared.js's. */
 
-// loader name -> { name, archives, load, loaded, stamps, inFlight, askedFor }: the stamps
-// its own last answer named (ruling 24, never the stamps its URL asked for), whether it has
-// taken a first answer, and rulings 25 and 26's bookkeeping. `load(g)` runs the loader again
-// for a refetch; a loader with none (AirTrain, which no live answer names) keeps its stamp
-// and is never refetched.
+// loader name -> { name, archives, load, loaded, stamps, inFlight, askedFor, committing }: the
+// stamps its own last answer named (ruling 24, never the stamps its URL asked for), whether it
+// has taken a first answer, rulings 25 and 26's bookkeeping, and, while a swap commits, whether
+// that swap replaces a table (item 35). `load(g)` runs the loader again for a refetch; a loader
+// with none (AirTrain, which no live answer names) keeps its stamp and is never refetched.
 const staticTables = new Map();
-// archive -> the stamp the latest live answer named: a vehicle envelope, an arrivals envelope
-// or a 409's header (ruling 25). Mutated in place, never reassigned.
+// THE RELOAD TRIGGER (ruling 25): archive -> the stamp the latest live answer named, a vehicle
+// envelope, an arrivals envelope or a 409's header. It starts refetches and nothing else: no
+// row is joined under it (item 33). Mutated in place, never reassigned.
 const liveStamps = {};
+// ITEM 33: THE STAMPS A VEHICLE ROW IS JOINED UNDER. archive -> the stamp the vehicle envelope
+// that supplied the rows on screen named, one envelope per source (map.js's `sources`), moved
+// only where that source's rows are applied, in the same block as the rows (noteRowsStamps).
+// A board's envelope and a 409 move the reload trigger above and never this, and a row kept
+// through a failed poll keeps the stamp it came with. Mutated in place, never reassigned.
+const rowsStamps = {};
+// source key -> the stamps its rows on screen came with, from which rowsStamps is made.
+const rowsStampsBySource = new Map();
 // archive -> AlertFeed's stamp (Q24): it gates the alerts join and starts no reload.
 const alertStamps = {};
 // The stamps a render joins against while it runs (withJoinStamps): a board's own envelope's,
@@ -6456,9 +6470,18 @@ const alertStamps = {};
 let joinStampsOverride = null;
 
 function defineStaticTable(name, archives, load = null) {
-  const table = { name, archives, load, loaded: false, stamps: null, inFlight: false, askedFor: null };
+  const table = { name, archives, load, loaded: false, stamps: null, inFlight: false, askedFor: null, committing: null };
   staticTables.set(name, table);
   return table;
+}
+
+// ITEM 33: one source's rows were applied, and these are the stamps their envelope named. Each
+// archive's vehicle rows come from one source, so the stamps are kept per source and read per
+// archive; a source whose envelope names no stamp joins its rows as before Step 3 (ruling 24).
+function noteRowsStamps(source, raw) {
+  rowsStampsBySource.set(source, envelopeStamps(raw));
+  for (const archive of Object.keys(rowsStamps)) delete rowsStamps[archive];
+  for (const named of rowsStampsBySource.values()) Object.assign(rowsStamps, named);
 }
 
 // The stamps a loaded table's answer named, or null (not loaded, unknown, or unstamped).
@@ -6467,8 +6490,11 @@ function staticTableStamps(name) {
   return table && table.loaded ? table.stamps : null;
 }
 
+// The stamps a join is made under: a board's own envelope's while its render runs, and
+// otherwise the stamps of the vehicle envelopes whose rows are on screen (item 33), never the
+// reload trigger's, which a board's envelope or a 409 can move before those rows do.
 function joinStamps() {
-  return joinStampsOverride ?? liveStamps;
+  return joinStampsOverride ?? rowsStamps;
 }
 
 // Render with the stamps of one envelope in force (a board's body.static_generations), so its
@@ -6484,13 +6510,29 @@ function withJoinStamps(raw, render) {
   }
 }
 
-// THE JOIN RULE AT A CALL SITE (3.7, 4.7; ruling 24): may a live row of `archive` be joined to
-// these loaders' tables under the stamps in force? A row whose envelope names no stamp joins
-// as before Step 3; otherwise every table's stamp must equal the envelope's, and a row the
-// tables do not hold the stamp of is treated as a miss is today, drawn where the server placed
-// it, until the reload lands.
+// THE JOIN RULE AT A CALL SITE (3.7, 4.7; rulings 24 and 33): may a live row of `archive` be
+// joined to these loaders' tables under the stamps in force, the stamp of the envelope that
+// supplied the row? A row whose envelope names no stamp joins as before Step 3; otherwise every
+// table's stamp must equal the envelope's, and a row the tables do not hold the stamp of is
+// treated as a miss is today, drawn where the server placed it, until its own envelope's stamp
+// and the tables agree.
 function staticJoin(names, archive) {
   return tablesJoin(names.map(staticTableStamps), archive, joinStamps());
+}
+
+// ITEM 33: THE STAMP A DRAWN LINK CARRIES, that of the stations table its key came from, for
+// that key's archive, or null where the table named none (or the entry has no table).
+function stationLinkStamp(entry) {
+  const table = stationTableOf(entry);
+  const stamps = table ? staticTableStamps(table.loader) : null;
+  return stamps && stamps[table.archive] != null ? stamps[table.archive] : null;
+}
+
+// ITEM 33: a link opens only while the table its key came from still holds the stamp it was
+// drawn with: a key carried across tables can name another station. `drawn` is the stamp the
+// link carries (null or absent for a link drawn from a table that named none).
+function stationLinkOpens(drawn, current) {
+  return (drawn ?? null) === (current ?? null);
 }
 
 // Q24: the stations table each station-alert system's stations come from.
@@ -6630,7 +6672,8 @@ if (typeof module !== "undefined" && module.exports) {
     envelopeStamps, stampJoins, tablesJoin, staticLoaderKey, staticLoaderDecision,
     staticAnswerReplaces, stampedUrl, tableG, stationSystemOf, sameStationEntry, reloadedRowFocus,
     STATION_TABLES, stationTableOf,
-    staticTables, liveStamps, alertStamps, defineStaticTable, staticTableStamps, joinStamps,
-    withJoinStamps, staticJoin, ALERT_SYSTEM_STATIONS, stationAlertsJoin, noteAlertStamps,
+    staticTables, liveStamps, rowsStamps, alertStamps, defineStaticTable, noteRowsStamps, staticTableStamps,
+    joinStamps, withJoinStamps, staticJoin, stationLinkStamp, stationLinkOpens, ALERT_SYSTEM_STATIONS,
+    stationAlertsJoin, noteAlertStamps,
   };
 }

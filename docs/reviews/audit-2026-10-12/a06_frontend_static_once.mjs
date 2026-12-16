@@ -35,10 +35,14 @@
  *   - THE BACKEND'S POLICY: a contained Python probe (the 2026-09-05 _hermetic containment; no
  *     socket, no credential) drives the real ASGI app once and reads what it does: the cache
  *     header, validator and stamp header of /api/njt-stops and /api/airtrain on the bare URL, the
- *     live `g`, another `g` and a conditional request; whether /api/njt-trains and /api/alerts
- *     name a stamp; and what /api/njt-arrivals answers a `g` other than its rows'. The modelled
- *     server answers by that policy, so this script measures the step's backend half as well as
- *     its page: over fa45da7's code the probe reads max-age, no validator and no stamp.
+ *     live `g`, another `g` and a conditional request; whether /api/njt-trains names a stamp; what
+ *     /api/njt-arrivals answers a `g` other than its rows'; what /api/njt-stops answers the `g` of
+ *     the generation the rows were decoded under while a newer one is live (the correction round's
+ *     item 32: that generation, under its own stamp); and which generation /api/alerts names after
+ *     one successful alerts fetch and a swap (item 36: the one held at the fetch; item 22, as first
+ *     built: the one held as it answers). The modelled server answers by that policy, so this
+ *     script measures the step's backend half as well as its page: over fa45da7's code the probe
+ *     reads max-age, no validator and no stamp.
  *
  * WHAT IS INJECTED, AND NAMED AS SUCH.
  *   - THE SERVER'S DATA AND ITS CLOCK. The eleven static endpoints answer from tests/e2e/fixtures/
@@ -56,13 +60,20 @@
  *                    moved. THE TRAINS POLL FAILS until 40 min, so /api/njt-trains keeps serving
  *                    the rows it decoded under s1: the rows' stamp trails the tables' 20 minutes.
  *         30 min     page 2 boots: within the hour of page 1's boot, inside that window.
+ *         40 min 5 s the rows move (5 s past the minute, between two of each page's trains polls),
+ *                    and each page's open panel asks its board as they move (named as injected
+ *                    below): its 409 moves the tables ahead of the trains on screen until the
+ *                    page's next trains poll, the correction round's item 33's window.
  *         1 h-13 h   both tabs hidden and offline, then back at 13 h and every hour after.
  *         13 h 30 m  NJ Transit's second swap, to v3 (s3, the same ids, moved again); the rows
- *                    trail it to 13 h 32 m.
+ *                    trail it to 13 h 32 m 5 s, where each open panel asks its board again.
  *         25 h       the end.
  *     NJ Transit's trains name v2's ids once their rows are v2's (a train heading for 109 heads for
- *     North Elizabeth then), and /api/alerts carries one stop alert in the numbering of the
- *     generation the server holds: New York Penn (109) under v1, North Elizabeth (109) from v2.
+ *     North Elizabeth then), and one more train (named as injected) dwells at New York Penn, 109
+ *     under v1 and 105 from v2, so a link carried across tables would name North Elizabeth.
+ *     /api/alerts carries one stop alert in the numbering of the generation the server held at its
+ *     last alerts fetch, modelled every minute at 30 s past it: New York Penn (109) under v1, North
+ *     Elizabeth (109) from v2.
  *   - THE HTTP CACHE BOTH PAGES SHARE, modelled by URL under each response's Cache-Control and
  *     ETag: a max-age answer is reused while fresh; one with a validator is revalidated with
  *     If-None-Match, a 304 reusing the stored body; no-store, and no-cache without a validator,
@@ -82,12 +93,16 @@
  *   - A RIDER'S BOARD: each page opens its station panel and selects New York Penn (page 1 at
  *     6 min 40 s, after the restart; page 2 two minutes after its boot), closes the panel as the
  *     rider leaves at 1 h, reopens it at 13 h 20 m and closes it at 14 h, so the panel asks for the
- *     board on its own cadence across both swaps and every NJ Transit arrivals request is counted.
+ *     board on its own cadence across both swaps and every NJ Transit arrivals request is counted;
+ *     and, as the rows move, each open panel's board is asked once more by its own refresh
+ *     (fetchPanelArrivals), before the page's next trains poll (item 33's window, above).
  *
  * WHAT TURNS IT RED: for NJ Transit, a page that does not follow a swap (no request, one without
  * the stamped URL, or more than one per loader per stamp), that lacks a changed coordinate or
  * still draws a replaced one, that keeps a coordinate or an entry for an id the generation lacks,
- * that glides a train or joins an alert across stamps, that asks a board without ?g= or reads
+ * that draws a train's link or glides a train toward a coordinate of a table of another stamp than
+ * the rows on screen at any step at which the two differ (item 33), that joins an alert across
+ * stamps, that asks a board without ?g= or reads
  * another station's board under a held id, whose panel station stays on its old id, or a second
  * page that draws the old table before its first poll; for the other nine, any request after a
  * loader's first usable answer or any of their v2 drawn (the finding, until Step 4); and, as
@@ -130,7 +145,7 @@ const BEFORE =
 
 /* ==== THE BACKEND'S POLICY, read from the real app (see the docstring) ==== */
 const PROBE_SOURCE = String.raw`
-import asyncio, json, sys, tempfile, zipfile
+import asyncio, json, os, sys, tempfile, zipfile
 from dataclasses import replace
 from pathlib import Path
 REPO = Path(sys.argv[1])
@@ -141,8 +156,11 @@ sys.path.insert(0, str(REPO / "backend"))
 import httpx
 import airtrain_static
 import main as app_module
+import njt_auth
 import njt_static
+import pollers
 import static_refresh
+from feeds import AlertsFetch
 _hermetic.verify(announce=False)
 gtfs = REPO / "backend" / "tests" / "fixtures" / "njt_gtfs"
 archive = Path(tempfile.mkdtemp()) / "njt.zip"
@@ -194,7 +212,26 @@ async def go():
             out[name] = {"bare": seen(bare), "live": seen(live), "other": seen(other), "conditional": seen(conditional)}
         out["envelope_names_rows"] = "static_generations" in (await c.get("/api/njt-trains")).json()
         out["stale_board_status"] = (await c.get("/api/njt-arrivals/" + stop_id + "?g=ffffffffffffffff")).status_code
-        out["alerts_name_held"] = "static_generations" in (await c.get("/api/alerts")).json()
+        # ALERTFEED'S STAMP: one successful alerts fetch under A (a stubbed fetch, dummy credentials,
+        # nothing sent), then B promoted: does /api/alerts name the generation held at the fetch, the one
+        # held as it answers, or none?
+        os.environ[njt_auth.USERNAME_VAR] = "a06-probe"
+        os.environ[njt_auth.PASSWORD_VAR] = "a06-probe"
+
+        async def fetched(_client):
+            return AlertsFetch(alerts=[], suppressed=0, failed={}, served_empty=[])
+
+        app_module.fetch_service_alerts = fetched
+        await pollers._refresh_alerts(app, None)
+        b = replace(gen, identity=replace(gen.identity, content="b2" * 32))
+        static_refresh.assign_njt(app, b, now=3.0)
+        named = ((await c.get("/api/alerts")).json().get("static_generations") or {}).get("njt")
+        out["alerts_stamp"] = {"a1" * 8: "fetch", "b2" * 8: "answer"}.get(named)
+        out["alerts_name_held"] = out["alerts_stamp"] is not None
+        # THE ROWS' g WHILE THE ROWS TRAIL: the rows decoded under A, B live, A's g asked.
+        rows = await c.get("/api/njt-stops?g=" + "a1" * 8)
+        out["njt"]["rows"] = {**seen(rows), "names": {"njt=" + "a1" * 8: "rows", "njt=" + "b2" * 8: "live"}.get(
+            rows.headers.get("x-static-generations"))}
         print("PROBE " + json.dumps(out))
 
 
@@ -232,9 +269,11 @@ const ORIGIN = "http://localhost";
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const [RESTART, BACK] = [60_000, 360_000];
-const [SWAP1, ROWS1] = [20 * MIN, 40 * MIN];
+// The rows move 5 s past the minute, between two of each page's trains polls (every 15 s from its
+// boot), so a board asked as they move is answered 409 before the next trains poll (item 33's window).
+const [SWAP1, ROWS1] = [20 * MIN, 40 * MIN + 5_000];
 const PAGE2 = 30 * MIN;
-const [SWAP2, ROWS2] = [13 * HOUR + 30 * MIN, 13 * HOUR + 32 * MIN];
+const [SWAP2, ROWS2] = [13 * HOUR + 30 * MIN, 13 * HOUR + 32 * MIN + 5_000];
 const END = 25 * HOUR;
 const FRAME_MS = MIN;
 const STAMP = { 1: "5150aa11c0ffee01", 2: "5150aa22c0ffee02", 3: "5150aa33c0ffee03" };
@@ -315,13 +354,18 @@ function serverAnswer(url, ifNoneMatch) {
     staticCount.set(u, n + 1);
     if (down(now) || n < 2) return { status: 503, body: { detail: "warming" }, head: {}, refused: true };
     if (n === 2) return { status: 200, body: [], head: { "cache-control": "no-cache" }, refused: true };
-    const version = NJT.includes(u) ? heldNjt(now) : deployed(now);
-    const body = structuredClone(PUB[`${u} v${version}`]);
+    const live = NJT.includes(u) ? heldNjt(now) : deployed(now);
     const archive = NJT.includes(u) ? "njt" : u === "/api/airtrain" ? "airtrain" : null;
-    if (!archive) return { status: 200, body, head: { "cache-control": "public, max-age=3600" }, version };
+    if (!archive) return { status: 200, body: structuredClone(PUB[`${u} v${live}`]), head: { "cache-control": "public, max-age=3600" }, version: live };
     const policy = POLICY[archive];
+    // ITEM 32, WHERE THE PROBE READ IT: the `g` of the generation the rows were decoded under, while
+    // that is not the live one, answered with the rows' generation under its own stamp.
+    const rows = archive === "njt" ? rowsNjt(now) : null;
+    const rowsG = policy.rows && policy.rows.names === "rows" && rows !== live && g.length === 1 && g[0] === STAMP[rows];
+    const version = rowsG ? rows : live;
+    const body = structuredClone(PUB[`${u} v${version}`]);
     const stamp = archive === "njt" ? STAMP[version] : AIR_STAMP[version];
-    const kind = !g.length ? "bare" : g.length === 1 && g[0] === stamp ? "live" : "other";
+    const kind = rowsG ? "rows" : !g.length ? "bare" : g.length === 1 && g[0] === stamp ? "live" : "other";
     const rule = policy[kind] ?? policy.bare;
     const etag = rule.etag ? `"${stamp}.${bodyHash(body)}"` : null;
     const head = { "cache-control": rule.cache_control, ...(etag && { etag }),
@@ -337,13 +381,22 @@ function serverAnswer(url, ifNoneMatch) {
     // Hoboken is gone from v2 on: its dwelling train is at Newark Penn, 107, instead. The train
     // heading for 109 heads for North Elizabeth under v2, which is what 109 names then.
     if (rows > 1) for (const t of body.trains) if (t.stop_id === "12") t.stop_id = "107";
+    // A train dwelling at New York Penn (named as injected), at the id its rows' generation gives it:
+    // 109 under v1, which v2 hands to North Elizabeth, and 105 from v2. Its link is item 33's case.
+    body.trains.push({ ...body.trains.find((t) => t.id === "NJ_6633"), id: "NJ_A06", trip_id: "NJ_A06", train_num: "A06",
+      route_id: "9", headsign: "Trenton", stop_id: rows > 1 ? "105" : "109", stop_name: "New York Penn Station",
+      latitude: 40.750568, longitude: -73.993519 });
     if (POLICY.envelope_names_rows) body.static_generations = { njt: STAMP[rows] };
     return { status: 200, body, head: { "cache-control": "no-store" }, rows };
   }
   if (u === "/api/alerts") {
-    const held = heldNjt(now);
-    const body = { ...restamp(FIX.alerts()), alerts: [NJT_STOP_ALERT(held)] };
-    if (POLICY.alerts_name_held) body.static_generations = { njt: STAMP[held] };
+    // THE SERVER'S ALERTS POLL, every minute at 30 s past it: the alerts it serves are its last
+    // fetch's, numbered as the generation it held then. AlertFeed names that generation where the
+    // probe read item 36's rule, and the one held as it answers where it read item 22's.
+    const fetchedAt = Math.floor((now - 30_000) / MIN) * MIN + 30_000;
+    const held = POLICY.alerts_stamp === "answer" ? heldNjt(now) : heldNjt(fetchedAt);
+    const body = { ...restamp(FIX.alerts()), alerts: [NJT_STOP_ALERT(heldNjt(fetchedAt))] };
+    if (POLICY.alerts_stamp) body.static_generations = { njt: STAMP[held] };
     return { status: 200, body, head: { "cache-control": "no-store" }, held };
   }
   if (u.startsWith("/api/njt-arrivals/")) {
@@ -601,7 +654,12 @@ function njtTable(page) {
   const versions = new Set(lats.map((lat) => tags.get(lat)).filter(Boolean).map((l) => Number(l.split(" v")[1])));
   return versions.size === 1 ? [...versions][0] : versions.size ? "mixed" : null;
 }
-const tally = { glidesAcross: 0, alertsAcross: 0, mixed: 0, samples: 0 };
+const tally = { alertsAcross: 0, mixed: 0, samples: 0, stepsAcross: 0, linksAcross: 0, glidesJoinedAcross: 0,
+  linksAgreed: 0, glidesAgreed: 0 };
+// ITEM 33: the links the page draws for its NJ Transit trains (njt.js's popup composes exactly this,
+// njtAtItsStation then crossLinkHtml), and the version of the table each glide's target came from.
+const LINKS = "[...njtTrainRecords.values()].filter((r) => njtAtItsStation(r.latest) && crossLinkHtml(`NJT|${r.latest.stop_id}`)).length";
+const GLIDE_LATS = "[...njtTrainRecords.values()].filter((r) => r.glide).map((r) => r.glide.latitude)";
 function sample(page) {
   if (!page.gen || page.loaded.length !== scripts.length) return;
   // Only after a timer that asked something: a countdown tick changes no table and no row.
@@ -611,10 +669,25 @@ function sample(page) {
   const table = njtTable(page);
   if (table === "mixed") tally.mixed += 1;
   if (table == null) return;
-  // A TRAIN GLIDED UNDER AN ENVELOPE WHOSE STAMP THE PAGE DID NOT YET HOLD: the generation the last
-  // trains answer the page took was decoded under, against the table the page holds.
+  // The generation the last trains answer the page took was decoded under, against the table it holds.
   const trains = page.requests.findLast((r) => r.path === "/api/njt-trains" && r.status === 200);
-  if (trains && trains.rows !== table) tally.glidesAcross += inPage(page, "[...njtTrainRecords.values()].filter((r) => r.glide).length");
+  // ITEM 33, AT EVERY STEP AT WHICH THE TABLE'S STAMP DIFFERS FROM THE STAMP OF THE ENVELOPE THAT
+  // SUPPLIED THE TRAINS ON SCREEN: the links drawn, and the glides joined to the table of another
+  // stamp than their rows' (a glide's target latitude names its table's version). Counted while
+  // the two agree as well, so a page that drew nothing at all would not pass for one that withheld.
+  if (trains) {
+    const links = inPage(page, LINKS);
+    const joined = inPage(page, GLIDE_LATS).filter((lat) => Number(String(tags.get(lat) ?? "").split(" v")[1]) !== trains.rows).length;
+    const glides = inPage(page, GLIDE_LATS).length;
+    if (trains.rows !== table) {
+      tally.stepsAcross += 1;
+      tally.linksAcross += links;
+      tally.glidesJoinedAcross += joined;
+    } else {
+      tally.linksAgreed += links;
+      tally.glidesAgreed += glides;
+    }
+  }
   // AN NJ TRANSIT ALERT JOINED TO A STATION WHILE THE PAGE'S TABLE AND ALERTFEED'S DIFFERED: the
   // generation the last alerts answer the page took was the server's, against the page's table.
   const alerts = page.requests.findLast((r) => r.path === "/api/alerts" && r.status === 200);
@@ -683,6 +756,16 @@ const events = [
   [13 * HOUR + 20 * MIN, async () => { for (const p of pages) inPage(p, "stationsPanel.hidden = false; resumePanelArrivals();"); }],
   [14 * HOUR, async () => { for (const p of pages) inPage(p, "stationsPanel.hidden = true; stopPanelArrivals();"); }],
   [SWAP2 - 5 * MIN, async () => snapshot("before the second swap")],
+  // ITEM 33'S WINDOW (named as injected): as the rows move, each page's open panel asks its board, by
+  // its own refresh, before the page's next trains poll. Its 409 moves the page's tables ahead of the
+  // trains on screen until that poll, and every step until then is sampled.
+  ...[ROWS1, ROWS2].map((at) => [at, async () => {
+    for (const p of pages.filter((q) => q.gen)) {
+      inPage(p, "fetchPanelArrivals({ refresh: true });");
+      await settle();
+      sample(p);
+    }
+  }]),
 ];
 for (let hour = 13; hour <= 25; hour += 1) {
   events.push([hour * HOUR, async () => { returns += 1; for (const p of pages) { p.visible = true; dispatch(p, SHOW); } }]);
@@ -702,6 +785,7 @@ const check = (name, ok, measured, expected) => {
   results.push(ok);
   console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}\n        measured: ${measured}\n        expected: ${expected}`);
 };
+const clockOf = (ms) => `${Math.floor(ms / MIN)} min ${(ms % MIN) / 1000} s`;
 const asked = (page, from, to, paths) => page.requests.filter((r) => r.t >= from && r.t < to && paths.includes(r.path));
 const arrivals = pages.flatMap((p) => p.requests.filter((r) => r.path.startsWith("/api/njt-arrivals/")));
 
@@ -709,7 +793,7 @@ console.log("A06 (Medium): frontend static loaders and a changed static generati
 console.log(`  page scripts, one node:vm context per page, in index.html order: ${page1.loaded.join(", ")}`);
 console.log(`  the backend's policy, read from the real app: ${JSON.stringify(POLICY)}`);
 console.log(`  timeline: restart ${RESTART / 1000} to ${BACK / 1000} s; NJ Transit swapped at ${SWAP1 / MIN} min (its rows at`
-  + ` ${ROWS1 / MIN} min) and at ${SWAP2 / MIN} min (its rows at ${ROWS2 / MIN} min); page 2 at ${PAGE2 / MIN} min; the end at ${END / HOUR} h`);
+  + ` ${clockOf(ROWS1)}) and at ${SWAP2 / MIN} min (its rows at ${clockOf(ROWS2)}); page 2 at ${PAGE2 / MIN} min; the end at ${END / HOUR} h`);
 console.log(`  the shared HTTP cache: ${cacheStats.hits} answers reused while fresh, ${cacheStats.revalidated} revalidated,`
   + ` ${cacheStats.notModified} answered 304`);
 console.log("\n  static endpoint        page 1: requests (s) after its first usable answer              page 2: requests (s)");
@@ -722,6 +806,9 @@ for (const url of Object.keys(STATIC)) {
 }
 console.log(`\n  NJ Transit boards asked: ${arrivals.length}, ${arrivals.filter((r) => r.status === 409).length} answered 409`
   + ` (never printed); samples taken after every timer: ${tally.samples}`);
+console.log(`  item 33: ${tally.stepsAcross} steps at which the table's stamp differed from the trains' envelope's: links drawn`
+  + ` ${tally.linksAcross}, glides joined ${tally.glidesJoinedAcross} (while they agreed: ${tally.linksAgreed} links,`
+  + ` ${tally.glidesAgreed} glides)`);
 
 console.log("\nSETUP");
 for (const page of pages) {
@@ -785,8 +872,12 @@ for (const [label, version] of [["before the second swap", 2], ["at the end", 3]
       String(snap.panel), "NJT|105");
   }
 }
-check("no train glided while the generation its rows were decoded under and the page's table differed", tally.glidesAcross === 0,
-  `${tally.glidesAcross}`, "0");
+check(`item 33: at the ${tally.stepsAcross} steps at which the table's stamp and that of the envelope supplying the trains on screen differed, no link drawn`,
+  tally.stepsAcross > 0 && tally.linksAcross === 0, `${tally.linksAcross} links at ${tally.stepsAcross} steps`, "0, at more than 0 steps");
+check("item 33: at those steps, no train glided toward a coordinate of a table of another stamp than its rows'", tally.glidesJoinedAcross === 0,
+  `${tally.glidesJoinedAcross}`, "0");
+check("item 33's control: while the two agreed, the page drew links and glided trains (the counts above can see them)",
+  tally.linksAgreed > 0 && tally.glidesAgreed > 0, `${tally.linksAgreed} links, ${tally.glidesAgreed} glides`, "more than 0 each");
 check("no NJ Transit alert joined to a station while AlertFeed's generation and the page's table differed",
   tally.alertsAcross === 0, `${tally.alertsAcross}`, "0");
 check("no page held two NJ Transit tables at once", tally.mixed === 0, `${tally.mixed} samples`, "0");

@@ -25,9 +25,9 @@ const { test, expect } = require("@playwright/test");
 
 // Ports come from the config, which owns them and hands them to the webServer;
 // restating them here would let the two drift the first time either moves.
-const { APP_PORT, SIM_PORT } = require("./playwright.contract.config.js").metadata;
+const { SIM_PORT } = require("./playwright.contract.config.js").metadata;
+const { openMap, takeUnexpectedHosts, expectNoUnexpectedHosts } = require("./open_map.js");
 const SIM = `http://127.0.0.1:${SIM_PORT}`;
-const APP_ORIGIN = `http://127.0.0.1:${APP_PORT}`;
 const FEED_STALE_AFTER_S = 25;
 // alertsStaleAfterS is deliberately NOT overridden: no spec here asserts alert
 // staleness (see tests/contract/README.md), and lowering it below the page's 60s
@@ -61,49 +61,8 @@ async function awaitPolls(request, key, count) {
     .toBeGreaterThanOrEqual(start + count);
 }
 
-/** Open the map page under a DEFAULT-DENY network rule, and record what it blocked.
- *
- * The catch-all matters more than the tile CDN it was written for. An earlier
- * version routed exactly `https://tile.openstreetmap.org/**` and aborted it, which
- * is allow-by-default wearing a hermeticity label: the moment the basemap provider
- * changed, or a font or analytics tag appeared in index.html, the specs would start
- * fetching a public host mid-run with nothing failing. Here EVERY request is seen,
- * anything not same-origin is aborted, and the blocked hosts are handed back so a
- * spec can assert the set it expected. The hermetic tier does the same thing
- * (tests/e2e/mock.js installs `page.route("**\/*")`), for the same reason.
- *
- * Two consequences beyond hermeticity: nothing here asserts on basemap imagery, and
- * a runner that cannot reach the CDN no longer waits out every tile -- which cost a
- * full minute per spec, because Leaflet appends its tiles during initial script
- * execution and they belong to the load event.
- *
- * domcontentloaded rather than load, likewise: the specs wait on their own
- * observables (markers exist, status painted), so waiting on subresources adds
- * nothing but latency.
- */
-let blockedHosts = new Set();
-
-async function openMap(page) {
-  blockedHosts = new Set();
-  await page.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin === APP_ORIGIN) return route.continue();
-    blockedHosts.add(url.host);
-    return route.abort();
-  });
-  await page.goto(PAGE, { waitUntil: "domcontentloaded" });
-}
-
-/** The only external host the page is allowed to try for. Asserted in afterEach
- * rather than right after goto, and that timing is the point: with
- * domcontentloaded the tiles have not been requested yet when goto returns, so an
- * assertion there would inspect an empty set and pass no matter what. By afterEach
- * the spec has done all its waiting and the page has had every chance to ask.
- *
- * Kept as an assertion rather than a comment so a NEW external dependency -- a font,
- * a CDN script, a switched basemap provider -- fails and names its host, instead of
- * silently becoming an uncontrolled input to a tier whose claim is that it has none. */
-const EXPECTED_EXTERNAL_HOSTS = ["tile.openstreetmap.org"];
+// THE PAGE IS OPENED THROUGH open_map.js's openMap, under its default-deny network rule, and
+// afterEach asserts the hosts it blocked (EXPECTED_EXTERNAL_HOSTS): the module says why at length.
 
 /** Opacities of every railroad marker belonging to `system`, read from the marker
  * itself rather than from a CSS class: C2 moved the dimming to an inline opacity,
@@ -187,8 +146,7 @@ function njtOpacities(page) {
 }
 
 test.afterEach(async ({ request }) => {
-  const unexpected = [...blockedHosts].filter((host) => !EXPECTED_EXTERNAL_HOSTS.includes(host));
-  blockedHosts = new Set();
+  const unexpected = takeUnexpectedHosts();
 
   // THE RESTORE RUNS FIRST, and the hermeticity assertion goes in the finally. The
   // other order was a trap: a hermeticity failure threw before the restore loop, so
@@ -213,9 +171,7 @@ test.afterEach(async ({ request }) => {
       if (archive.publication !== "good") await control(request, { key, publication: "good" });
     }
   } finally {
-    expect(unexpected, "the page reached for an external host this tier does not control").toEqual(
-      [],
-    );
+    expectNoUnexpectedHosts(unexpected);
   }
 });
 
@@ -247,7 +203,7 @@ test("C6e1. one railroad system down: its markers dim, its sibling's do not", as
   // says MNR twice, and NEITHER ever says "MNR as of". The negative assertion on the
   // bright baseline is the other half, in C6e2's shape.
   const MNR_STALE = /MNR as of \d+[smh]/;
-  await openMap(page);
+  await openMap(page, PAGE);
   await expect
     .poll(async () => (await railroadOpacities(page, "MNR")).length, {
       timeout: 60_000,
@@ -333,7 +289,7 @@ test("C6e2. a poisoned subway group is named in the status line", async ({ page,
   // every train on the page belongs to the 1-7+S group whichever feed carried it,
   // so BDFM has no markers of its own to dim. Naming the group is the claim that
   // survives that, and it is the rider-facing one anyway.
-  await openMap(page);
+  await openMap(page, PAGE);
   const status = page.locator("#status");
   /* MR1 MOVED THE LIVENESS GUARD, AND ONLY THE LIVENESS GUARD. This line read
      toContainText(/trains/i) on a HEALTHY page, which held because the status line carried
@@ -369,7 +325,7 @@ test("C6e3. PATH, a single-feed source, dims like any other and recovers", async
   // source (ingestSystems) rather than an exemption. A regression here would not
   // turn the page red, it would leave PATH bright and confident on a dead feed,
   // which is the failure mode this tier exists to catch.
-  await openMap(page);
+  await openMap(page, PAGE);
   const opacities = () =>
     page.evaluate(() =>
       [...pathTrainRecords.values()].map((record) => record.marker.options.opacity ?? 1),
@@ -444,7 +400,7 @@ test("C6e4. NJT down: its markers dim, the railroads' do not", async ({ page, re
   // the ferries all keep decoding, for hours, on an ordinary day. What a rider must
   // see then is exactly this: New Jersey dim and honest about its age, and every
   // other mode untouched.
-  await openMap(page);
+  await openMap(page, PAGE);
   await expect.poll(async () => (await njtOpacities(page)).length, { timeout: 60_000 }).toBeGreaterThan(0);
   expect((await njtOpacities(page)).every((o) => o === 1)).toBe(true);
 
@@ -532,7 +488,7 @@ test("C6e5. the ferry: a docked boat carries BOTH rules, against a real backend"
      snapshot, so an opacity and the age it is judged against cannot straddle a tick. */
   const DOCKED = 0.55;
   const DIM = 0.45;
-  await openMap(page);
+  await openMap(page, PAGE);
 
   const boats = () =>
     page.evaluate(() => {

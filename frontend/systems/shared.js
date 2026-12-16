@@ -2215,6 +2215,8 @@ function staticAnswerStamps(res) {
 // A live answer named these stamps: note them, and start every refetch rulings 25 and 26 call
 // for. Called with a vehicle envelope's or an arrivals envelope's `static_generations`, and
 // with a 409's header, each the stamp of the generation the server's ROWS were decoded under.
+// THE RELOAD TRIGGER AND NOTHING ELSE (item 33): no row is joined under these stamps; a vehicle
+// row is joined under its own envelope's (map.js, noteRowsStamps).
 function noteLiveStamps(raw) {
   Object.assign(liveStamps, envelopeStamps(raw));
   for (const table of staticTables.values()) reloadStaticIfBehind(table);
@@ -2223,6 +2225,10 @@ function noteLiveStamps(raw) {
 function reloadStaticIfBehind(table) {
   if (typeof table.load !== "function") return;
   const decision = staticLoaderDecision(table, liveStamps);
+  // ITEM 34: THE ASKED MEMORY ENDS WHEN THE STAMPS AGREE. A stamp asked for and answered with
+  // another is not asked again while that mismatch lasts; once the tables and the live stamps
+  // agree, it may be asked again, for the server may hold it again (a publication restored).
+  if (decision.forget) table.askedFor = null;
   if (!decision.refetch) return;
   table.inFlight = true;
   table.askedFor = decision.key;
@@ -2280,13 +2286,34 @@ function keepStaticStamps(name, archives, stamps) {
 // already holds replaces nothing; otherwise `build` makes the new set and its commit swaps it
 // in. A build or a commit that throws leaves the old set standing, and the loader's retry
 // asks again.
+//
+// ITEM 35: THE TABLE'S STAMP IS PART OF THE SWAP. It is set before the commit runs, so every
+// render the swap causes (the panel's, a moved popup's, an open vehicle popup's) joins the new
+// tables under their own stamp and never the old one's, and it is undone with the tables when
+// the commit throws. Set after the commit, as first built, the commit's own renders read the
+// new registry under the old stamp: an alert on one id shown on the station the new table
+// gave that id. staticReloading reads, while the commit runs, whether the table was loaded
+// before it, so a first load is still read as a first load.
 function takeStaticTable(name, answer, build) {
   const table = staticTables.get(name);
   if (table && !staticAnswerReplaces(table.loaded, table.stamps, answer.stamps)) return true;
-  build().commit();
-  if (table) {
-    table.loaded = true;
-    table.stamps = answer.stamps;
+  const staged = build();
+  if (!table) {
+    staged.commit();
+    return true;
+  }
+  const was = { loaded: table.loaded, stamps: table.stamps };
+  table.committing = { reloading: was.loaded };
+  table.loaded = true;
+  table.stamps = answer.stamps;
+  try {
+    staged.commit();
+  } catch (err) {
+    table.loaded = was.loaded;
+    table.stamps = was.stamps;
+    throw err;
+  } finally {
+    table.committing = null;
   }
   return true;
 }
@@ -2322,10 +2349,12 @@ function stagedLayers(draw) {
 
 // Whether a table is being replaced rather than filled for the first time: a reload drops the
 // vehicle records' cached slices and skins so the next poll remakes them from the new tables,
-// and a first load leaves them exactly as before Step 3.
+// and a first load leaves them exactly as before Step 3. While a swap commits, the table holds
+// its new stamp already (item 35), so this reads whether it was loaded before the swap.
 function staticReloading(name) {
   const table = staticTables.get(name);
-  return !!(table && table.loaded);
+  if (!table) return false;
+  return table.committing ? table.committing.reloading : table.loaded;
 }
 
 // A table its readers hold by name (a const Map), refilled in place from a fresh one inside the
@@ -2879,8 +2908,14 @@ function crossLinkHtml(stationKey) {
      weakest possible reason to grow it: the button already says where it goes, and its own
      border already says it is pressable. So the arrow is recorded as a deviation beside the
      README's list rather than drawn, and the words are unchanged. */
+  //
+  // THE LINK CARRIES THE STAMP OF THE TABLE ITS KEY CAME FROM (Release 2, Step 3; item 33), and
+  // opens only while that table still holds it: a key carried across tables can name another
+  // station. A table that named no stamp draws no attribute, as before Step 3.
+  const stamp = stationLinkStamp(entry);
   return (
-    `<button type="button" class="${CROSSLINK_CLASS}" data-station-key="${esc(entry.key)}">` +
+    `<button type="button" class="${CROSSLINK_CLASS}" data-station-key="${esc(entry.key)}"` +
+    `${stamp != null ? ` data-table-stamp="${esc(stamp)}"` : ""}>` +
     `Also here: ${esc(entry.name)}</button>\n`
   );
 }
@@ -2904,7 +2939,7 @@ document.addEventListener(
     const button = event.target.closest ? event.target.closest(`.${CROSSLINK_CLASS}`) : null;
     if (!button) return;
     event.preventDefault();
-    openStationFromCrossLink(button.getAttribute("data-station-key"));
+    openStationFromCrossLink(button.getAttribute("data-station-key"), button.getAttribute("data-table-stamp"));
   },
   true,
 );
@@ -2915,11 +2950,14 @@ document.addEventListener(
 // them exactly as A1's closing paths would have. Opening a Leaflet popup replaces the
 // popup pane's contents, so the button the rider pressed no longer exists by the time
 // this returns.
-function openStationFromCrossLink(stationKey) {
+//
+// `drawn` is the stamp the link was drawn with (item 33): it opens only while the table its key
+// came from still holds that stamp, whatever has moved since, so a link drawn before a swap
+// opens nothing after it.
+function openStationFromCrossLink(stationKey, drawn = null) {
   const entry = stationRegistry.find((row) => row.key === stationKey);
   if (!entry || !entry.marker) return false;
-  const table = stationTableOf(entry);
-  if (table && !staticJoin([table.loader], table.archive)) return false;
+  if (!stationLinkOpens(drawn, stationLinkStamp(entry))) return false;
   entry.marker.openPopup();
   // Ask the POPUP for its element rather than querying the document for the first
   // ".leaflet-popup-content". Leaflet fades a closing popup out, so for the length of

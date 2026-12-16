@@ -60,8 +60,14 @@ async function installMocks(page) {
   // stamps: archive -> what a static endpoint names (the server's held generation). rows: archive
   // -> what a live envelope, a board and a 409 name (the rows' generation). alertStamps: what
   // /api/alerts names. tables: a static key -> the payload it serves in place of the fixture.
-  // urls: every URL each key was asked by, query included.
-  const ctx = { counts: {}, overrides: {}, leaks: [], stamps: {}, rows: {}, alertStamps: {}, tables: {}, urls: {} };
+  // rowsTables: NJ Transit's static keys -> the rows' generation's payload, where it is not the
+  // fixture (item 32). holdsRows: whether NJ Transit's two endpoints answer the rows' `g` with the
+  // rows' generation (item 32), as the backend does; false models a server that does not hold the
+  // generation a page asks for. urls: every URL each key was asked by, query included.
+  const ctx = {
+    counts: {}, overrides: {}, leaks: [], stamps: {}, rows: {}, alertStamps: {}, tables: {}, rowsTables: {},
+    holdsRows: true, urls: {},
+  };
   // The fetch tracker clock.js settles on (see its header). Here because every hermetic page in
   // the suite comes through here before its first navigation, and an init script registered
   // after page.goto would not see the boot's own fetches.
@@ -104,8 +110,28 @@ async function installMocks(page) {
       (ctx.urls[key] ??= []).push(route.request().url());
       const override = ctx.overrides[key];
       if (override) return override(route, fx);
+      const trailing = rowsGeneration(route, key);
+      if (trailing) {
+        return Promise.resolve(ctx.rowsTables[key] ? ctx.rowsTables[key](route, fx) : makeDefault(route)).then((body) =>
+          json(route, body, 200, trailing),
+        );
+      }
       return answer(route, key, ctx.tables[key] ? ctx.tables[key](route, fx) : makeDefault(route));
     });
+
+  // ITEM 32 (Release 2, Step 3): NJ Transit's two static endpoints answer the `g` of the rows'
+  // generation, where that is not the live one, with the rows' generation's table, its own stamp in
+  // the header, under no-cache. The headers that answer carries, or null where the request is not
+  // that one (the live `g`, the bare URL, any other `g`, or the rows and the tables on one stamp).
+  const ROWS_GENERATION = { njtStops: "njt", njtRoutes: "njt" };
+  const rowsGeneration = (route, key) => {
+    const archive = ROWS_GENERATION[key];
+    const rows = archive && ctx.rows[archive];
+    if (!ctx.holdsRows || !rows || rows === ctx.stamps[archive]) return null;
+    const g = new URL(route.request().url()).searchParams.getAll("g");
+    if (g.length !== 1 || g[0] !== rows) return null;
+    return { "X-Static-Generations": `${archive}=${rows}`, "Cache-Control": "no-cache" };
+  };
 
   // The answer a backend with Step 3 gives: a static table's stamp in its header, the rows' stamp
   // in a live body, and NJ Transit's board answering a `g` other than its rows' stamp 409.

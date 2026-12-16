@@ -1099,10 +1099,11 @@ A loading endpoint is still a 503 and a failed or unconfigured one still `[]` un
 `no-cache`, neither stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry
 `static_generations` (`{"njt": "<stamp>"}`), the stamp of the publication their rows were
 decoded under, and `/api/alerts` the stamp of the publication the server held when NJ
-Transit's alerts were last fetched successfully, so alerts fetched before a swap keep the
-stamp they were fetched under, through failed polls too, and are never joined to the new
-tables; a stamp that is not there (no successful fetch yet, or none held at it) is left
-off. A board asked with a `g` other than its rows' stamp answers
+Transit's own alerts response arrived, in the poll that last decoded it (read as that
+response arrives, never once the poll's slower feeds have landed), so alerts fetched before
+a swap keep the stamp they were fetched under, through failed polls too, an undecodable
+response included, and are never joined to the new tables; a stamp that is not there (no
+response yet under a held publication) is left off. A board asked with a `g` other than its rows' stamp answers
 **409** (`no-store`, the rows' stamp in its header, a fixed sentence), never the departures
 of whichever station the id names now; a board asked with no `g` is answered as before, so a
 tab still running the page from before the deploy behaves as it did. If a stamp, a
@@ -1119,8 +1120,16 @@ publications: while its stops table and a trains answer name different stamps, a
 drawn where the server placed it and links no station, it follows the track only where its
 routes table names the trains' stamp too (otherwise it glides in a straight line from stop to
 stop, as it always has without route geometry), and while its tables and `/api/alerts` name
-different stamps, NJ Transit's alerts are left off its stations, the banner still carrying them.
-The same reload is built for every archive, and fires for the others once Step 4 names their
+different stamps, or `/api/alerts` names none while its tables name one, NJ Transit's alerts are
+left off its stations. The banner is not a join and is unchanged; it carries the alerts that
+name no route and no stop. So after the server's cold start, NJ Transit's alerts stay off its
+stations until the server's first NJ Transit alerts response that arrives with the schedule
+loaded (normally its second alerts poll) and the page's next alerts poll after it, and longer
+while NJ Transit's alerts feed is failing; the banner carries NJ Transit's agency-wide alerts
+throughout. A station's own route ids (its tags, its chips and their names) join the routes
+table only while the stations table and the routes table name the same stamp, never under a
+board's or a train's: while one of the two has reloaded and the other has not, those lines are
+drawn as a route the table lacks is drawn. The same reload is built for every archive, and fires for the others once Step 4 names their
 stamps.
 
 The feed envelopes (`/api/buses`, `/api/subways`, `/api/railroads`) carry

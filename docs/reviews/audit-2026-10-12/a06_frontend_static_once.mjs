@@ -214,12 +214,14 @@ async def go():
         out["stale_board_status"] = (await c.get("/api/njt-arrivals/" + stop_id + "?g=ffffffffffffffff")).status_code
         # ALERTFEED'S STAMP: one successful alerts fetch under A (a stubbed fetch, dummy credentials,
         # nothing sent), then B promoted: does /api/alerts name the generation held at the fetch, the one
-        # held as it answers, or none?
+        # held as it answers, or none? The stub reads the poller's stamp readers where its response
+        # arrives, at once, as the real fetch reads them since item 37.
         os.environ[njt_auth.USERNAME_VAR] = "a06-probe"
         os.environ[njt_auth.PASSWORD_VAR] = "a06-probe"
 
-        async def fetched(_client):
-            return AlertsFetch(alerts=[], suppressed=0, failed={}, served_empty=[])
+        async def fetched(_client, *, stamp_readers=None):
+            stamps = {system: read() for system, read in (stamp_readers or {}).items()}
+            return AlertsFetch(alerts=[], suppressed=0, failed={}, served_empty=[], stamps=stamps)
 
         app_module.fetch_service_alerts = fetched
         await pollers._refresh_alerts(app, None)

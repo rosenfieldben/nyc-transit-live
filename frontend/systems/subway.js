@@ -290,8 +290,15 @@ function buildRouteLines(routes) {
           }
         },
       ]);
-      // The key is derived from this list, so it cannot exist until the list does.
-      refreshSubwayKey();
+      // The key is derived from this list, so it cannot exist until the list does. AFTER THE
+      // TRANSACTION AND GUARDED (item 35, the sweep): the tables are swapped whole by now, so a
+      // repaint that throws cannot reach takeStaticTable's undo of the stamp, which would label
+      // this answer's tables with the stamp they replaced; the key catches up at the next poll's tail.
+      try {
+        refreshSubwayKey();
+      } catch {
+        /* the next poll's tail rebuilds the key from the tables as swapped */
+      }
     },
   };
 }
@@ -330,8 +337,13 @@ function drawRibbons(routes, group = routeLinesLayer, ribbons = subwayRibbons) {
      was drawn from: its own id plus every trunk-mate with no geometry of its own, which is
      what sharing track means in this data. helpers.js's ribbonRouteSet decides it and the
      long comment there says why. It is what lets a Z bullet light the J's ribbon. */
+  // ITEM 39: THE NEW RIBBONS' SETS ARE MADE FROM THE ANSWER THEY ARE DRAWN FROM, never from the
+  // table on the page, which a reload's build runs beside (its route ids are another
+  // publication's). The commit's refreshSubwayKey retags them at once with the trains' ids, under
+  // item 33's gate.
+  const known = new Set(routes.map((route) => route.route));
   const add = (routeId, part, style) => {
-    const routeSet = ribbonRouteSet(routeId, routes, subwayKnownRoutes());
+    const routeSet = ribbonRouteSet(routeId, routes, known);
     for (const points of byRoute.get(routeId)?.polylines ?? []) {
       const layer = L.polyline(points, {
         ...style,
@@ -440,7 +452,9 @@ function applySubwayFocus() {
    real archive: J's ribbon came out {J} rather than {J, Z} until this was split out. */
 function subwayKnownRoutes() {
   const ids = new Set(routeIndex.keys());
-  if (typeof trains !== "undefined") {
+  // ITEM 33: a train's route id joins the routes table's ribbons only while the trains' envelope
+  // and the routes table hold one stamp.
+  if (typeof trains !== "undefined" && staticJoin(["subwayRoutes"], "subway")) {
     for (const record of trains.values()) if (record.latest?.route_id) ids.add(record.latest.route_id);
   }
   return ids;
@@ -672,8 +686,11 @@ function applyTrains(data) {
       // route_id is in the key: a mid-trip route relabel must re-project onto the
       // new route's geometry rather than reuse the old route's cached slice.
       const segId = `${train.route_id}|${train.prev_time}|${train.stop_id}`;
+      // ITEM 33: the cached slice is reused only while this row and the routes table still join
+      // (subwayGeometry's gate): a row of another stamp whose segment string is unchanged would
+      // otherwise glide on geometry cut for the rows of the stamp before it.
       train._route =
-        record._segId === segId && record.latest._route
+        record._segId === segId && record.latest._route && staticJoin(["subwayRoutes"], "subway")
           ? record.latest._route
           : computeRouteSlice(train, subwayGeometry(train.route_id));
       record._segId = segId;

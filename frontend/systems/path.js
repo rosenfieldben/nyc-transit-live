@@ -34,11 +34,16 @@ const PATH_NO_ROUTES = new Map();
 function pathRoutesJoined() {
   return staticJoin(["pathRoutes"], "path");
 }
-function pathColorsJoined() {
-  return pathRoutesJoined() ? pathRouteColors : PATH_NO_ROUTES;
+// ITEM 39: a station's own route ids come from the stations table, so they join the routes table
+// only while the two tables hold one stamp, never under an envelope's.
+function pathStationRoutesJoined() {
+  return tableSuppliedJoin("pathStops", ["pathRoutes"], "path");
 }
-function pathNamesJoined() {
-  return pathRoutesJoined() ? pathRouteNames : PATH_NO_ROUTES;
+function pathColorsJoined(joined = pathRoutesJoined()) {
+  return joined ? pathRouteColors : PATH_NO_ROUTES;
+}
+function pathNamesJoined(joined = pathRoutesJoined()) {
+  return joined ? pathRouteNames : PATH_NO_ROUTES;
 }
 
 async function loadPathRoutes(g = null) {
@@ -173,10 +178,14 @@ function buildPathStation(station, g) {
           "",
           // R3: the routes calling here, as the diamonds the map draws for them, in the published
           // colour this same call site already resolves for the row badges.
-          (routeId) => ({
-            svg: pathDiamondSvg(pathColorsJoined().get(routeId) ?? PATH_FALLBACK_COLOR),
-            name: pathNamesJoined().get(routeId) || routeId,
-          }),
+          // The station's own route ids, joined under its stations table's stamp (item 39).
+          (routeId) => {
+            const joined = pathStationRoutesJoined();
+            return {
+              svg: pathDiamondSvg(pathColorsJoined(joined).get(routeId) ?? PATH_FALLBACK_COLOR),
+              name: pathNamesJoined(joined).get(routeId) || routeId,
+            };
+          },
         ),
     }));
     registerStation({
@@ -196,7 +205,8 @@ function buildPathStation(station, g) {
       // Same route-name resolution the popup renderer uses, so the panel's
       // sentences say "Newark - World Trade Center" rather than "862".
       nameFor: (routeId) => pathNamesJoined().get(routeId) || null,
-      colorFor: (routeId) => pathColorsJoined().get(routeId) ?? PATH_FALLBACK_COLOR,
+      // A chip is the station's own route id, joined under its stations table's stamp (item 39).
+      colorFor: (routeId) => pathColorsJoined(pathStationRoutesJoined()).get(routeId) ?? PATH_FALLBACK_COLOR,
     });
   }
 }
@@ -328,14 +338,29 @@ function applyPath(data) {
       // (not computeRouteSlice) because PATH keeps twin direction polylines
       // that must never split a segment between them.
       const segId = `${train.route_id}|${train.prev_time}|${train.stop_id}`;
+      // ITEM 33: the cached slice is reused only while this row and the routes table still join.
+      const joined = pathRoutesJoined();
       train._route =
-        record._segId === segId && record.latest._route
+        record._segId === segId && record.latest._route && joined
           ? record.latest._route
-          : computePathRouteSlice(train, (pathRoutesJoined() ? pathRouteIndex : PATH_NO_ROUTES).get(train.route_id), PATH_SLICE_OPTS);
+          : computePathRouteSlice(train, (joined ? pathRouteIndex : PATH_NO_ROUTES).get(train.route_id), PATH_SLICE_OPTS);
       record._segId = segId;
       record.latest = train;
+      // ITEM 33: RE-ICONED WHEN THE ROWS' STAMP MOVES TOO, not on the route id alone: the colour
+      // was resolved under the stamp of the rows that drew it, and rows of another stamp with an
+      // unchanged route id string would keep it, where it can be another line's. A routes table's
+      // reload nulls record.routeId, which re-icons as well. (A table's first load after a
+      // fallback colour is the 2026-10-12 audit's A12, recorded as it stands, not this.) Here, with
+      // the row it is resolved for, so a throw later in this train's apply never leaves a row under an
+      // icon of another's rows (the sweep).
+      const stamp = rowsStamps.path ?? null;
+      if (record.routeId !== train.route_id || record.rowsStamp !== stamp) {
+        record.marker.setIcon(pathIcon(train));
+        record.routeId = train.route_id;
+        record.rowsStamp = stamp;
+      }
       // THE LABEL TRACKS THE DATA, AND IS NOT GATED ON route_id CHANGING. The re-icon
-      // below is gated that way, and the step-1 inventory proved what that costs: when
+      // above is gated that way, and the step-1 inventory proved what that costs: when
       // the route table loads late, a diamond keeps the fallback colour permanently
       // because route_id never changed. A name gated the same way would strand
       // "PATH route 862" forever after the real route name arrived. Recomputed every
@@ -346,13 +371,9 @@ function applyPath(data) {
       // since 6.3 while its own trip update is past OBS_FRESH_S, however healthy PATH is.
       record.marker.setLatLng(trainLatLng(train, pathGlideAt(train, now), record.fState));
       dimMarker(record.marker, vehicleMarkerAge("path", pathSystemAge(), train, now));
-      if (record.routeId !== train.route_id) {
-        record.marker.setIcon(pathIcon(train));
-        record.routeId = train.route_id;
-      }
       if (record.marker.isPopupOpen()) updatePopupKeepingFocus(record.marker);
     } else {
-      const newRecord = { routeId: train.route_id, latest: train, fState: {} };
+      const newRecord = { routeId: train.route_id, rowsStamp: rowsStamps.path ?? null, latest: train, fState: {} };
       newRecord._segId = `${train.route_id}|${train.prev_time}|${train.stop_id}`;
       train._route = computePathRouteSlice(train, (pathRoutesJoined() ? pathRouteIndex : PATH_NO_ROUTES).get(train.route_id), PATH_SLICE_OPTS);
       newRecord.marker = labeledMarker(

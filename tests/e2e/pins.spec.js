@@ -1205,6 +1205,13 @@ const NOT_RIDER_TEXT = {
   njtRoutes: "the same, NJ Transit's routes table",
   pathRoutes: "the same, PATH's routes table",
   ferryRoutes: "the same, the ferry's routes table",
+  /* CORRECTION ROUND 2 (item 39): A STATION'S OWN ROUTE IDS are joined to the routes table under
+     its stations table's stamp, so a station board's kicker tags ask whether the two tables hold
+     one stamp, and the stations tables' names join the question. A boolean again; never printed. */
+  railroadStops: "a static table's name, keying its stamp (item 39); never printed",
+  njtStops: "the same, NJ Transit's stations table",
+  pathStops: "the same, PATH's stations table",
+  ferryStops: "the same, the ferry's stops table",
 };
 
 const UNREACHED_STATES = {

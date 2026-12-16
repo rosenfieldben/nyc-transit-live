@@ -384,7 +384,14 @@ function stationRowButton(entry) {
     button.appendChild(label);
   }
 
-  button.addEventListener("click", () => selectStation(entry.key));
+  // ITEM 33 (the sweep): A ROW IS A DRAWN LINK, so it carries the stamp of the table its key came
+  // from and opens only while that table still holds it: a row left on screen across a swap (one
+  // whose repaint failed) would otherwise open the station the new table gave its id.
+  const drawn = stationLinkStamp(entry);
+  button.addEventListener("click", () => {
+    const now = findStationEntry(entry.key);
+    if (now && stationLinkOpens(drawn, stationLinkStamp(now))) selectStation(entry.key);
+  });
   item.appendChild(button);
   return item;
 }
@@ -460,7 +467,7 @@ function stationsReplaced(before, after) {
       panelStation = same;
       if (stationAlertSystem(same) && stationAlertsJoin(stationAlertSystem(same))) {
         panelAlertsAnnounced = alertIdentities(
-          shownAlerts(stationAlerts(alertsIndex, stationAlertSystem(same), same, panelBody)),
+          shownAlerts(stationAlerts(alertsIndex, stationAlertSystem(same), same, alertsBoard(stationAlertSystem(same), panelBody))),
         );
       }
       renderStationDetail({ tick: true });
@@ -824,8 +831,9 @@ function renderStationAlerts(entry) {
   // the same rows: an alert with no header to read is dropped by both rather than
   // becoming a blank bullet on one of them. Q24 (Release 2, Step 3): none while the page's
   // stamp for this system's stations and AlertFeed's differ.
+  // Item 38: the board's rows are folded in only while AlertFeed names the board's own stamp.
   const alerts = stationAlertsJoin(system)
-    ? shownAlerts(stationAlerts(alertsIndex, system, entry, panelBody))
+    ? shownAlerts(stationAlerts(alertsIndex, system, entry, alertsBoard(system, panelBody)))
     : [];
   const note = alertSourceNote(
     alertsSystems,
@@ -910,7 +918,7 @@ function stationAlertSpeech() {
   // change a rider has no way to see. A headerless alert arriving would otherwise have
   // said "new service alert for this station" over an unchanged list.
   const identities = alertIdentities(
-    shownAlerts(stationAlerts(alertsIndex, system, panelStation, panelBody)),
+    shownAlerts(stationAlerts(alertsIndex, system, panelStation, alertsBoard(system, panelBody))),
   );
   const speech = stationAlertAnnouncement(panelAlertsAnnounced, identities);
   panelAlertsAnnounced = identities;

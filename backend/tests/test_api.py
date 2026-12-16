@@ -2646,7 +2646,7 @@ async def test_alerts_loop_deadline_bounds_a_wedged_refresh(monkeypatch):
     hang = asyncio.Event()
     calls = {"n": 0}
 
-    async def alerts_fetch(client):
+    async def alerts_fetch(client, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             return feeds.AlertsFetch([], 0, {}, [])  # a successful empty poll fills the index
@@ -3689,7 +3689,7 @@ async def test_alerts_warming_before_first_poll_returns_503(client, alerts_cache
 async def test_alerts_failed_poll_keeps_last_known(client, alerts_cache, monkeypatch):
     alerts_cache.update(alerts=[ALERT], fetched_at=1000.0, active=1, suppressed=2)
 
-    async def boom(client_arg):
+    async def boom(client_arg, **_kwargs):
         raise RuntimeError("All alert feeds failed: every feed timed out")
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", boom)
@@ -3705,7 +3705,7 @@ async def test_alerts_failed_poll_keeps_last_known(client, alerts_cache, monkeyp
 
 
 async def test_alerts_successful_poll_replaces_index(client, alerts_cache, monkeypatch):
-    async def ok(client_arg):
+    async def ok(client_arg, **_kwargs):
         # decoded alerts, suppressed count, one failed feed and why, none served empty
         return feeds.AlertsFetch([ALERT], 3, {"bus": "connect error"}, [])
 
@@ -3742,7 +3742,7 @@ async def test_alerts_partial_failure_retains_down_system(client, alerts_cache, 
 
     fresh_subway = {**SUBWAY_ALERT, "id": "subway:2"}
 
-    async def partial(client_arg):
+    async def partial(client_arg, **_kwargs):
         # subway decoded, MNR down this poll
         return feeds.AlertsFetch([fresh_subway], 0, {"MNR": "HTTP 502"}, [])
 
@@ -3782,7 +3782,7 @@ async def test_alerts_ferry_feed_failure_marks_ferry_degraded(client, alerts_cac
 
     fresh_subway = {**SUBWAY_ALERT, "id": "subway:2"}
 
-    async def partial(client_arg):
+    async def partial(client_arg, **_kwargs):
         # MTA decoded, ferry down this poll
         return feeds.AlertsFetch([fresh_subway], 0, {"ferry": "connect error"}, [])
 
@@ -3811,7 +3811,7 @@ async def test_alerts_recovery_clears_retention(client, alerts_cache, monkeypatc
 
     fresh_mnr = {**ALERT, "id": "lmm:alert:2"}
 
-    async def recovered(client_arg):
+    async def recovered(client_arg, **_kwargs):
         return feeds.AlertsFetch([fresh_mnr], 0, {}, [])  # every feed decoded this poll
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", recovered)
@@ -3836,7 +3836,7 @@ async def test_alerts_all_failed_keeps_a_live_alert_and_its_last_decode_time(
     alerts_cache.update(alerts=[ALERT], fetched_at=1000.0, active=1, suppressed=7)
     alerts_cache["health"]["subway"]["fresh_at"] = 500.0
 
-    async def boom(client_arg):
+    async def boom(client_arg, **_kwargs):
         raise RuntimeError("All alert feeds failed: every feed timed out")
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", boom)
@@ -3861,7 +3861,7 @@ SUBWAY_OPEN_ALERT = {**ALERT, "id": "subway:open", "system": "subway", "ends_at"
 
 
 async def _total_outage_poll(monkeypatch, now):
-    async def boom(client_arg):
+    async def boom(client_arg, **_kwargs):
         raise RuntimeError("All alert feeds failed: every feed timed out")
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", boom)
@@ -3958,7 +3958,7 @@ async def test_alerts_deadline_timeout_takes_the_same_outage_path_as_an_all_fail
     for health in alerts_cache["health"].values():
         health["fresh_at"] = 1000.0
 
-    async def trickle(client_arg):
+    async def trickle(client_arg, **_kwargs):
         await asyncio.sleep(10)  # never lands inside the deadline
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", trickle)
@@ -4115,7 +4115,7 @@ async def test_alerts_partial_failure_after_a_total_one_does_not_double_charge_r
 
     fresh_subway = {**SUBWAY_OPEN_ALERT, "id": "subway:fresh"}
 
-    async def only_mnr_down(client_arg):
+    async def only_mnr_down(client_arg, **_kwargs):
         return feeds.AlertsFetch([fresh_subway], 0, {"MNR": "connect error"}, [])
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", only_mnr_down)
@@ -4170,7 +4170,7 @@ async def test_status_reports_alert_system_health(client, status_env, alerts_cac
 async def _poll_alerts_with(monkeypatch, fetched, now=None):
     """Run one real _refresh_alerts over a stubbed fetch result."""
 
-    async def stub(client_arg):
+    async def stub(client_arg, **_kwargs):
         if isinstance(fetched, BaseException):
             raise fetched
         return fetched
@@ -4398,7 +4398,7 @@ def _seed_retained_mnr(alerts_cache, retained_since):
 
 
 async def _poll_mnr_still_down(monkeypatch, now):
-    async def mnr_down(client_arg):
+    async def mnr_down(client_arg, **_kwargs):
         # the other three decoded zero, MNR still failing
         return feeds.AlertsFetch([], 0, {"MNR": "connect error"}, [])
 

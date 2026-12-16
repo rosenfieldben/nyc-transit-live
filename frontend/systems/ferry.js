@@ -15,8 +15,8 @@ const ferryRouteNames = new Map();
 
 // A boat's badge/icon color: its route color, or the neutral fallback for a boat
 // with no route (a 14b join miss, kept on the map and shown "Unassigned").
-function ferryColorFor(routeId) {
-  return ferryColorsJoined().get(routeId) ?? FERRY_FALLBACK_COLOR;
+function ferryColorFor(routeId, joined = ferryRoutesJoined()) {
+  return ferryColorsJoined(joined).get(routeId) ?? FERRY_FALLBACK_COLOR;
 }
 
 // The ferry's two tables' stamps (Release 2, Step 3). No server names the ferry's until Step 4.
@@ -31,11 +31,16 @@ const FERRY_NO_ROUTES = new Map();
 function ferryRoutesJoined() {
   return staticJoin(["ferryRoutes"], "ferry");
 }
-function ferryColorsJoined() {
-  return ferryRoutesJoined() ? ferryRouteColors : FERRY_NO_ROUTES;
+// ITEM 39: a dock's own route ids come from the stops table, so they join the routes table only
+// while the two tables hold one stamp, never under an envelope's.
+function ferryStationRoutesJoined() {
+  return tableSuppliedJoin("ferryStops", ["ferryRoutes"], "ferry");
 }
-function ferryNamesJoined() {
-  return ferryRoutesJoined() ? ferryRouteNames : FERRY_NO_ROUTES;
+function ferryColorsJoined(joined = ferryRoutesJoined()) {
+  return joined ? ferryRouteColors : FERRY_NO_ROUTES;
+}
+function ferryNamesJoined(joined = ferryRoutesJoined()) {
+  return joined ? ferryRouteNames : FERRY_NO_ROUTES;
 }
 
 async function loadFerryRoutes(g = null) {
@@ -159,10 +164,14 @@ function buildFerryDock(stop, g) {
           "",
           // R3: the routes calling here, as hulls in their published colours, sharing the kicker's
           // right-hand slot with the access glyph this dock was already publishing there.
-          (routeId) => ({
-            svg: ferryHullSvg(ferryColorFor(routeId)),
-            name: ferryNamesJoined().get(routeId) || routeId,
-          }),
+          // The dock's own route ids, joined under its stops table's stamp (item 39).
+          (routeId) => {
+            const joined = ferryStationRoutesJoined();
+            return {
+              svg: ferryHullSvg(ferryColorFor(routeId, joined)),
+              name: ferryNamesJoined(joined).get(routeId) || routeId,
+            };
+          },
         ),
     }));
     registerStation({

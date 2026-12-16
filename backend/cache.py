@@ -394,12 +394,15 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
 # states other than ready, which this step leaves alone (item 21: loading is still a 503, a
 # failed or not-configured load still [] under no-cache with no stamp and no validator).
 #
-# TWO URLS (item 19). The bare URL is answered under no-cache with a validator, so a reload
-# revalidates for a bodiless 304 rather than reusing an hour-old table; the stamped URL,
+# TWO URLS (items 19 and 32). The bare URL is answered under no-cache with a validator, so a
+# reload revalidates for a bodiless 304 rather than reusing an hour-old table; the stamped URL,
 # `?g=<stamps joined by a hyphen>`, names one generation for its whole life and so keeps
 # public, max-age=3600. Any other `g`, malformed ones included, is answered with the live
-# generation under no-cache, its stamp in the header. `g` is never reflected into a header or
-# a body: the header names what the server holds, never what was asked.
+# generation under no-cache, its stamp in the header, but one (item 32): on NJ Transit's two
+# endpoints, the `g` of the generation the trains' rows were decoded under, while that is not
+# the live one, is answered with that generation under no-cache, its own stamp in the header.
+# `g` is never reflected into a header or a body: the header names the generation the answer
+# was made from, never what was asked.
 
 # The header a stamped answer names its generations in: `archive=stamp` pairs, joined by a
 # comma and a space, in a fixed order per endpoint (item 18).

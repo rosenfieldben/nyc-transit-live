@@ -1048,14 +1048,20 @@ class AlertFeed(BaseModel):
     # /api/status because the client never fetches /api/status: without this, a
     # partial alerts outage was invisible to the rider-facing freshness marker.
     systems: dict[str, SystemFreshness] | None = None
-    # Release 2, Step 3 (the design's Q24, "Open at the build" items 18 and 22): per ARCHIVE
-    # (static_archives' keys, not the alert systems above, so there is one vocabulary and the
-    # page maps an alert system to its archive), the stamp of the generation the server holds
-    # when it answers. An alert's stops are the publisher's own ids, which no generation
-    # decodes, so this cannot say they match a table; it says whether the page's table and the
-    # server's agree, and the page joins a system's alerts to its stations only while they do.
-    # NJ Transit's alone at this step; null when the server holds none, and then left off the
-    # wire (_without_unnamed_generations).
+    # Release 2, Step 3 (the design's Q24, "Open at the build" items 18, 22 and 36 to 38): per
+    # ARCHIVE (static_archives' keys, not the alert systems above, so there is one vocabulary and
+    # the page maps an alert system to its archive), the stamp of the generation the server held
+    # when that system's own alerts response arrived, in the poll that last decoded it. Never the
+    # generation held when /api/alerts answers, and never the one held when the poll's other
+    # feeds landed: either relabels alerts fetched before a swap with the new generation's stamp,
+    # and the page would join them to the new tables, one station's closure on another where a
+    # swap renumbers stops. A poll in which the system failed, an undecodable response included,
+    # leaves it as it was. An alert's stops are the publisher's own ids, which no generation
+    # decodes, so this cannot say they match a table; it names the generation they were fetched
+    # under, and the page joins a system's alerts to its stations only while its stations table
+    # holds that same stamp: a stamped table never joins alerts whose feed names none (item 38).
+    # NJ Transit's alone at this step. Left off where no response has arrived under a held
+    # generation: null, and then left off the wire (_without_unnamed_generations).
     static_generations: dict[str, str] | None = None
 
     @model_serializer(mode="wrap")

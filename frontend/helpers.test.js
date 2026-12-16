@@ -4957,7 +4957,7 @@ test("Step 3: Q24: a system's alerts join its stations only while AlertFeed's st
   assert.equal(stamps.stationAlertsJoin("subway"), true, "another system's stamp is not named");
   assert.equal(stamps.stationAlertsJoin("bus"), true, "the bus has no archive until Step 4");
   stamps.noteAlertStamps(null);
-  assert.equal(stamps.stationAlertsJoin("njt"), true, "AlertFeed naming none joins as before Step 3");
+  assert.equal(stamps.stationAlertsJoin("njt"), false, "item 38: a stamped table never joins an AlertFeed that names none");
   // A board's joins are made within ITS envelope's stamp, while it renders, and no longer.
   assert.equal(stamps.withJoinStamps({ njt: B }, () => stamps.staticJoin(["njtStops"], "njt")), false);
   assert.equal(stamps.withJoinStamps({ njt: A }, () => stamps.staticJoin(["njtStops"], "njt")), true);
@@ -4965,6 +4965,79 @@ test("Step 3: Q24: a system's alerts join its stations only while AlertFeed's st
   assert.deepEqual(stamps.stationTableOf({ kind: "railroad", system: "MNR" }), { loader: "railroadStops", archive: "railroad_MNR" });
   assert.equal(stamps.stationTableOf({ kind: "airtrain" }), null, "no live answer names AirTrain");
   stamps.staticTables.delete("njtStops");
+});
+
+test("Step 3: ITEM 38: a stamped table joins only alerts whose feed names its stamp, and an unnamed feed only an unnamed table", () => {
+  const t = stamps.defineStaticTable("njtStops", ["njt"]);
+  t.loaded = true;
+  try {
+    const join = (table, feed) => {
+      t.stamps = table;
+      stamps.noteAlertStamps(feed);
+      return stamps.stationAlertsJoin("njt");
+    };
+    assert.equal(join({ njt: A }, { njt: A }), true, "both named, and equal");
+    assert.equal(join({ njt: A }, { njt: B }), false, "both named, and different");
+    assert.equal(join({ njt: A }, null), false, "the table alone named: a cold start's feed, fetched with no schedule held");
+    assert.equal(join({ njt: A }, { subway: A }), false, "the table alone named: the feed names only another archive");
+    assert.equal(join(null, { njt: A }), false, "the feed alone named");
+    assert.equal(join(null, null), true, "neither named: as before Step 3");
+    assert.equal(join({ subway: A }, {}), true, "neither named for this archive");
+    // A board's envelope and the rows' stamps are not AlertFeed's, and change none of it.
+    t.stamps = { njt: A };
+    stamps.noteAlertStamps(null);
+    stamps.noteRowsStamps("njt", { njt: A });
+    assert.equal(stamps.withJoinStamps({ njt: A }, () => stamps.stationAlertsJoin("njt")), false);
+    stamps.noteRowsStamps("njt", null);
+  } finally {
+    stamps.noteAlertStamps(null);
+    stamps.staticTables.delete("njtStops");
+  }
+});
+
+test("Step 3: ITEM 39: an id a static table supplies joins another table only while the two hold one stamp", () => {
+  const stops = stamps.defineStaticTable("njtStops", ["njt"]);
+  const routes = stamps.defineStaticTable("njtRoutes", ["njt"]);
+  const railStops = stamps.defineStaticTable("railroadStops", ["railroad_LIRR", "railroad_MNR"]);
+  const railRoutes = stamps.defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"]);
+  for (const table of [stops, routes, railStops, railRoutes]) table.loaded = true;
+  const njt = (a, b) => {
+    stops.stamps = a;
+    routes.stamps = b;
+    return stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt");
+  };
+  try {
+    assert.equal(njt({ njt: A }, { njt: A }), true, "one stamp");
+    assert.equal(njt({ njt: B }, { njt: A }), false, "the stations moved on, the routes did not");
+    assert.equal(njt({ njt: A }, { njt: B }), false, "the routes moved on, the stations did not");
+    assert.equal(njt({ njt: A }, null), false, "the stations table alone named");
+    assert.equal(njt(null, { njt: A }), false, "the routes table alone named");
+    assert.equal(njt(null, null), true, "the unstamped pair agrees, as before Step 3");
+    // No envelope is consulted: the board kept on a moved popup names A, the rows name A, and the
+    // stations table's B route ids still do not join A's routes table; and the other way about.
+    stops.stamps = { njt: B };
+    routes.stamps = { njt: A };
+    stamps.noteRowsStamps("njt", { njt: A });
+    assert.equal(stamps.withJoinStamps({ njt: A }, () => stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt")), false);
+    assert.equal(stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt"), false);
+    assert.equal(stamps.staticJoin(["njtRoutes"], "njt"), true, "while a row the A envelope supplied still joins A's routes");
+    stops.stamps = { njt: A };
+    stamps.noteRowsStamps("njt", { njt: B });
+    assert.equal(stamps.withJoinStamps({ njt: B }, () => stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt")), true);
+    stamps.noteRowsStamps("njt", null);
+    // A table that names two archives is judged per archive.
+    railStops.stamps = { railroad_LIRR: B, railroad_MNR: A };
+    railRoutes.stamps = { railroad_LIRR: A, railroad_MNR: A };
+    assert.equal(stamps.tableSuppliedJoin("railroadStops", ["railroadRoutes"], "railroad_LIRR"), false);
+    assert.equal(stamps.tableSuppliedJoin("railroadStops", ["railroadRoutes"], "railroad_MNR"), true);
+    // A table not loaded names nothing.
+    routes.loaded = false;
+    routes.stamps = { njt: A };
+    stops.stamps = null;
+    assert.equal(stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt"), true, "nothing to join, and nothing named");
+  } finally {
+    for (const name of ["njtStops", "njtRoutes", "railroadStops", "railroadRoutes"]) stamps.staticTables.delete(name);
+  }
 });
 
 test("Step 3: ITEM 33: a vehicle row is joined under its own envelope's stamp, and nothing a board or a 409 names", () => {

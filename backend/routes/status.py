@@ -119,10 +119,10 @@ async def get_alerts(request: Request, response: Response) -> dict:
 
 
 def _fetched_generations(entry: dict) -> dict[str, str] | None:
-    """AlertFeed.static_generations (item 36): archive to the stamp of the generation the
-    server held when that system's alerts were last fetched successfully, NJ Transit's alone
-    until Step 4 names the others; null where no such fetch has landed or none was held at
-    it, and then left off the wire."""
+    """AlertFeed.static_generations (items 36 and 37): archive to the stamp of the generation
+    the server held when that system's own alerts response arrived, in the poll that last
+    decoded it, NJ Transit's alone until Step 4 names the others; null where no such response
+    has arrived under a held generation, and then left off the wire."""
     return dict(entry.get("static_generations") or {}) or None
 
 

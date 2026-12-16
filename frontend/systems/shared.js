@@ -532,8 +532,12 @@ let subwayKeyFocusSets = new Map(); // bullet id -> the route ids it focuses
 
 // Whatever the map can currently draw a train for. The loaded route list is subway.js's
 // (routeIndex), and it loads after this file, so both are read late and by name.
+// ITEM 33: the trains' route ids join the routes table (which bullets draw something, and with
+// whom they share track) only while the trains' envelope and the routes table hold one stamp;
+// otherwise the key is the table's alone, as before the first poll.
 function subwayTrainRoutes() {
   if (typeof trains === "undefined") return [];
+  if (!staticJoin(["subwayRoutes"], "subway")) return [];
   return [...new Set([...trains.values()].map((record) => record.latest?.route_id).filter(Boolean))];
 }
 
@@ -2290,7 +2294,10 @@ function keepStaticStamps(name, archives, stamps) {
 // ITEM 35: THE TABLE'S STAMP IS PART OF THE SWAP. It is set before the commit runs, so every
 // render the swap causes (the panel's, a moved popup's, an open vehicle popup's) joins the new
 // tables under their own stamp and never the old one's, and it is undone with the tables when
-// the commit throws. Set after the commit, as first built, the commit's own renders read the
+// the commit throws. A commit throws only from its transaction, which undoes itself: whatever
+// runs after the transaction (afterStationsReplaced, buildStationSet's `after`, the subway key)
+// is guarded, so the stamp is never undone while the new tables stand (the sweep, correction
+// round 2). Set after the commit, as first built, the commit's own renders read the
 // new registry under the old stamp: an alert on one id shown on the station the new table
 // gave that id. staticReloading reads, while the commit runs, whether the table was loaded
 // before it, so a first load is still read as a first load.
@@ -2383,7 +2390,16 @@ function buildStationSet(loader, build, { after = null } = {}) {
         },
       ]);
       afterStationsReplaced(replaced);
-      if (after) after();
+      // AFTER THE TRANSACTION AND GUARDED, as afterStationsReplaced's steps are (item 35, the
+      // sweep): a tail that throws cannot reach takeStaticTable's undo of the stamp while the new
+      // stations stand, which would label them with the stamp of the table they replaced.
+      if (after) {
+        try {
+          after();
+        } catch {
+          /* the stations are swapped whole; a surface that could not follow catches up on its cadence */
+        }
+      }
     },
   };
 }
@@ -2436,6 +2452,7 @@ function replaceStations(loader, entries, undo, inScope = () => true) {
         kept.setLatLng(latlng);
         kept._stationDescriptor = describe;
       });
+      adoptStationLook(kept, built, undo);
       const now = kept._stationDescriptor(kept);
       const descriptor = openStation;
       const was = { station: descriptor.station, url: descriptor.url, render: descriptor.render };
@@ -2464,6 +2481,46 @@ function replaceStations(loader, entries, undo, inScope = () => true) {
   stationRegistry.splice(0, stationRegistry.length, ...registry.filter((entry) => !drop.has(entry)), ...entries);
   undo.push(() => stationRegistry.splice(0, stationRegistry.length, ...registry));
   return { before, after: entries, moved };
+}
+
+// ITEM 39 (the sweep): THE KEPT MARKER TAKES THE NEW ENTRY'S LOOK. The marker an open popup keeps
+// across a swap was drawn from the replaced table's answer, and so were its ring, its icon and its
+// label (a subway stop's complex decides whether it is a ring and whether it names itself), so the
+// marker the new answer built for the same station lends it its own, undone with the swap. The
+// style keys are stationMarkStyle's and ferryDockStyle's, never the focus's opacity.
+const STATION_LOOK_KEYS = ["radius", "fillColor", "fillOpacity", "color", "weight", "stroke"];
+function adoptStationLook(kept, built, undo) {
+  if (typeof kept.setStyle === "function" && built.options) {
+    const pick = (options) => Object.fromEntries(STATION_LOOK_KEYS.filter((key) => key in options).map((key) => [key, options[key]]));
+    const was = pick(kept.options);
+    const now = pick(built.options);
+    kept.setStyle(now);
+    if (typeof kept.setRadius === "function" && now.radius != null) kept.setRadius(now.radius);
+    undo.push(() => {
+      kept.setStyle(was);
+      if (typeof kept.setRadius === "function" && was.radius != null) kept.setRadius(was.radius);
+    });
+  }
+  if (typeof kept.setIcon === "function" && built.options && built.options.icon && kept.options.icon !== built.options.icon) {
+    const icon = kept.options.icon;
+    kept.setIcon(built.options.icon);
+    undo.push(() => kept.setIcon(icon));
+  }
+  const labelOf = (marker) => {
+    const tooltip = typeof marker.getTooltip === "function" ? marker.getTooltip() : null;
+    return tooltip ? { content: tooltip.getContent(), options: { ...tooltip.options } } : null;
+  };
+  const relabel = (label) => {
+    kept.unbindTooltip();
+    if (label) kept.bindTooltip(label.content, label.options);
+  };
+  const was = labelOf(kept);
+  const now = labelOf(built);
+  const same = (a, b) => (a == null ? b == null : b != null && a.content === b.content && a.options.className === b.options.className);
+  if (!same(was, now)) {
+    relabel(now);
+    undo.push(() => relabel(was));
+  }
 }
 
 // AFTER THE TRANSACTION, the surfaces that hold a station: the panel (its open station and its
@@ -3447,8 +3504,9 @@ function stationAlertsBlock(system, station, body) {
   // rider is never shown an empty-looking station while the alert feed is down.
   //
   // Q24 (Release 2, Step 3): the station's alerts are left off while the page's stamp for its
-  // stations and AlertFeed's differ; the freshness marker is not a join and still shows.
-  const alerts = stationAlertsJoin(system) ? stationAlerts(alertsIndex, system, station, body) : [];
+  // stations and AlertFeed's differ; the freshness marker is not a join and still shows. The
+  // board's rows are folded in only while AlertFeed names the board's own stamp (item 38).
+  const alerts = stationAlertsJoin(system) ? stationAlerts(alertsIndex, system, station, alertsBoard(system, body)) : [];
   return alertsBlockHtml(alerts) + staleAlertsMarker();
 }
 
@@ -3459,7 +3517,10 @@ function stationAlertsBlock(system, station, body) {
 // not a live stream. A newly-arrived alert appears the next time the popup opens or
 // updates, the same contract the arrivals popups follow.
 function routeAlertsBlock(system, routeId) {
-  return alertsBlockHtml(matchRouteAlerts(alertsIndex, system, routeId)) + staleAlertsMarker();
+  // Items 33 and 38: a vehicle row's route id joins AlertFeed only while AlertFeed names the stamp
+  // of the envelope that supplied the row; the freshness marker is not a join and still shows.
+  const alerts = routeAlertsJoin(system) ? matchRouteAlerts(alertsIndex, system, routeId) : [];
+  return alertsBlockHtml(alerts) + staleAlertsMarker();
 }
 
 // Agency-wide (selector-less) alerts get a dismissible banner over the map instead

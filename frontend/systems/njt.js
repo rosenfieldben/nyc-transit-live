@@ -74,8 +74,16 @@ const NJT_NO_ROUTES = new Map();
 function njtRoutesJoined() {
   return staticJoin(["njtRoutes"], "njt");
 }
-function njtRouteNamesJoined() {
-  return njtRoutesJoined() ? njtRouteNames : NJT_NO_ROUTES;
+// ITEM 39: A STATION'S OWN ROUTE IDS come from the stations table, so they are joined to the
+// routes table only while the two tables hold one stamp, and never under an envelope's: the
+// board kept on a moved popup names the old stamp, and under it the new table's route ids read
+// the old routes table (route 2, Montclair-Boonton under A, on a Newark Penn that B's table
+// says only the Northeast Corridor calls at).
+function njtStationRoutesJoined() {
+  return tableSuppliedJoin("njtStops", ["njtRoutes"], "njt");
+}
+function njtRouteNamesJoined(joined = njtRoutesJoined()) {
+  return joined ? njtRouteNames : NJT_NO_ROUTES;
 }
 
 async function loadNjtRoutes(g = null) {
@@ -304,9 +312,11 @@ function buildNjtStation(station, g, coords) {
           popupMarkHtml(markerMarkHtml(m)),
           // R3: and the lines calling here, as body-only tags, through njtBranch, which R1 re-keyed
           // by route id for exactly this. NJ Transit's tags are the widest of the five families,
-          // which is what set the shared count at three.
+          // which is what set the shared count at three. The station's own route ids, so joined
+          // under its stations table's stamp (item 39), not the board's.
           (routeId) => {
-            const branch = njtBranch(routeId);
+            const joined = njtStationRoutesJoined();
+            const branch = njtBranch(routeId, joined);
             return {
               svg: railRouteTagSvg({
                 system: "NJT",
@@ -314,7 +324,7 @@ function buildNjtStation(station, g, coords) {
                 color: branch.color,
                 textColor: branch.textColor,
               }),
-              name: njtRouteName(routeId, njtRouteNamesJoined()) || branch.code,
+              name: njtRouteName(routeId, njtRouteNamesJoined(joined)) || branch.code,
             };
           },
         ),
@@ -340,9 +350,12 @@ function buildNjtStation(station, g, coords) {
       arrivalsUrl,
       marker,
       layer: njtStations,
+      // A board row's route id, resolved inside the board's withJoinStamps (stations.js), so
+      // under the stamp of the envelope that supplied it.
       nameFor: (routeId) => njtRouteName(routeId, njtRouteNamesJoined()),
-      // R1: and the panel's chip, the second of the two board resolvers that ruling moved.
-      colorFor: (routeId) => railBranchColor(njtBranch(routeId).color),
+      // R1: and the panel's chip, the second of the two board resolvers that ruling moved. A chip
+      // is the station's own route id, joined under its stations table's stamp (item 39).
+      colorFor: (routeId) => railBranchColor(njtBranch(routeId, njtStationRoutesJoined()).color),
     });
   }
 }
@@ -389,10 +402,11 @@ function njtTagState(train, now = correctedNow()) {
    the panel's chip resolve a colour for a route with no train in hand, and giving them their own
    `.get()` would be finding N6 reproduced inside its own fix. One lookup, the way
    systems/railroad.js's railroadBranch has always been keyed. */
-function njtBranch(routeId) {
+function njtBranch(routeId, joined = njtRoutesJoined()) {
   // Joined within one stamp (Release 2, Step 3): under a stamp the routes table does not hold,
-  // a route reads as one the table lacks, the fallback below.
-  const joined = njtRoutesJoined();
+  // a route reads as one the table lacks, the fallback below. `joined` is the gate of whatever
+  // supplied the id: a live row's envelope by default, the stations table for a station's own
+  // route ids (item 39).
   const names = joined ? njtRouteNames : NJT_NO_ROUTES;
   const shortNames = joined ? njtRouteShortNames : NJT_NO_ROUTES;
   const paints = joined ? njtRoutePaints : NJT_NO_ROUTES;

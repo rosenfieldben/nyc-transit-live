@@ -6484,6 +6484,24 @@ function noteRowsStamps(source, raw) {
   for (const named of rowsStampsBySource.values()) Object.assign(rowsStamps, named);
 }
 
+// ITEM 33 (the sweep): A SOURCE WHOSE ROWS ON SCREEN ARE OF TWO ENVELOPES. An apply that throws
+// part way leaves the new envelope's rows before the throw and the kept ones after it, and neither
+// stamp is theirs together, so every archive either envelope named joins nothing until an apply
+// succeeds: the rows are drawn where the server placed them, as a miss is. The mark is no stamp a
+// table can hold (STAMP_PATTERN never matches it), so every join reading it refuses. An archive
+// neither envelope named is left unnamed, as before Step 3.
+const ROWS_OF_TWO_ENVELOPES = "rows of two envelopes";
+function noteRowsOfTwoEnvelopes(source, kept) {
+  const archives = new Set([...Object.keys(kept || {}), ...Object.keys(rowsStampsBySource.get(source) || {})]);
+  rowsStampsBySource.set(source, Object.fromEntries([...archives].map((archive) => [archive, ROWS_OF_TWO_ENVELOPES])));
+  for (const archive of Object.keys(rowsStamps)) delete rowsStamps[archive];
+  for (const named of rowsStampsBySource.values()) Object.assign(rowsStamps, named);
+}
+// The stamps a source's rows on screen came with, as noteRowsStamps last took them.
+function rowsStampsOf(source) {
+  return rowsStampsBySource.get(source) ?? null;
+}
+
 // The stamps a loaded table's answer named, or null (not loaded, unknown, or unstamped).
 function staticTableStamps(name) {
   const table = staticTables.get(name);
@@ -6520,6 +6538,31 @@ function staticJoin(names, archive) {
   return tablesJoin(names.map(staticTableStamps), archive, joinStamps());
 }
 
+// ITEM 39: THE STAMP A TABLE HOLDS for one archive, or null where it named none (or has not
+// loaded).
+function tableStamp(name, archive) {
+  const stamps = staticTableStamps(name);
+  return stamps && stamps[archive] != null ? stamps[archive] : null;
+}
+
+// Items 38 and 39: two stamps agree only when both name the same stamp or neither names one. A
+// stamp named on one side alone is not agreement: the side that names none is of a generation
+// nothing on the page can identify.
+function sameStamp(a, b) {
+  return (a ?? null) === (b ?? null);
+}
+
+// ITEM 39: THE TABLE-TO-TABLE JOIN. May an id one static table supplied (a station's own route
+// ids, from its stations table) be joined to the tables `names`, for a tag, a chip, a colour, a
+// line name or an accessible name? Only while each holds the supplier's stamp for `archive`;
+// two tables that name no stamp agree, as before Step 3. No envelope is consulted, a board's or
+// the rows': an envelope governs the ids its own rows carry and nothing else. While the two
+// differ, the id is drawn as a route the table lacks is drawn.
+function tableSuppliedJoin(supplier, names, archive) {
+  const own = tableStamp(supplier, archive);
+  return names.every((name) => sameStamp(tableStamp(name, archive), own));
+}
+
 // ITEM 33: THE STAMP A DRAWN LINK CARRIES, that of the stations table its key came from, for
 // that key's archive, or null where the table named none (or the entry has no table).
 function stationLinkStamp(entry) {
@@ -6544,14 +6587,45 @@ const ALERT_SYSTEM_STATIONS = {
   njt: "njtStops",
 };
 
-// Q24 (3.7): are a system's alerts joined to its stations? Only while the page's stamp for its
-// stations equals AlertFeed's, since an alert's stops are the publisher's own ids and an alert
-// on another station misleads where one left off only omits. AlertFeed naming no stamp for the
-// system's archive joins as before Step 3. The banner is not a join and is never gated.
+// Q24 (3.7) AND ITEM 38: are a system's alerts joined to its stations? Only while the page's
+// stamp for its stations equals AlertFeed's, since an alert's stops are the publisher's own ids
+// and an alert on another station misleads where one left off only omits. A stamped table never
+// joins alerts whose feed names no stamp for its archive (item 38: a cold start's first alerts
+// poll can land before the schedule has loaded, and its alerts name none); an AlertFeed that
+// names none joins only a table that names none, as before Step 3. The banner is not a join and
+// is never gated.
 function stationAlertsJoin(system) {
-  const archive = Object.hasOwn(ALERT_SYSTEM_ARCHIVES, system) ? ALERT_SYSTEM_ARCHIVES[system] : null;
+  const archive = alertSystemArchive(system);
   if (!archive) return true;
-  return tablesJoin([staticTableStamps(ALERT_SYSTEM_STATIONS[system])], archive, alertStamps);
+  return sameStamp(tableStamp(ALERT_SYSTEM_STATIONS[system], archive), alertStamps[archive]);
+}
+
+// The archive a station-alert system's stations come from, or null (the bus, whose alerts no
+// archive's stamp names until Step 4).
+function alertSystemArchive(system) {
+  return Object.hasOwn(ALERT_SYSTEM_ARCHIVES, system) ? ALERT_SYSTEM_ARCHIVES[system] : null;
+}
+
+// ITEM 38, THE BOARD'S HALF OF THE STATION ALERT JOIN: a station's alerts are matched against its
+// own route ids (its stations table's, under stationAlertsJoin) and the route ids of its board's
+// rows, and a board's row route ids are its envelope's (item 24). So the board is folded in only
+// while AlertFeed names the board's own envelope's stamp for the system's archive; otherwise null,
+// and the station's own ids are matched alone. A board kept on a moved popup or panel across a swap
+// names the old stamp, and its route ids read against the new AlertFeed's selectors name other lines.
+function alertsBoard(system, body) {
+  const archive = alertSystemArchive(system);
+  if (!archive || !body) return body;
+  const named = envelopeStamps(body.static_generations)[archive];
+  return sameStamp(named, alertStamps[archive]) ? body : null;
+}
+
+// ITEM 33 AND 38: a vehicle row's route id is matched against AlertFeed's route selectors (a train's
+// or a boat's popup) only while AlertFeed names the stamp of the vehicle envelope that supplied the
+// rows on screen; two that name none agree, as before Step 3.
+function routeAlertsJoin(system) {
+  const archive = alertSystemArchive(system);
+  if (!archive) return true;
+  return sameStamp(rowsStamps[archive], alertStamps[archive]);
 }
 
 // AlertFeed's stamps, taken whole from each answer that lands.
@@ -6674,6 +6748,7 @@ if (typeof module !== "undefined" && module.exports) {
     STATION_TABLES, stationTableOf,
     staticTables, liveStamps, rowsStamps, alertStamps, defineStaticTable, noteRowsStamps, staticTableStamps,
     joinStamps, withJoinStamps, staticJoin, stationLinkStamp, stationLinkOpens, ALERT_SYSTEM_STATIONS,
-    stationAlertsJoin, noteAlertStamps,
+    stationAlertsJoin, noteAlertStamps, tableStamp, sameStamp, tableSuppliedJoin,
+    alertSystemArchive, alertsBoard, routeAlertsJoin, ROWS_OF_TWO_ENVELOPES, noteRowsOfTwoEnvelopes, rowsStampsOf,
   };
 }

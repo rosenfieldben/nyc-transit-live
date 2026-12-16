@@ -17,7 +17,9 @@ under test:
     reflected;
   - the arrivals board's 409, and the order of its checks;
   - the rows' generation answered for its own `g` while the rows trail the live one (item 32);
-  - AlertFeed's stamp, as of each system's last successful fetch, across a swap (item 36);
+  - AlertFeed's stamp, as of each system's last successful fetch, across a swap (item 36), read
+    where that system's own response arrived, through the real fetch and the real poll
+    (item 37), and a cold start's shape, which names none (item 38);
   - a swap held at the trains poll's await: no response pairs rows of one generation with the
     stamp of the other;
   - item 30's fault: an endpoint answers 200 unstamped under no-cache, logged once.
@@ -35,18 +37,19 @@ from pathlib import Path
 import httpx
 import njt_generations
 import pytest
+from test_feeds_alerts import _alert_feed
 from test_static_generation import TU, TU_NOW, archive, build
 
 import airtrain_static
 import bus_static
 import cache
+import feeds
 import main as app_module
 import njt_auth
 import njt_static
 import pollers
 import static_refresh
 import static_shared
-from feeds import AlertsFetch, AllAlertFeedsFailed
 from feeds import njt as njt_feed
 
 pytestmark = pytest.mark.anyio
@@ -936,6 +939,13 @@ async def test_alternating_requests_make_two_bodies_per_endpoint(rows_world, mon
         for query in (f"?g={STAMP_A}", "", f"?g={STAMP_A}", "", f"?g={STAMP_A}", ""):
             assert (await get(path + query)).status_code == 200
     assert sorted(made) == ["/api/njt-routes"] * 2 + ["/api/njt-stops"] * 2
+    # The rows' answer, first made here while B was live, is A's tables: stop 105 named as A's
+    # generation names it, and the bare URL's (B's) names it otherwise (the confirmation pass's
+    # mutant, B's tables under A's stamp, passed this file whole without it).
+    rows_names = {s["id"]: s["name"] for s in (await get(f"/api/njt-stops?g={STAMP_A}")).json()}
+    bare_names = {s["id"]: s["name"] for s in (await get("/api/njt-stops")).json()}
+    assert rows_names["105"] == a.stops["105"]["name"]
+    assert bare_names["105"] != a.stops["105"]["name"]
     bodies = app_module.app.state.stamped_static_bodies
     assert {path: len(held) for path, held in bodies.items()} == {
         "/api/njt-stops": 2,
@@ -952,28 +962,85 @@ async def test_alternating_requests_make_two_bodies_per_endpoint(rows_world, mon
 
 
 # ---------------------------------------------------------------------------
-# AlertFeed's stamp: the generation held at each system's last successful fetch (item 36)
+# AlertFeed's stamp: the generation held where each system's own response arrived, in the
+# poll that last decoded it (items 36 and 37), and a cold start's shape (item 38)
 # ---------------------------------------------------------------------------
 
-NJT_ALERT = {
-    "id": "njt-penn-platforms",
-    "system": "njt",
-    "header": "Platforms closed",
-    "description": None,
-    "effect": "NO_SERVICE",
-    "cause": "MAINTENANCE",
-    "routes": [],
-    "stops": ["105"],
-    "starts_at": None,
-    "ends_at": None,
-}
+# NJ Transit's alert on stop 105, as its feed publishes it, and a feed with nothing to say.
+NJT_ALERT_FEED = _alert_feed(
+    [{"id": "njt-penn-platforms", "stops": ["105"], "header": [("Platforms closed", "en")]}]
+)
+QUIET_FEED = _alert_feed([])
+ALERT_SYSTEMS = ("subway", "bus", "LIRR", "MNR", "ferry", "njt")
+
+
+class AlertsWire:
+    """Every alert feed's answer for the real fetch (feeds.fetch_service_alerts): the five
+    keyless feeds through the client handed to the real poll, NJ Transit's through
+    njt_auth.njt_post, the seam the fetch uses. A feed answers its feed (NJ Transit's alert on
+    stop 105, the others nothing), fails, answers an undecodable body, or is held until
+    released. Nothing is sent anywhere."""
+
+    def __init__(self) -> None:
+        self.answer: dict[str, str] = {}
+        self.holds: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}
+        self.arrived: dict[str, bool] = {}
+        self.system_of = {feeds.ALERT_FEED_URLS[system]: system for system in ALERT_SYSTEMS}
+
+    def hold(self, system: str) -> tuple[asyncio.Event, asyncio.Event]:
+        """Hold `system`'s response in the next poll: (waiting, release)."""
+        self.holds[system] = (asyncio.Event(), asyncio.Event())
+        return self.holds[system]
+
+    async def respond(self, system: str) -> bytes:
+        if system in self.holds:
+            waiting, release = self.holds.pop(system)
+            waiting.set()
+            await release.wait()
+        answer = self.answer.get(system, "ok")
+        if answer == "fail":
+            if system == "njt":
+                raise njt_auth.NjtUpstreamError("upstream 502")
+            raise httpx.ConnectError("upstream down")
+        self.arrived[system] = True
+        if answer == "undecodable":
+            return b"\x00"
+        return NJT_ALERT_FEED if system == "njt" else QUIET_FEED
+
+    async def get(self, url: str) -> "AlertsWire":
+        self._content = await self.respond(self.system_of[url])
+        return self
+
+    @property
+    def content(self) -> bytes:
+        return self._content
+
+    def raise_for_status(self) -> None:
+        pass
+
+    async def njt_post(self, url, form=None, **_kwargs) -> bytes:
+        assert url == feeds.ALERT_FEED_URLS["njt"]
+        return await self.respond("njt")
+
+    def outcome(self, failed) -> None:
+        """The next poll's answers: every system in `failed` fails, or every system for "all"."""
+        down = set(ALERT_SYSTEMS) if failed == "all" else set(failed)
+        self.answer = {system: "fail" if system in down else "ok" for system in ALERT_SYSTEMS}
+        self.arrived = {}
+
+    async def refresh(self) -> None:
+        await pollers._refresh_alerts(app_module.app, self)  # type: ignore[arg-type]
+
+    async def poll(self, failed) -> dict:
+        self.outcome(failed)
+        await self.refresh()
+        return (await get("/api/alerts")).json()
 
 
 @pytest.fixture
 def alerts_world(rows_world, monkeypatch):
-    """The real alerts poll over a stubbed fetch, NJ Transit configured (dummy credentials, the
-    fetch stubbed, so nothing is sent), each poll's outcome queued: a set of failed systems, or
-    "all" for a poll in which every feed failed."""
+    """The real alerts poll through the real fetch, NJ Transit configured (dummy credentials;
+    its POST answered by the wire, so nothing is sent)."""
     monkeypatch.setenv(njt_auth.USERNAME_VAR, "stamp-test-user")
     monkeypatch.setenv(njt_auth.PASSWORD_VAR, "stamp-test-password")
     # Refilled in place: rows_world patched app.state.alerts_cache already, and a second patch of
@@ -981,29 +1048,18 @@ def alerts_world(rows_world, monkeypatch):
     entry = app_module.app.state.alerts_cache
     entry.clear()
     entry.update(app_module._fresh_alerts_entry())
-    assert "njt" in entry["health"]
-    outcomes: list = []
+    assert sorted(entry["health"]) == sorted(ALERT_SYSTEMS)
+    wire = AlertsWire()
+    monkeypatch.setattr(njt_auth, "njt_post", wire.njt_post)
+    return wire
 
-    async def fetch(_client):
-        failed = outcomes.pop(0)
-        if failed == "all":
-            raise AllAlertFeedsFailed({system: "upstream 502" for system in ("njt", "subway")})
-        return AlertsFetch(
-            alerts=[] if "njt" in failed else [dict(NJT_ALERT)],
-            suppressed=0,
-            failed={system: "upstream 502" for system in failed},
-            served_empty=[],
-            headers={},
-        )
 
-    monkeypatch.setattr(app_module, "fetch_service_alerts", fetch)
+def _alert_ids(body: dict) -> list[str]:
+    return [alert["id"] for alert in body["alerts"]]
 
-    async def poll(failed) -> dict:
-        outcomes.append(failed)
-        await pollers._refresh_alerts(app_module.app, None)
-        return (await get("/api/alerts")).json()
 
-    return poll
+def _systems_ok(body: dict) -> dict[str, bool]:
+    return {system: block["ok"] for system, block in body["systems"].items()}
 
 
 async def test_alerts_name_the_generation_held_at_their_last_successful_fetch(
@@ -1013,26 +1069,27 @@ async def test_alerts_name_the_generation_held_at_their_last_successful_fetch(
     its alerts were last fetched successfully, never the one held as it answers: across a swap
     between two alert polls it stays A until the next successful NJ Transit fetch; a poll in
     which every feed failed, and one in which another system alone succeeded, leave it with the
-    alerts kept; the next success moves it. Mutations 51 to 53 fail here."""
-    poll = alerts_world
-    first = await poll(set())
+    alerts kept; the next success moves it. Through the real fetch and the real poll since item
+    37. Mutations 51 to 53 fail here."""
+    wire = alerts_world
+    first = await wire.poll(set())
     assert first["static_generations"] == {"njt": STAMP_A}
-    assert [alert["id"] for alert in first["alerts"]] == ["njt-penn-platforms"]
+    assert _alert_ids(first) == ["njt-penn-platforms"]
 
     static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
     between = await get("/api/alerts")
     assert between.json()["static_generations"] == {"njt": STAMP_A}
 
-    outage = await poll("all")
+    outage = await wire.poll("all")
     assert outage["static_generations"] == {"njt": STAMP_A}
-    assert [alert["id"] for alert in outage["alerts"]] == ["njt-penn-platforms"]
+    assert _alert_ids(outage) == ["njt-penn-platforms"]
 
-    others_only = await poll({"njt"})
+    others_only = await wire.poll({"njt"})
     assert others_only["static_generations"] == {"njt": STAMP_A}
-    assert [alert["id"] for alert in others_only["alerts"]] == ["njt-penn-platforms"]
+    assert _alert_ids(others_only) == ["njt-penn-platforms"]
     assert [alert["provenance"] for alert in others_only["alerts"]] == ["retained"]
 
-    moved = await poll(set())
+    moved = await wire.poll(set())
     assert moved["static_generations"] == {"njt": STAMP_B}
 
 
@@ -1041,21 +1098,119 @@ async def test_alerts_name_no_stamp_before_a_fetch_or_where_none_was_held(
 ):
     """Left off where no successful NJ Transit fetch has landed, and where none was held at the
     last one; and left as it was by the retention cap."""
-    poll = alerts_world
+    wire = alerts_world
     entry = app_module.app.state.alerts_cache
     entry.update(alerts=[], fetched_at=TU_NOW)
     assert "static_generations" not in (await get("/api/alerts")).json()
-    assert (await poll({"njt"})).get("static_generations") is None
-    assert (await poll(set()))["static_generations"] == {"njt": STAMP_A}
+    assert (await wire.poll({"njt"})).get("static_generations") is None
+    assert (await wire.poll(set()))["static_generations"] == {"njt": STAMP_A}
     # Past the retention cap with NJ Transit failing: its kept alerts drop, its stamp stays.
     later = TU_NOW + pollers.ALERT_RETENTION_MAX_S + 60
-    await poll({"njt"})
+    await wire.poll({"njt"})
     monkeypatch.setattr(app_module.time, "time", lambda: later)
-    capped = await poll({"njt"})
+    capped = await wire.poll({"njt"})
     assert capped["alerts"] == []
     assert capped["static_generations"] == {"njt": STAMP_A}
     app_module.app.state.static = {}
-    assert "static_generations" not in await poll(set())
+    assert "static_generations" not in await wire.poll(set())
+
+
+async def test_alerts_name_the_generation_held_when_njts_own_response_arrived(
+    rows_world, alerts_world
+):
+    """Item 37. NJ Transit's alerts arrive while A is held; B is promoted while the ferry's feed
+    is still pending; the ferry's feed lands. AlertFeed names A over NJ Transit's alert, all six
+    systems ok: the stamp is read where NJ Transit's own response arrived, not when the slowest
+    feed landed (at 027a787 it named B, and the page joined A's alert to B's tables)."""
+    wire = alerts_world
+    wire.outcome(set())
+    waiting, release = wire.hold("ferry")
+    poll = asyncio.create_task(wire.refresh())
+    await waiting.wait()
+    assert wire.arrived.get("njt") is True
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    release.set()
+    await poll
+    body = (await get("/api/alerts")).json()
+    assert body["static_generations"] == {"njt": STAMP_A}
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+    assert _systems_ok(body) == dict.fromkeys(ALERT_SYSTEMS, True)
+
+
+async def test_alerts_name_the_generation_held_when_a_held_njt_response_arrives(
+    rows_world, alerts_world
+):
+    """Item 37. NJ Transit's own response held across the promotion, the other five landed:
+    it arrives under B, and AlertFeed names B."""
+    wire = alerts_world
+    wire.outcome(set())
+    waiting, release = wire.hold("njt")
+    poll = asyncio.create_task(wire.refresh())
+    await waiting.wait()
+    await asyncio.sleep(0)
+    assert {system for system, landed in wire.arrived.items() if landed} == set(ALERT_SYSTEMS) - {
+        "njt"
+    }
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    release.set()
+    await poll
+    body = (await get("/api/alerts")).json()
+    assert body["static_generations"] == {"njt": STAMP_B}
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+
+
+async def test_an_undecodable_njt_response_leaves_the_stamp_as_it_was(rows_world, alerts_world):
+    """Item 37. A system that fails the poll, an undecodable response included, leaves its stamp
+    as it was, whatever was read at its arrival: NJ Transit's response arrives under A, B is
+    promoted while the ferry's is pending, and the body does not decode. The stamp is what it
+    was before the poll, none (the poll before it landed while no generation was held), and
+    neither A, read at the arrival, nor B, held when the poll's results are written."""
+    wire = alerts_world
+    a = app_module.app.state.static["njt"]
+    app_module.app.state.static = {}
+    before = await wire.poll(set())
+    assert "static_generations" not in before
+    assert _alert_ids(before) == ["njt-penn-platforms"]
+    static_refresh.assign_njt(app_module.app, a, now=TU_NOW)
+    wire.outcome(set())
+    wire.answer["njt"] = "undecodable"
+    waiting, release = wire.hold("ferry")
+    poll = asyncio.create_task(wire.refresh())
+    await waiting.wait()
+    assert wire.arrived.get("njt") is True
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    release.set()
+    await poll
+    body = (await get("/api/alerts")).json()
+    assert "static_generations" not in body
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in body["alerts"]] == ["retained"]
+    assert _systems_ok(body)["njt"] is False
+
+
+async def test_a_cold_starts_alerts_name_no_stamp_through_retention_and_a_promotion(
+    rows_world, alerts_world
+):
+    """Item 38's server half, pinned as built. The first alerts poll lands while no NJ Transit
+    generation is held (main.py starts the alerts poll with the app, so on a cold start it can
+    land before the schedule has loaded): no stamp is taken. Ten NJ Transit alert polls fail and
+    keep the alert, retained, still with none; B is promoted; AlertFeed still names none, the
+    alert kept. The page (item 38) joins it to no stamped table."""
+    wire = alerts_world
+    app_module.app.state.static = {}
+    first = await wire.poll(set())
+    assert "static_generations" not in first
+    assert _alert_ids(first) == ["njt-penn-platforms"]
+    for _ in range(10):
+        kept = await wire.poll({"njt"})
+        assert "static_generations" not in kept
+        assert _alert_ids(kept) == ["njt-penn-platforms"]
+        assert [alert["provenance"] for alert in kept["alerts"]] == ["retained"]
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    promoted = await wire.poll({"njt"})
+    assert "static_generations" not in promoted
+    assert _alert_ids(promoted) == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in promoted["alerts"]] == ["retained"]
 
 
 async def test_a_swap_held_at_the_trains_polls_await_pairs_no_rows_with_the_others_stamp(

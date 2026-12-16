@@ -38,8 +38,26 @@ const RAILROAD_NO_ROUTES = new Map();
 function railroadRoutesJoined(system) {
   return staticJoin(["railroadRoutes"], RAILROAD_ARCHIVES[system]);
 }
-function railroadRouteName(system, routeId) {
-  return (railroadRoutesJoined(system) ? railroadRouteNames : RAILROAD_NO_ROUTES).get(`${system}|${routeId}`);
+// ITEM 39: a station's own route ids come from the stations table, so they join the routes table
+// only while the two tables hold one stamp for the system's archive, never under an envelope's.
+function railroadStationRoutesJoined(system) {
+  return tableSuppliedJoin("railroadStops", ["railroadRoutes"], RAILROAD_ARCHIVES[system]);
+}
+// ITEM 39 (the sweep): A ONE-SYSTEM ANSWER REPLACES ONLY THE SYSTEM IT CARRIES (the backend's
+// lenient warmup can serve one), so the table's stamp for the other system stays the stamp its kept
+// stations and lines came with: taking the answer's stamps whole would judge them under a stamp no
+// answer of theirs named. `systems` is the set of systems the answer carries.
+function railroadTakenStamps(name, answerStamps, systems) {
+  const kept = staticTableStamps(name) || {};
+  const stamps = {};
+  for (const [system, archive] of Object.entries(RAILROAD_ARCHIVES)) {
+    const from = systems.has(system) ? answerStamps || {} : kept;
+    if (from[archive] != null) stamps[archive] = from[archive];
+  }
+  return Object.keys(stamps).length ? stamps : null;
+}
+function railroadRouteName(system, routeId, joined = railroadRoutesJoined(system)) {
+  return (joined ? railroadRouteNames : RAILROAD_NO_ROUTES).get(`${system}|${routeId}`);
 }
 function railroadRouteGeometry(system, routeId) {
   return (railroadRoutesJoined(system) ? railroadRouteIndex : RAILROAD_NO_ROUTES).get(`${system}|${routeId}`);
@@ -62,7 +80,8 @@ async function loadRailroadRoutes(g = null) {
   // correct: further frontend retries would just re-read the same cached partial,
   // never a fuller one. Only a fully empty payload means "ask again later".
   if (!Array.isArray(routes) || !routes.length) return false;
-  return takeStaticTable("railroadRoutes", answer, () => buildRailroadRoutes(routes));
+  const stamps = railroadTakenStamps("railroadRoutes", answer.stamps, new Set(routes.map((route) => route.system)));
+  return takeStaticTable("railroadRoutes", { ...answer, stamps }, () => buildRailroadRoutes(routes));
 }
 
 // THE NEW SET (ruling 27), per system: the tables and lines of the systems this answer carries,
@@ -228,13 +247,15 @@ function railDrawRibbons(ribbons, layerFor) {
 // tag, the popup and anything later cannot resolve a branch two ways. A route the endpoint
 // never carried (no geometry, so no entry) falls back to its id in the neutral colour, which
 // railBranchCode and railBranchColor already do.
-function railroadBranch(system, routeId) {
+function railroadBranch(system, routeId, joined = railroadRoutesJoined(system)) {
   const key = `${system}|${routeId}`;
-  // Joined within one stamp (Release 2, Step 3): otherwise a route the table lacks.
-  const colors = railroadRoutesJoined(system) ? railroadRouteColors : RAILROAD_NO_ROUTES;
+  // Joined within one stamp (Release 2, Step 3): otherwise a route the table lacks. `joined` is
+  // the gate of whatever supplied the id (item 39): a live row's envelope by default, the stations
+  // table for a station's own route ids.
+  const colors = joined ? railroadRouteColors : RAILROAD_NO_ROUTES;
   const paint = colors.get(key) ?? { color: null, textColor: null };
   return {
-    code: railBranchCode(system, routeId, railroadRouteName(system, routeId) ?? null),
+    code: railBranchCode(system, routeId, railroadRouteName(system, routeId, joined) ?? null),
     color: paint.color,
     textColor: paint.textColor,
   };
@@ -252,8 +273,8 @@ function railroadBranch(system, routeId) {
    returns the published ink where the agency supplied a legible one. The TITLE's ink is a different
    judgment and takes railBranchColor (words on the popup's surface, through readableInk), which is
    the shape systems/njt.js uses for the same thing. */
-function railroadBranchPaint(system, routeId) {
-  const branch = railroadBranch(system, routeId);
+function railroadBranchPaint(system, routeId, joined = railroadRoutesJoined(system)) {
+  const branch = railroadBranch(system, routeId, joined);
   return railBranchPaint(branch.color, branch.textColor);
 }
 
@@ -265,8 +286,9 @@ async function loadRailroadStations(g = null) {
   // Same settled-partial rule as loadRailroadRoutes: a one-system payload is a
   // state the lenient backend warmup will not revisit, so non-empty is success.
   if (!stations.length) return false;
-  const tableStamps = tableG(["railroad_LIRR", "railroad_MNR"], answer.stamps);
-  return takeStaticTable("railroadStops", answer, () => buildRailroadStations(stations, tableStamps));
+  const stamps = railroadTakenStamps("railroadStops", answer.stamps, new Set(stations.map((station) => station.system)));
+  const tableStamps = tableG(["railroad_LIRR", "railroad_MNR"], stamps);
+  return takeStaticTable("railroadStops", { ...answer, stamps }, () => buildRailroadStations(stations, tableStamps));
 }
 
 // THE NEW SET (ruling 27), per system as the routes are: the systems this answer carries are
@@ -351,7 +373,9 @@ function buildRailroadStation(station, g) {
              resolve a branch a second way; the name a screen reader hears is the branch's own,
              falling back to its code where the route table has no name for it. */
           (routeId) => {
-            const branch = railroadBranch(s.system, routeId);
+            // The station's own route ids, joined under its stations table's stamp (item 39).
+            const joined = railroadStationRoutesJoined(s.system);
+            const branch = railroadBranch(s.system, routeId, joined);
             return {
               svg: railRouteTagSvg({
                 system: s.system,
@@ -359,7 +383,7 @@ function buildRailroadStation(station, g) {
                 color: branch.color,
                 textColor: branch.textColor,
               }),
-              name: railroadRouteName(s.system, routeId) || branch.code,
+              name: railroadRouteName(s.system, routeId, joined) || branch.code,
             };
           },
         ),
@@ -392,7 +416,8 @@ function buildRailroadStation(station, g) {
          without this file, so a chip that called in here would take all thirteen board pins down).
          `.fill` and not `.color`: the chip computes its own ink with readableTextOn, and over all 26
          published rail colours that answer equals the tag's on 23 and clears 4.5 on all of them. */
-      colorFor: (routeId) => railroadBranchPaint(station.system, routeId).fill,
+      // A chip is the station's own route id, joined under its stations table's stamp (item 39).
+      colorFor: (routeId) => railroadBranchPaint(station.system, routeId, railroadStationRoutesJoined(station.system)).fill,
     });
   }
 }
@@ -645,8 +670,11 @@ function applyRailroads(data) {
         // route_id) and pass the railroad tolerances. A mid-trip route relabel
         // changes segId and re-projects onto the new route's geometry.
         const segId = `${train.route_id}|${train.prev_time}|${train.stop_id}`;
+        // ITEM 33: the cached slice (and the chevron bearing read off it) is reused only while
+        // this row and the routes table still join: a row of another stamp whose segment string
+        // is unchanged would otherwise glide on geometry cut for the stamp before it.
         train._route =
-          record._segId === segId && record.latest._route
+          record._segId === segId && record.latest._route && railroadRoutesJoined(train.system)
             ? record.latest._route
             : computeRouteSlice(
                 train,

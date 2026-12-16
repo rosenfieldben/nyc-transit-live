@@ -86,8 +86,17 @@ const sourceKeys = new Map(Object.entries(sources).map(([key, source]) => [sourc
 // here, with the rows, and nowhere else. A failed poll, and an empty one that keeps the last
 // rows, apply nothing and leave the stamp the kept rows came with.
 function applyRows(source, rows, body) {
-  noteRowsStamps(sourceKeys.get(source), body.static_generations);
-  source.apply(rows);
+  const key = sourceKeys.get(source);
+  const kept = rowsStampsOf(key);
+  noteRowsStamps(key, body.static_generations);
+  try {
+    source.apply(rows);
+  } catch (err) {
+    // ITEM 33 (the sweep): thrown part way, the rows on screen are of two envelopes, and none of
+    // them is joined until an apply succeeds (helpers.js, noteRowsOfTwoEnvelopes).
+    noteRowsOfTwoEnvelopes(key, kept);
+    throw err;
+  }
 }
 
 async function refreshSource(source) {

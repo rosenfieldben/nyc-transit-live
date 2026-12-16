@@ -4988,6 +4988,8 @@ The contract API tier's two failures at `796fe10` are known local ones (`test_da
 
 **The contract e2e tier, three runs at the new tip.** On this commit's tree, its code `796fe10`'s, before this sentence recorded them, each port killed by port first and under `CI=1`: 6 passed in 188 s, 6 passed in 186 s and 6 passed in 187 s, C7a first in each and opened through `openMap`. The tier's run in the documents commit's own gate is a fourth (its commit message).
 
+**CI on `97d9275`, and R2u's wait (Amended 2026-12-15, the commit after it).** Run 826 (pull_request) passed every job. Run 825 (push) failed one test of 413 in `frontend-e2e`, R2u: after the page was told B, its wait for exactly two fetches out ended while the two tables' own refetches were those two, before the stations' swap, and it read the stamp still A. The wait now polls for the stations' stamp first and then waits for the two moved boards alone. Reproduced in a scratch worktree by delaying the stations' answer 400 ms: the wait as committed failed 10 runs of 10, and the wait as fixed passed 10 of 10. Mutants 49 and 50 were run again on the fixed test and are still killed by it. Nothing was re-run in CI; the next push runs the tiers again.
+
 **Choices made where the prompt is silent, this round.**
 
 16. **A fault making the rows' generation's answer serves the live one**, as any other `g` is, logged once per generation under its own key (`<endpoint> (the rows' generation)`): the page then takes the live tables, as before item 32.

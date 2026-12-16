@@ -928,6 +928,10 @@ test("R2u. item 35: the table's stamp is part of the swap: no render of it joins
   ctx.stamps.njt = B;
   ctx.rows.njt = B;
   await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
+  // The stations' swap first, then exactly the two moved boards held out. A wait on the count
+  // alone can end before the swap: the two tables' refetches are two fetches out as well (CI run
+  // 825 read the stamp there, still A).
+  await expect.poll(() => page.evaluate(() => staticTableStamps("njtStops"))).toEqual({ njt: B });
   await settleHolding(page, { fetches: 2 }); // the moved popup's board and the moved panel's
   expect(await page.evaluate(() => staticTableStamps("njtStops"))).toEqual({ njt: B });
   const moved = await panel(page);

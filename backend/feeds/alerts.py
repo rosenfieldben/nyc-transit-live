@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import NamedTuple
 
 import httpx
@@ -466,6 +466,13 @@ class AlertsFetch(NamedTuple):
     # discipline the vehicle aggregators use and for the same reason: the two mean
     # different things and only one of them may inherit the last known value.
     headers: dict[str, float | None] = {}
+    # ITEM 37: EACH STAMPED SYSTEM'S STAMP, read where that system's own response arrived (see
+    # fetch_service_alerts' `stamp_readers`), keyed by system, for the systems that decoded this
+    # poll and were handed a reader. A system that failed, an undecodable body included, is
+    # absent, whatever was read at its arrival, so the caller leaves its stamp as it was; a
+    # reading of None (no generation held, or its stamp could not be made) is present. Defaulted
+    # like `headers`, so a construction that predates it still builds and names no stamp.
+    stamps: dict[str, str | None] = {}
 
 
 class AllAlertFeedsFailed(RuntimeError):
@@ -491,7 +498,11 @@ def _join_feed_errors(feed_errors: Mapping[str, str]) -> str:
     return "; ".join(f"{key}: {reason}" for key, reason in feed_errors.items())
 
 
-async def fetch_service_alerts(client: httpx.AsyncClient) -> AlertsFetch:
+async def fetch_service_alerts(
+    client: httpx.AsyncClient,
+    *,
+    stamp_readers: Mapping[str, Callable[[], str | None]] | None = None,
+) -> AlertsFetch:
     """Fetch every configured alert feed concurrently; return an AlertsFetch of
     (active alerts, suppressed_count, failed feeds and why, served-empty feeds).
 
@@ -519,8 +530,31 @@ async def fetch_service_alerts(client: httpx.AsyncClient) -> AlertsFetch:
     feed separately keeps a slow feed a PER-FEED failure, which the machinery below
     already handles correctly, and leaves the caller's whole-refresh deadline as a
     backstop that can now only fire when essentially everything is slow.
+
+    `stamp_readers` (ITEM 37) maps a system whose stations come from a stamped archive to a
+    reader of the stamp of the generation the server holds, handed in by the caller so this
+    module never reads the app's state. Each reader is called in the step that receives its own
+    system's response, with no await between the response and the reading, so the stamp names
+    the generation held when that response arrived: not when the slowest of the other feeds
+    landed (they are gathered, each for up to ALERT_FEED_DEADLINE_S), and not where the poll's
+    results are written. The readings come back in AlertsFetch.stamps for the systems that
+    decoded; a system that failed, undecodable included, has none there.
     """
     now = time.time()
+    readers = dict(stamp_readers or {})
+    arrived: dict[str, str | None] = {}
+
+    def read_stamp(key: str) -> None:
+        # Synchronous, and called with nothing awaited since the response arrived. A fault in a
+        # reader costs that system its stamp for this poll, never its alerts.
+        reader = readers.get(key)
+        if reader is None:
+            return
+        try:
+            arrived[key] = reader()
+        except Exception:  # noqa: BLE001 - a stamp that cannot be read is a stamp left off
+            logger.warning("alert feed %s: its stamp could not be read", key, exc_info=True)
+            arrived[key] = None
 
     async def fetch(key: str, url: str) -> bytes:
         # A whole-request deadline per feed. The client's own timeout=30 bounds the gap
@@ -534,10 +568,14 @@ async def fetch_service_alerts(client: httpx.AsyncClient) -> AlertsFetch:
                 # token: three callers meeting an expired token together produce one
                 # re-mint, not three, against a rate limit NJ Transit does not
                 # publish. A client.post here would route around that lock.
-                return await njt_auth.njt_post(url, {})
-            resp = await client.get(url)
-            resp.raise_for_status()
-            return resp.content
+                raw = await njt_auth.njt_post(url, {})
+            else:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                raw = resp.content
+            # ITEM 37: THE STAMP AT THIS RESPONSE'S ARRIVAL, in the step that received it.
+            read_stamp(key)
+            return raw
 
     # THE ACTIVE SET, not the full table: an unconfigured NJ Transit is absent
     # rather than permanently failing (see active_alert_feeds).
@@ -553,6 +591,7 @@ async def fetch_service_alerts(client: httpx.AsyncClient) -> AlertsFetch:
     feed_errors: dict[str, str] = {}
     headers: dict[str, float | None] = {}
     served_empty: list[str] = []
+    stamps: dict[str, str | None] = {}
     for key, result in zip(keys, results):
         if isinstance(result, BaseException):
             feed_errors[key] = _describe_feed_error(result)
@@ -580,6 +619,9 @@ async def fetch_service_alerts(client: httpx.AsyncClient) -> AlertsFetch:
         alerts.extend(decoded)
         suppressed += feed_suppressed
         headers[key] = feed_header
+        # Only a system that decoded carries the stamp read at its arrival (item 37).
+        if key in arrived:
+            stamps[key] = arrived[key]
 
     # SORTED, so the reasons an operator reads on /api/status and the one-line log
     # record below arrive in a stable order rather than in gather order.
@@ -593,7 +635,7 @@ async def fetch_service_alerts(client: httpx.AsyncClient) -> AlertsFetch:
         )
     if len(feed_errors) == len(feed_urls):
         raise AllAlertFeedsFailed(feed_errors)
-    return AlertsFetch(alerts, suppressed, feed_errors, sorted(served_empty), headers)
+    return AlertsFetch(alerts, suppressed, feed_errors, sorted(served_empty), headers, stamps)
 
 
 # How long a failed alert system's alerts are carried forward before they drop.

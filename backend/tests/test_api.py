@@ -6,6 +6,7 @@ manually per test and no real MTA endpoint is ever contacted.
 
 import asyncio
 import copy
+import hashlib
 import io
 import itertools
 import json
@@ -2534,6 +2535,17 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
             assert res.json()["railroad_static"] == "ready"
             assert res.json()["path_static"] == "ready"
             assert res.json()["ferry_static"] == "ready"
+            # AIRTRAIN'S PAYLOAD IS PAIRED AT STARTUP WITH THE DIGEST OF THE BYTES IT WAS PARSED
+            # FROM (Release 2, Step 3; the review round's F7), so the lifespan's /api/airtrain is
+            # the stamped answer, its stamp the committed file's. Mutation 31 (the digest paired
+            # with another payload) serves it unstamped.
+            airtrain_file = Path(__file__).resolve().parents[2] / "data" / "airtrain_jfk.json"
+            stamp = static_shared.stamp(hashlib.sha256(airtrain_file.read_bytes()).hexdigest())
+            airtrain = await c.get("/api/airtrain")
+            assert airtrain.status_code == 200
+            assert airtrain.headers["x-static-generations"] == f"airtrain={stamp}"
+            assert airtrain.headers["cache-control"] == "no-cache"
+            assert airtrain.headers["etag"].startswith(f'"{stamp}.')
         tasks = (
             app.state.feed_poll_task,
             app.state.bus_index_task,
@@ -2634,7 +2646,7 @@ async def test_alerts_loop_deadline_bounds_a_wedged_refresh(monkeypatch):
     hang = asyncio.Event()
     calls = {"n": 0}
 
-    async def alerts_fetch(client):
+    async def alerts_fetch(client, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             return feeds.AlertsFetch([], 0, {}, [])  # a successful empty poll fills the index
@@ -3677,7 +3689,7 @@ async def test_alerts_warming_before_first_poll_returns_503(client, alerts_cache
 async def test_alerts_failed_poll_keeps_last_known(client, alerts_cache, monkeypatch):
     alerts_cache.update(alerts=[ALERT], fetched_at=1000.0, active=1, suppressed=2)
 
-    async def boom(client_arg):
+    async def boom(client_arg, **_kwargs):
         raise RuntimeError("All alert feeds failed: every feed timed out")
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", boom)
@@ -3693,7 +3705,7 @@ async def test_alerts_failed_poll_keeps_last_known(client, alerts_cache, monkeyp
 
 
 async def test_alerts_successful_poll_replaces_index(client, alerts_cache, monkeypatch):
-    async def ok(client_arg):
+    async def ok(client_arg, **_kwargs):
         # decoded alerts, suppressed count, one failed feed and why, none served empty
         return feeds.AlertsFetch([ALERT], 3, {"bus": "connect error"}, [])
 
@@ -3730,7 +3742,7 @@ async def test_alerts_partial_failure_retains_down_system(client, alerts_cache, 
 
     fresh_subway = {**SUBWAY_ALERT, "id": "subway:2"}
 
-    async def partial(client_arg):
+    async def partial(client_arg, **_kwargs):
         # subway decoded, MNR down this poll
         return feeds.AlertsFetch([fresh_subway], 0, {"MNR": "HTTP 502"}, [])
 
@@ -3770,7 +3782,7 @@ async def test_alerts_ferry_feed_failure_marks_ferry_degraded(client, alerts_cac
 
     fresh_subway = {**SUBWAY_ALERT, "id": "subway:2"}
 
-    async def partial(client_arg):
+    async def partial(client_arg, **_kwargs):
         # MTA decoded, ferry down this poll
         return feeds.AlertsFetch([fresh_subway], 0, {"ferry": "connect error"}, [])
 
@@ -3799,7 +3811,7 @@ async def test_alerts_recovery_clears_retention(client, alerts_cache, monkeypatc
 
     fresh_mnr = {**ALERT, "id": "lmm:alert:2"}
 
-    async def recovered(client_arg):
+    async def recovered(client_arg, **_kwargs):
         return feeds.AlertsFetch([fresh_mnr], 0, {}, [])  # every feed decoded this poll
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", recovered)
@@ -3824,7 +3836,7 @@ async def test_alerts_all_failed_keeps_a_live_alert_and_its_last_decode_time(
     alerts_cache.update(alerts=[ALERT], fetched_at=1000.0, active=1, suppressed=7)
     alerts_cache["health"]["subway"]["fresh_at"] = 500.0
 
-    async def boom(client_arg):
+    async def boom(client_arg, **_kwargs):
         raise RuntimeError("All alert feeds failed: every feed timed out")
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", boom)
@@ -3849,7 +3861,7 @@ SUBWAY_OPEN_ALERT = {**ALERT, "id": "subway:open", "system": "subway", "ends_at"
 
 
 async def _total_outage_poll(monkeypatch, now):
-    async def boom(client_arg):
+    async def boom(client_arg, **_kwargs):
         raise RuntimeError("All alert feeds failed: every feed timed out")
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", boom)
@@ -3946,7 +3958,7 @@ async def test_alerts_deadline_timeout_takes_the_same_outage_path_as_an_all_fail
     for health in alerts_cache["health"].values():
         health["fresh_at"] = 1000.0
 
-    async def trickle(client_arg):
+    async def trickle(client_arg, **_kwargs):
         await asyncio.sleep(10)  # never lands inside the deadline
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", trickle)
@@ -4103,7 +4115,7 @@ async def test_alerts_partial_failure_after_a_total_one_does_not_double_charge_r
 
     fresh_subway = {**SUBWAY_OPEN_ALERT, "id": "subway:fresh"}
 
-    async def only_mnr_down(client_arg):
+    async def only_mnr_down(client_arg, **_kwargs):
         return feeds.AlertsFetch([fresh_subway], 0, {"MNR": "connect error"}, [])
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", only_mnr_down)
@@ -4158,7 +4170,7 @@ async def test_status_reports_alert_system_health(client, status_env, alerts_cac
 async def _poll_alerts_with(monkeypatch, fetched, now=None):
     """Run one real _refresh_alerts over a stubbed fetch result."""
 
-    async def stub(client_arg):
+    async def stub(client_arg, **_kwargs):
         if isinstance(fetched, BaseException):
             raise fetched
         return fetched
@@ -4386,7 +4398,7 @@ def _seed_retained_mnr(alerts_cache, retained_since):
 
 
 async def _poll_mnr_still_down(monkeypatch, now):
-    async def mnr_down(client_arg):
+    async def mnr_down(client_arg, **_kwargs):
         # the other three decoded zero, MNR still failing
         return feeds.AlertsFetch([], 0, {"MNR": "connect error"}, [])
 
@@ -5473,13 +5485,15 @@ async def test_njt_stops_503_while_loading(client):
     assert "loading" in res.json()["detail"].lower()
 
 
-async def test_njt_stops_served_with_max_age_when_ready(client):
+async def test_njt_stops_served_revalidated_bare_and_cached_stamped_when_ready(client):
     # Port Jervis stations report MAIN/BERG, which is what the feed says: Port
     # Jervis has no route id of its own (see njt_static.derive_njt_stop_routes).
     njt_generations.install(
         app_module.app.state,
         njt_generations.from_tables(
-            stops=NJT_STOPS, station_routes={"109": ["1"], "112": ["1", "13"]}
+            stops=NJT_STOPS,
+            station_routes={"109": ["1"], "112": ["1", "13"]},
+            content="5eed" * 16,
         ),
     )
     res = await client.get("/api/njt-stops")
@@ -5488,7 +5502,15 @@ async def test_njt_stops_served_with_max_age_when_ready(client):
         {**NJT_STOPS["109"], "routes": ["1"]},
         {**NJT_STOPS["112"], "routes": ["1", "13"]},
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    # RELEASE 2, STEP 3: the bare URL is revalidated (no-cache, a validator, the stamp), and
+    # only the URL that names the generation keeps the hour. Before Step 3 the bare URL was
+    # max-age=3600, so a reload within the hour could take the old table from the cache.
+    assert res.headers["cache-control"] == "no-cache"
+    assert res.headers["x-static-generations"] == "njt=5eed5eed5eed5eed"
+    assert res.headers["etag"].startswith('"5eed5eed5eed5eed.')
+    stamped = await client.get("/api/njt-stops?g=5eed5eed5eed5eed")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
+    assert stamped.content == res.content
     # NO wheelchair KEY. NJ Transit publishes no accessibility data, so the marker
     # must not carry a False a client would read as "not accessible".
     assert "wheelchair" not in res.json()[0]
@@ -5549,12 +5571,18 @@ async def test_njt_routes_503_while_loading(client):
     assert "loading" in res.json()["detail"].lower()
 
 
-async def test_njt_routes_served_with_max_age_when_ready(client):
-    njt_generations.install(app_module.app.state, njt_generations.from_tables(routes=NJT_ROUTES))
+async def test_njt_routes_served_revalidated_bare_and_cached_stamped_when_ready(client):
+    njt_generations.install(
+        app_module.app.state, njt_generations.from_tables(routes=NJT_ROUTES, content="5eed" * 16)
+    )
     res = await client.get("/api/njt-routes")
     assert res.status_code == 200
     assert res.json() == NJT_ROUTES
-    assert "max-age" in res.headers.get("cache-control", "")
+    # Release 2, Step 3: the bare URL revalidates; the stamped URL keeps the hour.
+    assert res.headers["cache-control"] == "no-cache"
+    assert res.headers["x-static-generations"] == "njt=5eed5eed5eed5eed"
+    stamped = await client.get("/api/njt-routes?g=5eed5eed5eed5eed")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
     # NO system KEY, unlike /api/railroad-routes: LIRR and MNR route ids collide
     # with each other and NJ Transit's do not collide with themselves.
     assert "system" not in res.json()[0]
@@ -5572,11 +5600,17 @@ async def test_njt_routes_served_with_max_age_when_ready(client):
 async def test_njt_routes_serve_an_empty_list_when_the_publication_had_no_shapes(client):
     """A 200 with [], not a 503 and not an error: shapes.txt is optional, so a
     publication without it is a ready group with nothing to draw."""
-    njt_generations.install(app_module.app.state, njt_generations.from_tables(routes=[]))
+    njt_generations.install(
+        app_module.app.state, njt_generations.from_tables(routes=[], content="5eed" * 16)
+    )
     res = await client.get("/api/njt-routes")
     assert res.status_code == 200
     assert res.json() == []
-    assert "max-age" in res.headers.get("cache-control", "")
+    # A READY empty list, so it is stamped like any ready answer (Release 2, Step 3), and the
+    # stamped URL keeps the hour, as the bare URL did before Step 3.
+    assert res.headers["x-static-generations"] == "njt=5eed5eed5eed5eed"
+    stamped = await client.get("/api/njt-routes?g=5eed5eed5eed5eed")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
 
 
 async def test_njt_routes_failed_serves_empty_under_no_cache(client):

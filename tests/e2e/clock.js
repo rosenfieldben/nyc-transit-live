@@ -309,6 +309,19 @@ const RAW_CLOCK = {
   K1d:
     "clock.spec.js's demonstration of the hazard itself: a poll held by a latch and one raw runFor(16_000) " +
     "across it from +14 s, which must reach the held fetch's deadline for the spec to show what advance() prevents.",
+  "R2w-b":
+    "reload R2w (item 39) holds the routes' answer and both boards on latches after the stations' swap, and " +
+    "runs the popup's and the panel's one-second renders while they are out: those renders, with the kept " +
+    "board, are where the defect showed, and advance() would settle on the held fetches first and wait for ever.",
+  "R2w-bb":
+    "reload R2w (item 39), the routes' answer landed and both boards still held: one more one-second render " +
+    "with the kept boards out, for the same reason as R2w-b.",
+  "R2x":
+    "reload R2x (item 38) holds both moved boards on a latch after the stations' swap and runs the popup's " +
+    "and the panel's one-second renders with the kept boards out, for the same reason as R2w-b.",
+  "R2w-c":
+    "reload R2w (item 39), the mirror: the stations' answer and both boards held after the routes' swap, and " +
+    "the one-second renders run while they are out, for the same reason as R2w-b.",
 };
 
 /* ONE MOVE PER ENTRY, AND NOTHING BUT A MOVE. The node scan counts call sites in the text, and a call

@@ -17,16 +17,22 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
 import static_refresh
 from cache import (
+    STATIC_GENERATIONS_HEADER,
+    RowsGeneration,
     _require_filled_cache,
     _serve_cached,
     _static_endpoint_ready,
     _system_content_at,
     _system_freshness_block,
+    generation_stamp,
+    generations_header,
+    serve_stamped_static,
 )
 from models import NjtFeed, NjtRoute, NjtStationArrivals, NjtStop
 
@@ -50,7 +56,7 @@ _NJT_STOP_ID_RE = re.compile(r"^[0-9]{1,6}$")
 
 
 @router.get("/api/njt-stops", response_model=list[NjtStop])
-async def get_njt_stops(request: Request, response: Response) -> list[dict]:
+async def get_njt_stops(request: Request, response: Response) -> Response | list[dict]:
     """NJ Transit rail station markers ({id, name, lat, lon, routes}) from the
     static GTFS. Flat, like the ferry docks and unlike PATH's platforms: this feed
     declares location_type and parent_station and leaves both empty on every row,
@@ -78,21 +84,69 @@ async def get_njt_stops(request: Request, response: Response) -> list[dict]:
     # routes come from one publication, and the status is derived from it.
     generation = static_refresh.njt_generation(app.state)
     status = static_refresh.njt_static_status(app.state)
-    if not _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading."):
+    if generation is None or status != "ready":
+        # Loading, failed and not-configured answer exactly as before this step (the
+        # design's "Open at the build" item 21): a 503, or [] under no-cache with no stamp
+        # and no validator.
+        _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading.")
         return []
-    stops = generation.stops if generation is not None else {}
-    station_routes = generation.station_routes if generation is not None else {}
-    # Merge the routes-per-station index (H5) onto each stop dict without mutating
-    # the cached app.state stops. Each station carries the route ids its trips run
-    # under, which is what the feed says: Port Jervis's came back as MAIN and BERG
-    # while it had no route id of its own (2026-08-05 probe), and from the 2026-11-06
-    # publication it has one, route 6 "Port Jervis Line" (see
-    # njt_static.derive_njt_stop_routes, whose docstring the fixture refresh revisits).
-    return [{**stop, "routes": station_routes.get(sid, [])} for sid, stop in stops.items()]
+    # THE STAMP (Release 2, Step 3): the bare URL under no-cache with an ETag, the stamped
+    # URL under max-age; the same JSON bytes as before for the same generation (cache.py).
+    # The `g` of the generation the trains' rows were decoded under is answered with that
+    # generation while the rows trail the live one (item 32).
+    return serve_stamped_static(
+        request,
+        response,
+        endpoint="/api/njt-stops",
+        source=generation,
+        digests=((_NJT_SYSTEM, generation.identity.content),),
+        content=_stations_of(generation),
+        rows=_rows_generation(app.state, _stations_of),
+    )
+
+
+def _stations_of(generation) -> Callable[[], list[dict]]:
+    """/api/njt-stops' payload for one generation, as the route built it before Step 3, read
+    from the generation when it is made."""
+
+    def stations() -> list[dict]:
+        stops = generation.stops
+        station_routes = generation.station_routes
+        # Merge the routes-per-station index (H5) onto each stop dict without mutating
+        # the cached app.state stops. Each station carries the route ids its trips run
+        # under, which is what the feed says: Port Jervis's came back as MAIN and BERG
+        # while it had no route id of its own (2026-08-05 probe), and from the 2026-11-06
+        # publication it has one, route 6 "Port Jervis Line" (see
+        # njt_static.derive_njt_stop_routes, whose docstring the fixture refresh revisits).
+        return [{**stop, "routes": station_routes.get(sid, [])} for sid, stop in stops.items()]
+
+    return stations
+
+
+def _routes_of(generation) -> Callable[[], list[dict]]:
+    """/api/njt-routes' payload for one generation, as the route built it before Step 3, read
+    from the generation when it is made."""
+    return lambda: generation.routes
+
+
+def _rows_generation(state: object, content_of) -> RowsGeneration | None:
+    """The generation the trains' rows were decoded under (app.state.njt_rows_generation), as
+    a stamped endpoint answers it (Release 2, Step 3; "Open at the build" item 32), or None
+    where none is held. The process holds it for as long as the rows were decoded under it,
+    so a page whose tables are newer than the rows can take the rows' tables and open their
+    boards; serve_stamped_static answers it only for its own `g`, and only where it is not
+    the live generation."""
+    rows = getattr(state, "njt_rows_generation", None)
+    if rows is None:
+        return None
+    # Read defensively: a generation whose `content` cannot be read has no stamp, and its `g`
+    # is then never asked for (cache._rows_answer logs the fault once, item 30).
+    digest = getattr(getattr(rows, "identity", None), "content", None)
+    return RowsGeneration(source=rows, digests=((_NJT_SYSTEM, digest),), content=content_of(rows))
 
 
 @router.get("/api/njt-routes", response_model=list[NjtRoute])
-async def get_njt_routes(request: Request, response: Response) -> list[dict]:
+async def get_njt_routes(request: Request, response: Response) -> Response | list[dict]:
     """Static NJ Transit rail route geometry for drawing and gliding: one entry per
     route with its rider-facing `name`, the feed's own `color` and `text_color`,
     and `polylines` as [lat, lon] point lists. Built once at startup from
@@ -124,9 +178,20 @@ async def get_njt_routes(request: Request, response: Response) -> list[dict]:
     app = request.app
     generation = static_refresh.njt_generation(app.state)
     status = static_refresh.njt_static_status(app.state)
-    if not _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading."):
+    if generation is None or status != "ready":
+        # As before this step for every state but ready ("Open at the build" item 21).
+        _static_endpoint_ready(status, response, "Static NJ Transit GTFS is still loading.")
         return []
-    return generation.routes if generation is not None else []
+    # As /api/njt-stops: the rows' generation answered for its own `g` (item 32).
+    return serve_stamped_static(
+        request,
+        response,
+        endpoint="/api/njt-routes",
+        source=generation,
+        digests=((_NJT_SYSTEM, generation.identity.content),),
+        content=_routes_of(generation),
+        rows=_rows_generation(app.state, _routes_of),
+    )
 
 
 @router.get("/api/njt-trains", response_model=NjtFeed)
@@ -153,7 +218,33 @@ async def get_njt_trains(request: Request, response: Response) -> dict:
     subway and railroad envelopes, so NJ Transit needs no special case on the
     frontend.
     """
-    return _serve_cached(request.app, "njt", response, data_key="trains", with_systems=True)
+    body = _serve_cached(request.app, "njt", response, data_key="trains", with_systems=True)
+    # THE STAMP OF THE GENERATION THESE ROWS WERE DECODED UNDER (Release 2, Step 3; the
+    # design's "Open at the build" item 22), read in the same synchronous block as the rows,
+    # with no await between, from the generation the trains poll wrote beside them
+    # (njt_rows_generation), never the newest: a page first sees a new stamp on the poll whose
+    # rows are new, so its tables and the rows change together (3.7). Null when no decoded
+    # rows are held, or when the stamp cannot be made (cache.generation_stamp).
+    body["static_generations"] = _rows_generations(request.app.state, "/api/njt-trains")
+    return body
+
+
+# The 409's detail (item 23): a fixed sentence, with no upstream text and nothing of the request
+# in it. The page never prints it. True whichever side is newer: a tab's table older than the
+# rows, or a page loaded after a swap whose tables are newer than the rows the trains poll last
+# decoded (first built as "no longer serves", which the second case made false; the review
+# round's F11).
+STALE_BOARD_DETAIL = (
+    "This board's stop id is from an NJ Transit schedule other than the one the server's "
+    "departures were decoded under."
+)
+
+
+def _rows_generations(state: object, where: str) -> dict[str, str] | None:
+    """`static_generations` for an envelope of NJ Transit's rows: the stamp of the generation
+    they were decoded under, or None where none is held (item 22)."""
+    value = generation_stamp(where, getattr(state, "njt_rows_generation", None))
+    return {_NJT_SYSTEM: value} if value is not None else None
 
 
 @router.get("/api/njt-arrivals/{stop_id}", response_model=NjtStationArrivals)
@@ -181,14 +272,35 @@ async def get_njt_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["njt"]
     _require_filled_cache(entry)
+    rows_generation = getattr(app.state, "njt_rows_generation", None)
+    generations = _rows_generations(app.state, "/api/njt-arrivals")
+    # THE STALE ANSWER (Release 2, Step 3; the design's 3.7 and 5.1 item 33, "Open at the
+    # build" item 23). A board's URL carries the stamp of the table its id came from, and a
+    # `g` other than the rows' generation's is answered 409, never joined: under 2026-11-03's
+    # renumbering 101 of 172 ids named another station, so an id carried across tables would
+    # open that station's departures. The order is the never-filled 503 above, then this, then
+    # the 404 below. A request with no `g` is answered exactly as before this step, so a tab
+    # still running the page from before the deploy behaves as it did. Where no decoded rows
+    # are held there is no generation for a `g` to be stale against, and the board answers as
+    # before this step too.
+    asked = request.query_params.getlist("g")
+    if asked and generations is not None and asked != [generations[_NJT_SYSTEM]]:
+        raise HTTPException(
+            status_code=409,
+            detail=STALE_BOARD_DETAIL,
+            headers={
+                "Cache-Control": "no-store",
+                STATIC_GENERATIONS_HEADER: generations_header(
+                    ((_NJT_SYSTEM, generations[_NJT_SYSTEM]),)
+                ),
+            },
+        )
     # THE ROWS' OWN GENERATION NAMES THEM (the design's live-state rule, 3.1): the one the
     # poll that wrote njt_arrivals decoded under, which until the first poll under a new
     # generation lands is the old one. Naming them from the newest would put another
     # station's name on a board keyed by the old ids, as on 100 of 144 boards when a swap
     # landed during the poll's await (verify_m4a.py part E).
-    generation = getattr(app.state, "njt_rows_generation", None) or static_refresh.njt_generation(
-        app.state
-    )
+    generation = rows_generation or static_refresh.njt_generation(app.state)
     stops = generation.stops if generation is not None else {}
     if not _NJT_STOP_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown NJ Transit stop {stop_id}.")
@@ -202,4 +314,6 @@ async def get_njt_arrivals(request: Request, stop_id: str) -> dict:
         "arrivals": (getattr(app.state, "njt_arrivals", None) or {}).get(stop_id, []),
         "served_at": time.time(),
         "systems": _system_freshness_block(entry, _NJT_SYSTEM),
+        # The rows' generation's stamp (item 22), the same one the `g` above was judged by.
+        "static_generations": generations,
     }

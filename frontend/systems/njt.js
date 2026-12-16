@@ -59,13 +59,42 @@ const njtStopCoords = new Map();
 // were widened for the railroads in the first place.
 const NJT_SLICE_OPTS = { maxSlice: RAILROAD_ROUTE_MAX_SLICE, acceptDist: RAILROAD_ROUTE_ACCEPT_DIST };
 
-async function loadNjtRoutes() {
+// THE TWO NJ TRANSIT TABLES' STAMPS (Release 2, Step 3), the archive their answers name.
+// `g` is the stamped URL a live answer named; the boot retry asks the bare one.
+defineStaticTable("njtRoutes", ["njt"], (g) => loadNjtRoutes(g));
+defineStaticTable("njtStops", ["njt"], (g) => loadNjtStops(g));
+
+// The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
+const njtRouteLayers = [];
+
+// NJ Transit's route tables as live rows may join them: the real ones while the routes table's
+// stamp equals the rows' (Release 2, Step 3), and none otherwise, so a row under a stamp the
+// page does not hold reads as a route the table lacks, which is the normal case on this layer.
+const NJT_NO_ROUTES = new Map();
+function njtRoutesJoined() {
+  return staticJoin(["njtRoutes"], "njt");
+}
+// ITEM 39: A STATION'S OWN ROUTE IDS come from the stations table, so they are joined to the
+// routes table only while the two tables hold one stamp, and never under an envelope's: the
+// board kept on a moved popup names the old stamp, and under it the new table's route ids read
+// the old routes table (route 2, Montclair-Boonton under A, on a Newark Penn that B's table
+// says only the Northeast Corridor calls at).
+function njtStationRoutesJoined() {
+  return tableSuppliedJoin("njtStops", ["njtRoutes"], "njt");
+}
+function njtRouteNamesJoined(joined = njtRoutesJoined()) {
+  return joined ? njtRouteNames : NJT_NO_ROUTES;
+}
+
+async function loadNjtRoutes(g = null) {
   /* THROUGH fetchRoutesPayload FOR short_name (R-d, shared.js carries the whole argument). It is
      the field this stage's tag PRINTS for this agency, and it began being served on this branch,
      so a response cached from before the backend rolled would make all twelve tags read "9",
      "10", "11" instead of NEC, NJCL, RARV. One re-read past the HTTP cache, then the route id,
-     which is what railBranchCode falls back to for a route it cannot name. */
-  const routes = await fetchRoutesPayload("/api/njt-routes", "short_name");
+     which is what railBranchCode falls back to for a route it cannot name. Since Release 2,
+     Step 3 through fetchStaticAnswer, the same read with the stamps its answer named. */
+  const answer = await fetchStaticAnswer("/api/njt-routes", { g, field: "short_name" });
+  const routes = answer ? answer.body : null;
   if (routes == null) return false; // warming 503, or a network error: retry
   // AN EMPTY PAYLOAD IS AMBIGUOUS HERE IN A WAY IT IS NOT ELSEWHERE, and the
   // resolution is to retry. /api/njt-routes serves [] for three states: a failed
@@ -77,13 +106,15 @@ async function loadNjtRoutes() {
   // a cold start served it. The stations and the trains do not wait on this: they
   // are separate loaders and a separate poll, so an NJT with no geometry still
   // draws its whole railroad minus the lines, which is decision (a) of this phase.
-  if (!routes.length) return false;
+  if (!Array.isArray(routes) || !routes.length) return false;
+  return takeStaticTable("njtRoutes", answer, () => buildNjtRoutes(routes));
+}
+
+// THE NEW SET, BUILT BEFORE THE OLD ONE IS TOUCHED (ruling 27): the tables from one payload and
+// the lines drawn off the map, then one synchronous swap that assigns the tables and moves the
+// lines, so no frame shows an empty layer and a build that throws replaces nothing.
+function buildNjtRoutes(routes) {
   const tables = njtRouteTables(routes, polylineCumLengths);
-  njtRouteColors = tables.colors;
-  njtRoutePaints = tables.paints;
-  njtRouteShortNames = tables.shortNames;
-  njtRouteNames = tables.names;
-  njtRouteIndex = tables.index;
   /* MR3, round 4: THROUGH railroad.js's railDrawRibbons rather than a pair of polylines here.
      The argument and the measurement are in the comment on that function; what matters at this
      call site is that NJ Transit's casings and the LIRR's lines used to reach ONE canvas, where
@@ -93,18 +124,57 @@ async function loadNjtRoutes() {
      order. It also gets paperColor() for free, which is the other half of the defect:
      "var(--paper)" is a silent no-op on a canvas context. */
   const ribbons = [];
-  for (const route of routes) {
-    const color = njtRouteColor(route.route, njtRouteColors);
-    // Every kept variant draws (the backend's dedup already collapsed the
-    // reverse-direction and shared-track duplicates, and what survives is the
-    // branches: North Jersey Coast to Long Branch AND to Bay Head).
-    // Non-interactive like every other route line, so clicks fall through to the
-    // station squares and the train markers above them.
-    for (const points of route.polylines || []) ribbons.push({ points, branch: color });
+  {
+    // The new answer's colours under the table's own name, in this block alone, so the route
+    // line's one call below (railtag.test.js MR5 N6 pins its text) resolves against the payload
+    // being built, while the commit below assigns the module's table.
+    const njtRouteColors = tables.colors;
+    for (const route of routes) {
+      const color = njtRouteColor(route.route, njtRouteColors);
+      // Every kept variant draws (the backend's dedup already collapsed the
+      // reverse-direction and shared-track duplicates, and what survives is the
+      // branches: North Jersey Coast to Long Branch AND to Bay Head).
+      // Non-interactive like every other route line, so clicks fall through to the
+      // station squares and the train markers above them.
+      for (const points of route.polylines || []) ribbons.push({ points, branch: color });
+    }
   }
   // One group for the whole layer, so the resolver ignores the (absent) system key.
-  railDrawRibbons(ribbons, () => njtRouteLines);
-  return true;
+  const layers = stagedLayers((staged) => railDrawRibbons(ribbons, () => staged));
+  return {
+    commit() {
+      swapStatic([
+        (undo) => {
+          const was = [njtRouteColors, njtRoutePaints, njtRouteShortNames, njtRouteNames, njtRouteIndex];
+          njtRouteColors = tables.colors;
+          njtRoutePaints = tables.paints;
+          njtRouteShortNames = tables.shortNames;
+          njtRouteNames = tables.names;
+          njtRouteIndex = tables.index;
+          undo.push(() => {
+            [njtRouteColors, njtRoutePaints, njtRouteShortNames, njtRouteNames, njtRouteIndex] = was;
+          });
+        },
+        (undo) => swapLayerSet(njtRouteLines, njtRouteLayers, layers, undo),
+        (undo) => forgetNjtGlides("njtRoutes", undo),
+      ]);
+    },
+  };
+}
+
+// A reload's new tables reach the trains on the next poll: each record's cached slice, made
+// from the old geometry, is dropped so the next apply makes it again, and its skin with it.
+function forgetNjtGlides(table, undo) {
+  if (!staticReloading(table)) return;
+  for (const record of njtTrainRecords.values()) {
+    const was = { segId: record._segId, skin: record.skin };
+    record._segId = null;
+    record.skin = null;
+    undo.push(() => {
+      record._segId = was.segId;
+      record.skin = was.skin;
+    });
+  }
 }
 
 // Station squares, FILLED slate under a white ring, and both halves of that are
@@ -148,22 +218,56 @@ function njtStationIcon() {
   return railStationIcon("NJT");
 }
 
-async function loadNjtStops() {
-  let stations;
-  try {
-    const res = await fetch("/api/njt-stops", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) return false; // warming 503 (or transient error): retry
-    stations = await res.json();
-  } catch {
-    return false;
-  }
+async function loadNjtStops(g = null) {
+  const answer = await fetchStaticAnswer("/api/njt-stops", { g });
+  const stations = answer ? answer.body : null;
+  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
   if (!stations.length) return false; // failed-warmup []: retry until the backend heals
-  for (const station of stations) {
-    njtStopCoords.set(station.id, [station.lat, station.lon]);
+  return takeStaticTable("njtStops", answer, () => buildNjtStops(stations, tableG(["njt"], answer.stamps)));
+}
+
+// THE NEW SET (ruling 27): the coordinates, the markers and the registry entries built off the
+// map from one payload, then one swap. `g` is the stamp of the table these ids come from, which
+// every arrivals URL carries (3.7): the server answers a board of a table it no longer holds the
+// rows of as stale, never as another station's departures.
+function buildNjtStops(stations, g) {
+  const coords = new Map();
+  const entries = stageStations(() => {
+    for (const station of stations) {
+      buildNjtStation(station, g, coords);
+    }
+  });
+  return {
+    commit() {
+      let replaced = null;
+      swapStatic([
+        (undo) => {
+          // CLEARED AND REFILLED, never merged: a gone id keeps no coordinates (4.7).
+          const was = [...njtStopCoords];
+          njtStopCoords.clear();
+          for (const [id, point] of coords) njtStopCoords.set(id, point);
+          undo.push(() => {
+            njtStopCoords.clear();
+            for (const [id, point] of was) njtStopCoords.set(id, point);
+          });
+        },
+        (undo) => {
+          replaced = replaceStations("njtStops", entries, undo);
+        },
+        (undo) => forgetNjtGlides("njtStops", undo),
+      ]);
+      afterStationsReplaced(replaced);
+    },
+  };
+}
+
+function buildNjtStation(station, g, coords) {
+  {
+    coords.set(station.id, [station.lat, station.lon]);
     // Rendered on stationPane (z-index 450) like every other station marker, so the
     // squares sit above the route lines and below the train markers, which is the
     // station-below-vehicles layering the whole map keeps.
-    const arrivalsUrl = `/api/njt-arrivals/${encodeURIComponent(station.id)}`;
+    const arrivalsUrl = stampedUrl(`/api/njt-arrivals/${encodeURIComponent(station.id)}`, g);
     const marker = labeledMarker(
       [station.lat, station.lon],
       { icon: njtStationIcon(), pane: "stationPane" },
@@ -203,14 +307,16 @@ async function loadNjtStops() {
           Date.now() / 1000 - (minClockOffset ?? 0),
           // R1: the badge's fill is the published colour the tag and the head already draw with.
           (routeId) => railBranchColor(njtBranch(routeId).color),
-          (routeId) => njtRouteName(routeId, njtRouteNames),
+          (routeId) => njtRouteName(routeId, njtRouteNamesJoined()),
           // MR5: the paper square this station is drawn as, at the title's size.
           popupMarkHtml(markerMarkHtml(m)),
           // R3: and the lines calling here, as body-only tags, through njtBranch, which R1 re-keyed
           // by route id for exactly this. NJ Transit's tags are the widest of the five families,
-          // which is what set the shared count at three.
+          // which is what set the shared count at three. The station's own route ids, so joined
+          // under its stations table's stamp (item 39), not the board's.
           (routeId) => {
-            const branch = njtBranch(routeId);
+            const joined = njtStationRoutesJoined();
+            const branch = njtBranch(routeId, joined);
             return {
               svg: railRouteTagSvg({
                 system: "NJT",
@@ -218,11 +324,11 @@ async function loadNjtStops() {
                 color: branch.color,
                 textColor: branch.textColor,
               }),
-              name: njtRouteName(routeId, njtRouteNames) || branch.code,
+              name: njtRouteName(routeId, njtRouteNamesJoined(joined)) || branch.code,
             };
           },
         ),
-    })).addTo(njtStations);
+    }));
     registerStation({
       // Qualified by the system like every other registry key. NJT ids are bare
       // integers 1..176 and collide freely with the railroad and ferry id spaces,
@@ -244,12 +350,14 @@ async function loadNjtStops() {
       arrivalsUrl,
       marker,
       layer: njtStations,
-      nameFor: (routeId) => njtRouteName(routeId, njtRouteNames),
-      // R1: and the panel's chip, the second of the two board resolvers that ruling moved.
-      colorFor: (routeId) => railBranchColor(njtBranch(routeId).color),
+      // A board row's route id, resolved inside the board's withJoinStamps (stations.js), so
+      // under the stamp of the envelope that supplied it.
+      nameFor: (routeId) => njtRouteName(routeId, njtRouteNamesJoined()),
+      // R1: and the panel's chip, the second of the two board resolvers that ruling moved. A chip
+      // is the station's own route id, joined under its stations table's stamp (item 39).
+      colorFor: (routeId) => railBranchColor(njtBranch(routeId, njtStationRoutesJoined()).color),
     });
   }
-  return true;
 }
 
 // Hollow squares in the route's own colour. HOLLOW UNCONDITIONALLY, with no
@@ -294,14 +402,20 @@ function njtTagState(train, now = correctedNow()) {
    the panel's chip resolve a colour for a route with no train in hand, and giving them their own
    `.get()` would be finding N6 reproduced inside its own fix. One lookup, the way
    systems/railroad.js's railroadBranch has always been keyed. */
-function njtBranch(routeId) {
+function njtBranch(routeId, joined = njtRoutesJoined()) {
+  // Joined within one stamp (Release 2, Step 3): under a stamp the routes table does not hold,
+  // a route reads as one the table lacks, the fallback below. `joined` is the gate of whatever
+  // supplied the id: a live row's envelope by default, the stations table for a station's own
+  // route ids (item 39).
+  const names = joined ? njtRouteNames : NJT_NO_ROUTES;
+  const shortNames = joined ? njtRouteShortNames : NJT_NO_ROUTES;
+  const paints = joined ? njtRoutePaints : NJT_NO_ROUTES;
   return {
     // route_short_name where the feed publishes one, which is all twelve routes, and the route
     // id otherwise: route 17, the event-only Meadowlands line, never reaches /api/njt-routes
     // at all, so a code from its id is the normal fallback on this layer and not an error.
-    code: railBranchCode("NJT", routeId, njtRouteNames.get(routeId) ?? null,
-      njtRouteShortNames.get(routeId) ?? null),
-    ...(njtRoutePaints.get(routeId) ?? { color: null, textColor: null }),
+    code: railBranchCode("NJT", routeId, names.get(routeId) ?? null, shortNames.get(routeId) ?? null),
+    ...(paints.get(routeId) ?? { color: null, textColor: null }),
   };
 }
 
@@ -341,7 +455,7 @@ function njtTrainPopup(record) {
   return (
     njtTrainPopupHtml(
       t,
-      njtRouteName(t.route_id, njtRouteNames),
+      njtRouteName(t.route_id, njtRouteNamesJoined()),
       /* MR5, finding N6 paid: THE HEAD TAKES THE SAME RESOLVER THE TAG AND THE LINE DO, not
          the same value by coincidence. MR3 left two neutrals on screen for one unknown route:
          the tag reaches railBranchColor and draws the design's #6d6e71, while this head reached
@@ -394,7 +508,7 @@ function njtPosition(train, now = correctedNow()) {
 // An NJ Transit train's accessible name at `now`, the one composition the apply path and
 // the stale sweep both write (railroadMarkerName in railroad.js says why the sweep does).
 function njtMarkerName(train, now = correctedNow()) {
-  return njtTrainName(train, njtRouteName(train.route_id, njtRouteNames), njtPosition(train, now));
+  return njtTrainName(train, njtRouteName(train.route_id, njtRouteNamesJoined()), njtPosition(train, now));
 }
 
 // NJ Transit's one system. The envelope carries a single-entry `systems` block
@@ -475,10 +589,19 @@ function applyNjt(data) {
     // serves the train's current position where the glide helpers expect its next
     // station. njtGlideTrain says what that costs when it is skipped; null means
     // this train is drawn where the server put it and does not interpolate.
-    const glide = njtGlideTrain(train, njtStopCoords);
+    // JOINED WITHIN ONE STAMP (Release 2, Step 3; ruling 24), EACH JOIN ON THE TABLES IT READS.
+    // The glide's target is a stop, so the glide needs the stops table's stamp to equal the
+    // rows'; otherwise the train is drawn where the server placed it, as a glide miss is, until
+    // the reload lands. The slice along the track reads the stops and the routes, so it needs
+    // both; without it the train glides in a straight line from stop to stop, as it does on
+    // main wherever the routes table is not loaded. Gating the whole glide on both (as first
+    // built) left every train unglided for the life of a publication with no shapes.txt, whose
+    // routes table never loads (the review round's F2).
+    const glide = staticJoin(["njtStops"], "njt") ? njtGlideTrain(train, njtStopCoords) : null;
     if (glide) {
-      glide._route =
-        record && record._segId === segId && record.glide && record.glide._route
+      glide._route = !staticJoin(["njtStops", "njtRoutes"], "njt")
+        ? null
+        : record && record._segId === segId && record.glide && record.glide._route
           ? record.glide._route
           : computeRouteSlice(glide, njtRouteIndex.get(train.route_id), NJT_SLICE_OPTS);
     }

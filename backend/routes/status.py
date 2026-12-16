@@ -15,7 +15,12 @@ import njt_auth
 import static_data
 import static_refresh
 import static_shared
-from cache import FEED_RETENTION_MAX_S, FEED_STALE_AFTER_S, OPERATOR_STALE_AFTER_S, _feed_age
+from cache import (
+    FEED_RETENTION_MAX_S,
+    FEED_STALE_AFTER_S,
+    OPERATOR_STALE_AFTER_S,
+    _feed_age,
+)
 from feeds import (
     FERRY_SYSTEM,
     PATH_SYSTEM,
@@ -99,12 +104,26 @@ async def get_alerts(request: Request, response: Response) -> dict:
                 }
                 for system, health in health_map.items()
             },
+            # Release 2, Step 3 (Q24; "Open at the build" items 22 and 36): by archive, the
+            # stamp of the generation the server held when that system's alerts were last
+            # fetched successfully (pollers._note_alert_generations), never the one held as it
+            # answers. The page joins NJ Transit's alerts to its stations only while its own
+            # stamp agrees.
+            "static_generations": _fetched_generations(entry),
         }
     if entry["error"]:
         raise HTTPException(entry["error"]["status"], entry["error"]["detail"])
     raise HTTPException(
         status_code=503, detail="Alerts cache is warming up; try again in a few seconds."
     )
+
+
+def _fetched_generations(entry: dict) -> dict[str, str] | None:
+    """AlertFeed.static_generations (items 36 and 37): archive to the stamp of the generation
+    the server held when that system's own alerts response arrived, in the poll that last
+    decoded it, NJ Transit's alone until Step 4 names the others; null where no such response
+    has arrived under a held generation, and then left off the wire."""
+    return dict(entry.get("static_generations") or {}) or None
 
 
 @router.get("/api/status", response_model=StatusResponse)

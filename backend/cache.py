@@ -9,14 +9,19 @@ closing over a module global) precisely so it can live here.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
-from collections.abc import Iterable
+import weakref
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from typing import TypeVar
 
-from fastapi import HTTPException, Response
+from fastapi import HTTPException, Request, Response
 
 import env_seams
+import static_shared
 from feeds import SUBWAY_ROUTE_GROUPS, active_alert_feeds, iter_rows
 
 # Log through the "main" logger (not __name__) so records and main.py's logging
@@ -374,6 +379,297 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
         return True
     response.headers["Cache-Control"] = "no-cache"  # failed: never cache the empty
     return False
+
+
+# ---------------------------------------------------------------------------
+# The page's stamp on three static endpoints (Release 2, Step 3; the design's 3.7 and 4.4,
+# "Open at the build" items 17 to 21 and 30)
+# ---------------------------------------------------------------------------
+#
+# WHICH THREE, AND WHY NOT _static_endpoint_ready. /api/njt-stops, /api/njt-routes and
+# /api/airtrain are the endpoints a generation or a committed file stands behind before Step 4,
+# so they alone name a stamp. _static_endpoint_ready serves ten endpoints and keeps its ready
+# arm exactly as it was: the other eight GTFS endpoints and /api/bus-route answer header for
+# header and byte for byte as before, and the two NJ Transit handlers call it only for the
+# states other than ready, which this step leaves alone (item 21: loading is still a 503, a
+# failed or not-configured load still [] under no-cache with no stamp and no validator).
+#
+# TWO URLS (items 19 and 32). The bare URL is answered under no-cache with a validator, so a
+# reload revalidates for a bodiless 304 rather than reusing an hour-old table; the stamped URL,
+# `?g=<stamps joined by a hyphen>`, names one generation for its whole life and so keeps
+# public, max-age=3600. Any other `g`, malformed ones included, is answered with the live
+# generation under no-cache, its stamp in the header, but one (item 32): on NJ Transit's two
+# endpoints, the `g` of the generation the trains' rows were decoded under, while that is not
+# the live one, is answered with that generation under no-cache, its own stamp in the header.
+# `g` is never reflected into a header or a body: the header names the generation the answer
+# was made from, never what was asked.
+
+# The header a stamped answer names its generations in: `archive=stamp` pairs, joined by a
+# comma and a space, in a fixed order per endpoint (item 18).
+STATIC_GENERATIONS_HEADER = "X-Static-Generations"
+# A URL naming the live generation is that generation for its life (item 19).
+STAMPED_CACHE_CONTROL = "public, max-age=3600"
+# The bare URL's, and every `g` other than the live one's (items 19 and 20).
+REVALIDATE_CACHE_CONTROL = "no-cache"
+
+
+@dataclass(frozen=True)
+class StampedBody:
+    """One endpoint's answer for one generation: the body bytes as FastAPI's own response path
+    serializes them, the ETag, the header and the `g` that names it. Made ONCE per generation
+    per endpoint, not once per request (item 20), and served until the generation changes.
+
+    `made_from` answers the object the answer was made from (a generation, or AirTrain's
+    payload), or None once it is gone. A generation is held through a weak reference, so an
+    answer kept here never keeps a replaced generation's tables alive."""
+
+    made_from: Callable[[], object | None]
+    body: bytes
+    etag: str
+    header: str
+    g: str
+
+
+def generations_header(stamps: Sequence[tuple[str, str]]) -> str:
+    """`archive=stamp` pairs joined by a comma and a space, in the order given (item 18)."""
+    return ", ".join(f"{archive}={value}" for archive, value in stamps)
+
+
+def generations_g(stamps: Sequence[tuple[str, str]]) -> str:
+    """The `g` that names these generations: the stamps in the header's order, joined by a
+    hyphen (item 19)."""
+    return "-".join(value for _, value in stamps)
+
+
+def etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """If-None-Match compared WEAKLY (RFC 9110, 13.1.2 and 13.1.3; item 20): a validator
+    matches whether or not either side carries the W/ prefix, a comma-separated list matches
+    when any member does, and `*` matches any current representation. An intermediary that
+    weakens the ETag on a compressed body (W/"...") still revalidates for a 304."""
+    if not if_none_match:
+        return False
+    ours = etag.removeprefix("W/")
+    for candidate in if_none_match.split(","):
+        tag = candidate.strip()
+        if tag == "*" or tag.removeprefix("W/") == ours:
+            return True
+    return False
+
+
+def _held_by(source: object) -> Callable[[], object | None]:
+    """A reference to `source` that does not keep it alive where it can be weakly referenced
+    (a generation), and a plain one where it cannot (AirTrain's payload, a dict, which is held
+    by app.state for the process's life anyway)."""
+    try:
+        return weakref.ref(source)
+    except TypeError:
+        return lambda: source
+
+
+def _serialized_as_the_route_does(request: Request, content: object) -> bytes:
+    """`content` serialized to the bytes FastAPI's own response path sends for this route: its
+    response field's validation, then its JSON dump with the route's own include, exclude and
+    alias settings (fastapi.routing.serialize_response's fast path, dump_json). So the body a
+    stamped answer sends is byte for byte the body the route sent before this step for the
+    same generation."""
+    route = request.scope["route"]
+    field = route.response_field
+    value, errors = field.validate(content, {}, loc=("response",))
+    if errors:
+        raise ValueError(f"the response does not validate against its model ({len(errors)})")
+    return field.serialize_json(
+        value,
+        include=route.response_model_include,
+        exclude=route.response_model_exclude,
+        by_alias=route.response_model_by_alias,
+        exclude_unset=route.response_model_exclude_unset,
+        exclude_defaults=route.response_model_exclude_defaults,
+        exclude_none=route.response_model_exclude_none,
+    )
+
+
+def _make_stamped_body(
+    request: Request,
+    source: object,
+    digests: Sequence[tuple[str, str | None]],
+    content: object,
+) -> StampedBody:
+    """The answer for one generation. Raises if a stamp, the body or the ETag cannot be made."""
+    stamps = [(archive, static_shared.stamp(digest)) for archive, digest in digests]  # type: ignore[arg-type]
+    body = _serialized_as_the_route_does(request, content)
+    # A STRONG ETag of the stamp and a hash of the body as sent before compression (3.7; item
+    # 20): a deploy that changes what an endpoint builds from the same archive changes the
+    # ETag, as a deployed change to a script changes the ETag StaticFiles sets for it. An ETag
+    # of the stamp alone would answer 304 to a body built by older code until the publisher
+    # next changed the archive.
+    body_stamp = static_shared.stamp(hashlib.sha256(body).hexdigest())
+    g = generations_g(stamps)
+    return StampedBody(
+        made_from=_held_by(source),
+        body=body,
+        etag=f'"{g}.{body_stamp}"',
+        header=generations_header(stamps),
+        g=g,
+    )
+
+
+# The faults already logged: endpoint (or envelope) -> what it was making when it faulted, so a
+# fault is logged at ERROR once per generation (item 30) and not on every request.
+_LOGGED_FAULTS: dict[str, Callable[[], object | None]] = {}
+
+
+def log_stamp_fault_once(where: str, source: object) -> None:
+    """Log at ERROR that a stamp, an ETag or a stamped body could not be made for `source`,
+    once per generation (item 30): the first request that meets the fault logs it, and the
+    requests after it, which meet the same fault on the same generation, do not."""
+    logged = _LOGGED_FAULTS.get(where)
+    if logged is not None and logged() is source:
+        return
+    _LOGGED_FAULTS[where] = _held_by(source)
+    logger.exception(
+        "%s: the static generation's stamp could not be made; answering unstamped", where
+    )
+
+
+_Payload = TypeVar("_Payload")
+
+
+def serve_stamped_static(
+    request: Request,
+    response: Response,
+    *,
+    endpoint: str,
+    source: object,
+    digests: Sequence[tuple[str, str | None]],
+    content: Callable[[], _Payload],
+    rows: RowsGeneration | None = None,
+) -> Response | _Payload:
+    """Answer one of the three stamped static endpoints in its ready state (items 18 to 20, 30
+    and 32).
+
+    `source` is what the answer is made from (a generation, or AirTrain's payload), `digests`
+    the (archive, digest) pairs its stamps are made from, in the header's order, and `content`
+    the payload the route returned before this step. `rows`, on NJ Transit's two endpoints
+    alone, is the generation the trains' rows were decoded under (item 32), or None.
+
+    - No `g`: the bare URL. 200 under no-cache with the ETag and the stamp header, or a 304
+      with no body and the same three headers when If-None-Match matches.
+    - `g` equal to the live generation's: as above under public, max-age=3600.
+    - `g` equal to the rows' generation's, where that is not the live generation (item 32):
+      the rows' generation's tables, its own stamp in the header and its own ETag, under
+      no-cache, and a bodiless 304 for its own validator. Only the live generation's stamped
+      URL keeps the hour. Where the two generations carry one stamp, the request is the live
+      one's.
+    - Any other `g`, malformed or repeated ones included: the live generation under no-cache.
+      Once the rows have moved on, the old generation's `g` is one of these.
+    - A fault making the stamp, the ETag or the body (item 30): the payload the route returned
+      before this step, through FastAPI's own response path, under no-cache with no stamp and
+      no validator, never a 500 for the stamp's sake; logged at ERROR once per generation. A
+      fault making the rows' generation's answer serves the live one, as any other `g` is.
+
+    THE ANSWERS HELD (item 32): one per generation per endpoint, the live generation's and,
+    while the rows trail it, the rows' generation's, each made once, so requests alternating
+    between the two remake neither; an answer made for a generation that is neither is dropped.
+    """
+    made_bodies: dict[str, list[StampedBody]] | None = getattr(
+        request.app.state, "stamped_static_bodies", None
+    )
+    if made_bodies is None:
+        made_bodies = {}
+        request.app.state.stamped_static_bodies = made_bodies
+    trailing = rows if rows is not None and rows.source is not source else None
+    still_held = (source,) if trailing is None else (source, trailing.source)
+    held = [
+        kept
+        for kept in made_bodies.get(endpoint, ())
+        if any(kept.made_from() is generation for generation in still_held)
+    ]
+    made_bodies[endpoint] = held
+    made = _made_for(held, source)
+    if made is None:
+        try:
+            made = _make_stamped_body(request, source, digests, content())
+        except Exception:  # noqa: BLE001 - item 30: a fault in the stamp costs no rider anything
+            log_stamp_fault_once(endpoint, source)
+            response.headers["Cache-Control"] = REVALIDATE_CACHE_CONTROL
+            return content()
+        held.append(made)
+    asked = request.query_params.getlist("g")
+    serving = made
+    cache_control = REVALIDATE_CACHE_CONTROL
+    if len(asked) == 1 and asked[0] == made.g:
+        cache_control = STAMPED_CACHE_CONTROL
+    elif trailing is not None and len(asked) == 1:
+        serving = _rows_answer(request, endpoint, held, trailing, asked[0]) or made
+    headers = {
+        "Cache-Control": cache_control,
+        "ETag": serving.etag,
+        STATIC_GENERATIONS_HEADER: serving.header,
+    }
+    if etag_matches(request.headers.get("if-none-match"), serving.etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=serving.body, media_type="application/json", headers=headers)
+
+
+@dataclass(frozen=True)
+class RowsGeneration:
+    """The generation a live envelope's rows were decoded under, as a stamped endpoint answers
+    it (item 32): what its answer is made from, the (archive, digest) pairs its stamps are made
+    of in the header's order, and its payload as the route builds it."""
+
+    source: object
+    digests: Sequence[tuple[str, str | None]]
+    content: Callable[[], object]
+
+
+def _made_for(held: Sequence[StampedBody], source: object) -> StampedBody | None:
+    """The answer already made for `source`, by identity, or None."""
+    return next((kept for kept in held if kept.made_from() is source), None)
+
+
+def _rows_answer(
+    request: Request,
+    endpoint: str,
+    held: list[StampedBody],
+    rows: RowsGeneration,
+    asked: str,
+) -> StampedBody | None:
+    """The rows' generation's answer where `asked` is its `g` (item 32), made once and kept in
+    `held` beside the live generation's; None where `asked` is not its `g`, or where its stamp
+    or its answer cannot be made (logged at ERROR once per generation, and the live generation
+    is served, as for any other `g`)."""
+    where = f"{endpoint} (the rows' generation)"
+    try:
+        stamps = [(archive, static_shared.stamp(digest)) for archive, digest in rows.digests]  # type: ignore[arg-type]
+        g = generations_g(stamps)
+    except Exception:  # noqa: BLE001 - item 30: a fault in the stamp costs no rider anything
+        log_stamp_fault_once(where, rows.source)
+        return None
+    if asked != g:
+        return None
+    made = _made_for(held, rows.source)
+    if made is None:
+        try:
+            made = _make_stamped_body(request, rows.source, rows.digests, rows.content())
+        except Exception:  # noqa: BLE001 - item 30: a fault in the stamp costs no rider anything
+            log_stamp_fault_once(where, rows.source)
+            return None
+        held.append(made)
+    return made
+
+
+def generation_stamp(where: str, generation: object | None) -> str | None:
+    """The stamp of an NJ Transit generation for a live envelope or a board (items 22 and 23),
+    or None where there is no generation, or where its stamp cannot be made (item 30: logged at
+    ERROR once per generation, and the envelope names no stamp, which the page reads as
+    unchanged)."""
+    if generation is None:
+        return None
+    try:
+        return static_shared.stamp(generation.identity.content)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - item 30: a fault in the stamp costs no rider anything
+        log_stamp_fault_once(where, generation)
+        return None
 
 
 def _oldest_row_observed_at(rows) -> float | None:

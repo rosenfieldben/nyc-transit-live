@@ -845,7 +845,7 @@ async def test_the_alert_refresher_actually_reconciles_before_it_polls(monkeypat
     entry = app.state.alerts_cache
     entry["health"]["ghost"] = {"fresh_at": 1.0, "retained_since": None, "last_error": None}
 
-    async def no_alerts(_client):
+    async def no_alerts(_client, **_kwargs):
         return feeds.AlertsFetch([], 0, {}, [])
 
     monkeypatch.setattr(app_module, "fetch_service_alerts", no_alerts)

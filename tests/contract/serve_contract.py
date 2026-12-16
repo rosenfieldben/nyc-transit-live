@@ -53,6 +53,11 @@ def main() -> int:
         **CONTRACT_TIMING,
         **CONTRACT_BUDGET,
         "FEED_RETENTION_MAX_S": "600",
+        # RELEASE 2, STEP 3: NJ Transit's refresh timer compressed, so a publication the
+        # simulator changes is checked for, and promoted, within seconds of a spec changing it
+        # (reload.contract.spec.js). Every other spec leaves the publication as it is, and each
+        # check of an unchanged one reads `unchanged`, borrowing the pollers' token.
+        "NJT_REFRESH_PERIOD_S": "6",
     }
     env.pop("PYTHONPATH", None)
     process = subprocess.Popen(

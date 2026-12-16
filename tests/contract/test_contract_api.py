@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.request
 
 from conftest import CONTRACT_TIMING
 from upstream_sim import NJT_QUOTA_CANARY, SUBWAY_GROUPS
@@ -1291,6 +1292,91 @@ def test_njt_refresh_beside_both_pollers_spends_no_mint(harness):
         assert entry["consecutive_failures"] == 0
         assert entry["generation"]["content"] is not None
         assert entry["next_check_at"] > entry["last_checked_at"]
+
+
+def _answer(app, path: str) -> tuple[int, dict[str, str], bytes]:
+    """One request's status, headers (lower-cased) and body, for a scenario that reads the
+    headers app.get does not return."""
+    request = urllib.request.Request(
+        f"{app.base_url}{path}", headers={"accept-encoding": "identity"}
+    )
+    with urllib.request.urlopen(request, timeout=10) as resp:
+        return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+
+
+def test_njt_rows_generation_is_answered_for_its_own_g_while_the_rows_trail(harness):
+    """RELEASE 2, STEP 3'S CORRECTION ROUND, ITEM 32 (the review round's F1, ruled), at the tier
+    where the promotion is real: the trains feed failing, NJ Transit republished renumbered (Newark
+    Penn 112 -> 9112), and the refresh worker promoting it after the interlock's one timer period
+    (Q21's bound, its timer compressed to 4 s here), while the rows stay decoded under the
+    publication before it. Then both static endpoints and a board asked with the rows' `g` are
+    that generation's, under no-cache, and the bare URL is the live one's. The simulator's mint
+    count does not move.
+
+    THE INTERLOCK IS LEFT WITH NOTHING TO JUDGE BY first, as a long outage leaves it in
+    production: there the kept body ages past OBS_MAX_S (600 s); here one poll decodes the
+    13-byte header-only feed (the overnight shape, mode `empty`), which no decode can judge
+    by, before the feed fails. Hermetic counterpart: backend/tests/test_static_stamp.py's
+    test_the_rows_g_is_the_rows_generation_while_the_rows_trail; the page's half is
+    tests/e2e/reload.spec.js R2r."""
+    harness.sim.set_publication("njt", "good")
+    with harness.launch(NJT_REFRESH_PERIOD_S="4") as app:
+        app.await_status(lambda s: s["njt_static"] == "ready", "NJ Transit on a cold start")
+        app.await_status(
+            lambda s: s["feeds"].get("njt", {}).get("fetched_at") is not None,
+            "the trains poller's first decode",
+        )
+        held = app.status()["static_archives"]["njt"]["generation"]["content"]
+        rows = app.get("/api/njt-trains")["static_generations"]["njt"]
+        assert rows == held[:16], "the rows decoded under the publication held"
+        mints = harness.sim.mint_requests()
+
+        # The trains decode nothing usable, then fail.
+        decoded = app.status()["feeds"]["njt"]["fetched_at"]
+        harness.sim.set_mode("njt:tripupdate", "empty")
+        app.await_status(
+            lambda s: (s["feeds"]["njt"]["fetched_at"] or 0) > decoded,
+            "a decode of the header-only feed",
+        )
+        harness.sim.set_mode("njt:tripupdate", "error")
+        harness.sim.await_polls("njt:tripupdate", 1)
+        failing = app.status()["feeds"]["njt"]["fetched_at"]
+
+        # NJ Transit republishes renumbered; the worker holds it unjudged, then promotes it.
+        harness.sim.set_publication("njt", "renumbered")
+        status = app.await_status(
+            lambda s: s["static_archives"]["njt"]["generation"]["content"] != held,
+            "the worker promoting the renumbered publication after one timer period",
+        )
+        live = status["static_archives"]["njt"]["generation"]["content"][:16]
+        assert live != rows
+        assert status["feeds"]["njt"]["fetched_at"] == failing, "no decode since the feed failed"
+        assert app.get("/api/njt-trains")["static_generations"] == {"njt": rows}, (
+            "the rows trail the live generation"
+        )
+
+        for path in ("/api/njt-stops", "/api/njt-routes"):
+            code, headers, body = _answer(app, f"{path}?g={rows}")
+            assert code == 200, path
+            assert headers["cache-control"] == "no-cache", path
+            assert headers["x-static-generations"] == f"njt={rows}", path
+            assert headers["etag"].startswith(f'"{rows}.'), path
+            bare_code, bare_headers, bare_body = _answer(app, path)
+            assert bare_code == 200, path
+            assert bare_headers["cache-control"] == "no-cache", path
+            assert bare_headers["x-static-generations"] == f"njt={live}", path
+            if path == "/api/njt-stops":
+                ids = {stop["id"]: stop["name"] for stop in json.loads(body)}
+                live_ids = {stop["id"]: stop["name"] for stop in json.loads(bare_body)}
+                assert ids.get("112") == "Newark Penn Station" and "9112" not in ids
+                assert live_ids.get("9112") == "Newark Penn Station" and "112" not in live_ids
+
+        board = app.get(f"/api/njt-arrivals/112?g={rows}")
+        assert board["stop_name"] == "Newark Penn Station"
+        assert board["static_generations"] == {"njt": rows}
+        assert harness.sim.mint_requests() == mints, (
+            f"the promotion spent no mint, got {harness.sim.mint_requests() - mints} more"
+        )
 
 
 def test_njt_token_expiry_costs_exactly_one_extra_mint(harness):

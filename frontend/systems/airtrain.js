@@ -60,10 +60,15 @@ function nyMinutesSinceMidnight(date = new Date()) {
 
 async function loadAirtrain() {
   let data;
+  let stamps = null;
   try {
     const res = await fetch("/api/airtrain", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
     if (!res.ok) return false;
     data = await res.json();
+    // Release 2, Step 3: the stamp this answer named, kept beside the other tables' (shared.js,
+    // absent where this file is driven alone). No live answer names AirTrain, which has no
+    // realtime feed, so it is never refetched; its bare URL revalidates on a reload instead.
+    if (typeof staticAnswerStamps === "function") stamps = staticAnswerStamps(res);
   } catch {
     return false;
   }
@@ -129,6 +134,7 @@ async function loadAirtrain() {
       layer: airtrainStationLayer,
     });
   }
+  if (typeof keepStaticStamps === "function") keepStaticStamps("airtrain", ["airtrain"], stamps);
   return true;
 }
 

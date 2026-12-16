@@ -154,6 +154,10 @@ PUBLICATIONS = (
     "unreadable-trips",
     "damaged-shapes",
     "damaged-stop-times",
+    # Release 2, Step 3: NJ Transit's publication with Newark Penn's stop id renumbered 112 ->
+    # 9112, 2026-11-03's shape at this tier's scale. NJ Transit's archive alone serves it, and
+    # while it does the trip updates call at 9112 too, so the trains are on it.
+    "renumbered",
 )
 
 # What NJ Transit's getGTFS does with the token it is handed. Enumerated and
@@ -902,6 +906,43 @@ def _with_damaged_deflate(archive: bytes, member: str) -> bytes:
     return bytes(payload)
 
 
+# THE RENUMBERED STOP (Release 2, Step 3): Newark Penn's id in the "renumbered" publication.
+NJT_RENUMBERED_FROM, NJT_RENUMBERED_TO = "112", "9112"
+
+
+def _njt_renumbered_members(members: dict[str, str]) -> dict[str, str]:
+    """NJ Transit's members with Newark Penn renumbered, in stops.txt and stop_times.txt
+    alike, its stop_code (NP) and every other field kept: a publication whose every train
+    joins as before and whose station 112 is now 9112, as New York Penn's 109 became 105."""
+
+    def renumber(text: str, column: int) -> str:
+        lines = text.split("\r\n")
+        out = [lines[0]]
+        for line in lines[1:]:
+            cells = line.split(",")
+            if len(cells) > column and cells[column] == NJT_RENUMBERED_FROM:
+                cells[column] = NJT_RENUMBERED_TO
+            out.append(",".join(cells))
+        return "\r\n".join(out)
+
+    return {
+        **members,
+        "stops.txt": renumber(members["stops.txt"], 0),
+        "stop_times.txt": renumber(members["stop_times.txt"], 3),
+    }
+
+
+def _njt_calls_renumbered(raw: bytes) -> bytes:
+    """A trip-updates body with its calls at the renumbered stop moved to its new id."""
+    feed = pb.FeedMessage()
+    feed.ParseFromString(raw)
+    for entity in feed.entity:
+        for stu in entity.trip_update.stop_time_update:
+            if stu.stop_id == NJT_RENUMBERED_FROM:
+                stu.stop_id = NJT_RENUMBERED_TO
+    return feed.SerializeToString()
+
+
 def _publications(members: dict[str, str]) -> dict[str, bytes]:
     """The publications a static upstream can serve, one per name in PUBLICATIONS.
 
@@ -1081,7 +1122,14 @@ class UpstreamSim:
         # NJ Transit (15a). Synthesized rather than fixture-derived, for the reason
         # _njt_members states at length; served over POST behind a token, which is
         # what the routes and the token mode below are for.
-        self.archives["njt"] = Archive("njt", bodies=_publications(_njt_members(time.time())))
+        njt_members = _njt_members(time.time())
+        self.archives["njt"] = Archive(
+            "njt",
+            bodies={
+                **_publications(njt_members),
+                "renumbered": _zip_of(_njt_renumbered_members(njt_members)),
+            },
+        )
         # NJ Transit realtime (15b), two more POST routes behind the SAME token.
         # Ordinary Feed objects, so every mode the other realtime upstreams have
         # (live / frozen / empty / error) works here unchanged and a scenario can
@@ -1153,6 +1201,10 @@ class UpstreamSim:
         if publication not in PUBLICATIONS:
             raise ValueError(f"unknown publication {publication!r}; expected one of {PUBLICATIONS}")
         with self._lock:
+            # A publication one archive alone serves ("renumbered", NJ Transit's) is refused for
+            # the others here, rather than as a KeyError inside a handler thread later.
+            if publication not in self.archives[key].bodies:
+                raise ValueError(f"{key} serves no {publication!r} publication")
             self.archives[key].publication = publication
 
     def set_token_mode(self, mode: str) -> None:
@@ -1278,7 +1330,11 @@ class UpstreamSim:
         now = time.time() - age_s
         if feed.key in self._ALERTS_BODY_FEEDS:
             return _alerts_body(feed.template, now, self.alerts_end_in_s)
-        return _restamp(feed.template, now, feed.drift_deg, feed.generation)
+        body = _restamp(feed.template, now, feed.drift_deg, feed.generation)
+        # The trains follow NJ Transit's renumbered publication while it is served (Step 3).
+        if feed.key == "njt:tripupdate" and self.archives["njt"].publication == "renumbered":
+            body = _njt_calls_renumbered(body)
+        return body
 
     def serve_feed(self, key: str) -> tuple[int, bytes]:
         with self._lock:

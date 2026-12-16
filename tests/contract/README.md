@@ -90,6 +90,10 @@ The browser half is default-deny: `openMap` routes `**/*`, aborts anything that 
 not the app's own origin, and `afterEach` asserts the blocked set contains nothing
 but the basemap CDN. An allow-list of one URL glob would have stopped meaning
 anything the moment a font, a CDN script, or a different tile provider appeared.
+`openMap`, its blocked-host set and that assertion live in `open_map.js`, which
+every spec imports (Release 2, Step 3's correction round: C7a first opened with a
+bare `page.goto`, fetched real tiles, and waited on a `load` event that was
+theirs).
 
 ## The determinism rules
 
@@ -153,6 +157,17 @@ The browser tier overrides one of those back UP: `serve_contract.py` raises
 a pytest scenario can watch a window expire; the browser tier's claims are about
 markers that are still on the map AND dimmed, and a 20s cap would drop them before
 the 25s threshold could dim them. Nothing in the browser tier asserts the cap.
+
+And it compresses one more (Release 2, Step 3): `NJT_REFRESH_PERIOD_S` is 6, so
+NJ Transit's refresh worker checks the simulator's publication every six seconds.
+`reload.contract.spec.js` "C7a" republishes NJ Transit with Newark Penn renumbered
+(the simulator's `renumbered` publication, which only NJ Transit serves, its trips
+calling at the new id), and a page open since before the swap must follow it: no
+marker for the gone id, the panel's station moved to the new one, and every board
+asked with `?g=`. It opens through `openMap`, as every spec does. Every other spec
+leaves the publication as it is, so each of
+those checks reads `unchanged` on the pollers' token and mints nothing; C7a puts
+the publication back and waits for the backend and the page to take it back.
 
 ## Deliberately NOT here
 

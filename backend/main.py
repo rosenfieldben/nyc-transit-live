@@ -306,7 +306,11 @@ async def lifespan(app: FastAPI):
     # server accepts requests (no warmup task, no "loading" state, no 503). Loading
     # it may raise and abort boot, which is intended: unlike the graceful network
     # loaders above, a bad committed fixture is a build bug that must fail loudly.
-    app.state.airtrain = airtrain_static.load_airtrain()
+    app.state.airtrain, airtrain_sha256 = airtrain_static.read_airtrain()
+    # THE BYTES' sha256 BESIDE THE PAYLOAD IT WAS PARSED FROM (Release 2, Step 3): what
+    # /api/airtrain's stamp is made of. Kept as a pair so the stamp names this payload and no
+    # other: a payload put in its place (a test's) is served unstamped (routes/airtrain.py).
+    app.state.airtrain_read = (app.state.airtrain, airtrain_sha256)
     app.state.feed_cache = {
         "buses": _fresh_entry(),
         "subways": _fresh_entry(),

@@ -1197,6 +1197,21 @@ const NOT_RIDER_TEXT = {
   INCOMING_AT: "the same enum",
   NJT: "railBranchCode's system key. The tag prints the branch CODE and the kicker prints POPUP_SYSTEM_WORDS' \"NJ Transit\"",
   "NJT|": "the station registry's key prefix, which the cross-link resolves a station by",
+  /* RELEASE 2, STEP 3: THE STATIC TABLES' NAMES, which key the stamps the page holds per loader
+     (helpers.js's staticTables). A train's tag, name and board ask whether the route table's
+     stamp equals the rows' before they read a route's name or colour, so the question is in the
+     popup call graph; its answer is a boolean, and the names are never printed. */
+  railroadRoutes: "a static table's name, keying its stamp (Release 2, Step 3); never printed",
+  njtRoutes: "the same, NJ Transit's routes table",
+  pathRoutes: "the same, PATH's routes table",
+  ferryRoutes: "the same, the ferry's routes table",
+  /* CORRECTION ROUND 2 (item 39): A STATION'S OWN ROUTE IDS are joined to the routes table under
+     its stations table's stamp, so a station board's kicker tags ask whether the two tables hold
+     one stamp, and the stations tables' names join the question. A boolean again; never printed. */
+  railroadStops: "a static table's name, keying its stamp (item 39); never printed",
+  njtStops: "the same, NJ Transit's stations table",
+  pathStops: "the same, PATH's stations table",
+  ferryStops: "the same, the ferry's stops table",
 };
 
 const UNREACHED_STATES = {

@@ -19,7 +19,7 @@ import asyncio
 import copy
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import NamedTuple
 
 import httpx
@@ -37,10 +37,12 @@ from cache import (
     _sanitize_detail,
     _sanitize_upstream,
     fresh_alert_health,
+    generation_stamp,
 )
 from feeds import (
     ALERT_RETENTION_MAX_S,
     FERRY_SYSTEM,
+    NJT_ALERT_SYSTEM,
     NJT_ALERTS_SERVED_EMPTY_DETAIL,
     PATH_SYSTEM,
     RAILROAD_FEED_URLS,
@@ -1718,7 +1720,9 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
         # Everything after this await is synchronous, so bounding the fetch bounds the
         # whole refresh.
         async with asyncio.timeout(REFRESH_DEADLINE_S):
-            fetched = await main.fetch_service_alerts(client)
+            fetched = await main.fetch_service_alerts(
+                client, stamp_readers=_alert_stamp_readers(app.state)
+            )
     except (RuntimeError, TimeoutError) as exc:
         # Every alert feed failed this poll, or the whole fetch outran the deadline.
         # Either way keep the last-known index. Unlike the single-fetch refreshers
@@ -1796,6 +1800,47 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
         headers=fetched.headers,
     )
     entry.update(fetched_at=now, error=None, suppressed=fetched.suppressed)
+    _note_alert_generations(entry, fetched.stamps)
+
+
+# The alert systems whose stations come from a stamped archive, each with that archive
+# (Release 2, Step 3; the design's "Open at the build" items 36 and 37): NJ Transit's alone
+# until Step 4 names the others' generations.
+STAMPED_ALERT_ARCHIVES = {NJT_ALERT_SYSTEM: static_refresh.NJT}
+
+
+def _alert_stamp_readers(state: object) -> dict[str, Callable[[], str | None]]:
+    """Each stamped alert system's reader of the stamp of the generation the server holds,
+    handed to fetch_service_alerts, which calls it where that system's own response arrives
+    (item 37): feeds/alerts.py never reads the app's state."""
+
+    def njt() -> str | None:
+        return generation_stamp("/api/alerts", static_refresh.njt_generation(state))
+
+    return {NJT_ALERT_SYSTEM: njt}
+
+
+def _note_alert_generations(entry: dict, stamps: Mapping[str, str | None]) -> None:
+    """AlertFeed's stamps, as of each system's last decoded response (items 36 and 37).
+
+    `stamps` holds, for each stamped system that DECODED this poll, the stamp read where its own
+    response arrived (fetch_service_alerts), never one read here, after the gather: the gather
+    waits for every feed, each for up to ALERT_FEED_DEADLINE_S, and a swap in that wait would
+    label NJ Transit's alerts, fetched under the old generation, with the new one's stamp, and the
+    page would join them to the new tables: one station's closure on another, where a swap
+    renumbers stops. A system absent from `stamps` (it failed this poll, an undecodable body
+    included, or is not polled) keeps its stamp as it was, with the alerts kept with it; so do
+    a poll in which every feed failed and the retention cap. A reading of None (no generation
+    held when the response arrived, or a stamp that could not be made) leaves it off."""
+    named = entry.setdefault("static_generations", {})
+    for system, archive in STAMPED_ALERT_ARCHIVES.items():
+        if system not in stamps:
+            continue
+        held = stamps[system]
+        if held is None:
+            named.pop(archive, None)
+        else:
+            named[archive] = held
 
 
 async def _poll_alerts(app: FastAPI) -> None:

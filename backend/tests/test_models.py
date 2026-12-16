@@ -308,7 +308,9 @@ ARRIVALS_ENVELOPES = {
     StationArrivals: {"station_id", "station_name", "directions"} | _ARRIVALS_CLOCKS,
     RailroadStationArrivals: {"system", "stop_id", "stop_name", "directions"} | _ARRIVALS_CLOCKS,
     PathStationArrivals: {"stop_id", "stop_name", "directions"} | _ARRIVALS_CLOCKS,
-    NjtStationArrivals: {"stop_id", "stop_name", "arrivals"} | _ARRIVALS_CLOCKS,
+    # Release 2, Step 3: the stamp of the generation the board's rows were decoded under.
+    NjtStationArrivals: {"stop_id", "stop_name", "arrivals", "static_generations"}
+    | _ARRIVALS_CLOCKS,
     FerryStationArrivals: {"stop_id", "stop_name", "routes"} | _ARRIVALS_CLOCKS,
 }
 
@@ -334,6 +336,45 @@ def test_every_arrivals_envelope_is_locked():
         if name.endswith("StationArrivals")
     }
     assert declared == set(ARRIVALS_ENVELOPES), "an arrivals envelope is missing its lock"
+
+
+# RELEASE 2, STEP 3: the three envelopes that name a stamp (the design's 4.4, "Open at the
+# build" items 18 and 22), each locked whole, and the null stamp left off the wire.
+def test_the_stamped_envelopes_field_sets_are_locked():
+    assert set(models_module.NjtFeed.model_fields) == {
+        "fetched_at",
+        "feed_timestamp",
+        "served_at",
+        "trains",
+        "systems",
+        "static_generations",
+    }
+    assert set(models_module.AlertFeed.model_fields) == {
+        "fetched_at",
+        "feed_timestamp",
+        "served_at",
+        "alerts",
+        "systems",
+        "static_generations",
+    }
+
+
+def test_a_null_stamp_is_left_off_the_wire_and_a_named_one_is_served():
+    bare = {"fetched_at": 1.0, "feed_timestamp": None, "served_at": 2.0}
+    for model, rows in (
+        (models_module.NjtFeed, {"trains": []}),
+        (models_module.AlertFeed, {"alerts": []}),
+        (
+            NjtStationArrivals,
+            {"stop_id": "105", "stop_name": "New York Penn Station", "arrivals": []},
+        ),
+    ):
+        unnamed = model.model_validate({**bare, **rows}).model_dump(mode="json")
+        assert "static_generations" not in unnamed
+        named = model.model_validate(
+            {**bare, **rows, "static_generations": {"njt": "a1a1a1a1a1a1a1a1"}}
+        ).model_dump(mode="json")
+        assert named["static_generations"] == {"njt": "a1a1a1a1a1a1a1a1"}
 
 
 def test_station_arrivals_validates_handler_shape():

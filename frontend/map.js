@@ -81,6 +81,24 @@ const sources = {
 // index. Derived once rather than duplicated as a field on every row.
 const sourceKeys = new Map(Object.entries(sources).map(([key, source]) => [source, key]));
 
+// ONE SOURCE'S ROWS AND THEIR STAMP, IN ONE BLOCK (Release 2, Step 3; item 33): a vehicle row is
+// joined to a table only under the stamp of the envelope that supplied it, so that stamp moves
+// here, with the rows, and nowhere else. A failed poll, and an empty one that keeps the last
+// rows, apply nothing and leave the stamp the kept rows came with.
+function applyRows(source, rows, body) {
+  const key = sourceKeys.get(source);
+  const kept = rowsStampsOf(key);
+  noteRowsStamps(key, body.static_generations);
+  try {
+    source.apply(rows);
+  } catch (err) {
+    // ITEM 33 (the sweep): thrown part way, the rows on screen are of two envelopes, and none of
+    // them is joined until an apply succeeds (helpers.js, noteRowsOfTwoEnvelopes).
+    noteRowsOfTwoEnvelopes(key, kept);
+    throw err;
+  }
+}
+
 async function refreshSource(source) {
   source.inFlight = true;
   try {
@@ -115,6 +133,10 @@ async function refreshSource(source) {
     // apply() below, because the apply paths dim and freeze from these ages and a
     // marker created this poll has to be dim on its first frame.
     Object.assign(source, ingestEnvelope(body, sourceKeys.get(source)));
+    // THE ROWS' STAMPS START THE RELOAD (Release 2, Step 3; ruling 25): a table behind them
+    // starts its refetch. The rows are joined under their stamps where they are applied below
+    // (applyRows, item 33), and not before: an empty poll that keeps the last rows keeps theirs.
+    noteLiveStamps(body.static_generations);
     if (source.onSystems) source.onSystems(source.systems);
     // Rebuild the age index NOW, before apply() runs: the apply paths read it to dim
     // and to freeze the glide, and a marker created from retained data has to be dim
@@ -137,7 +159,7 @@ async function refreshSource(source) {
       // deliberate divergence from the other feeds' transient grace, mirroring the
       // server-side empty-replaces / failure-retains split 14b implements. An empty
       // ferry poll is a NORMAL nightly state, so it records no error.
-      source.apply([]);
+      applyRows(source, [], body);
       source.count = 0;
       source.error = null;
       source.emptyRunStart = null;
@@ -152,12 +174,12 @@ async function refreshSource(source) {
       source.emptyRunStart = decision.emptyRunStart;
       source.error = decision.error;
       if (decision.applyEmpty) {
-        source.apply([]); // seen-set sweep removes every marker
+        applyRows(source, [], body); // seen-set sweep removes every marker
         source.count = 0;
       }
       return;
     }
-    source.apply(data);
+    applyRows(source, data, body);
     source.count = data.length;
     source.error = null;
     source.emptyRunStart = null; // a non-empty poll ends the empty run
@@ -274,9 +296,12 @@ async function refreshAll() {
 
 // Static loaders retry until they populate, so a visitor who lands during a
 // backend cold start (warming 503s, or a failed warmup serving [] no-cache) gets
-// a map that fills in on its own once the backend heals; each loader stops for
-// good after its first successful populate. Live-data polling (refreshAll,
-// loadAlerts) is untouched: it already self-heals on its own intervals.
+// a map that fills in on its own once the backend heals. Each boot retry stops at its
+// first successful populate, and from then on a loader runs again only when a live
+// answer names a publication its table does not hold (Release 2, Step 3: systems/
+// shared.js's noteLiveStamps), at the stamped URL that answer named, and only that
+// loader. Live-data polling (refreshAll, loadAlerts) is untouched: it already
+// self-heals on its own intervals.
 const staticRetryOpts = { baseMs: STATIC_RETRY_BASE_MS, capMs: STATIC_RETRY_CAP_MS };
 retryUntil(loadRouteLines, staticRetryOpts);
 retryUntil(loadRailroadRoutes, staticRetryOpts);

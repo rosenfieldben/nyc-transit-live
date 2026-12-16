@@ -1,0 +1,1265 @@
+"""Release 2, Step 3, the backend half: the page's stamp (the design's 3.7, 4.4 and 6.3, and
+"Open at the build" items 17 to 23 and 30).
+
+What is pinned here, each with literal expectations rather than a value read off the code
+under test:
+
+  - the stamp: the first 16 hexadecimal digits of a digest, lowercase, made in one place;
+  - the twelve static-derived endpoints' headers, all listed in one test: the three that name
+    a stamp (/api/njt-stops, /api/njt-routes, /api/airtrain) and the nine that answer header
+    for header and byte for byte as at fa45da7 (the fork point), whose bytes were captured
+    there by the same world this file builds;
+  - the three stamped endpoints' bodies, byte for byte the fork point's for the committed
+    publication and the committed AirTrain file;
+  - the bare URL's 200 and a conditional request's bodiless 304, through the real ASGI app and
+    its GZipMiddleware, with and without gzip, with a W/ validator and with a list;
+  - `g`: live, a generation no longer held, malformed (each with its Cache-Control), and never
+    reflected;
+  - the arrivals board's 409, and the order of its checks;
+  - the rows' generation answered for its own `g` while the rows trail the live one (item 32);
+  - AlertFeed's stamp, as of each system's last successful fetch, across a swap (item 36), read
+    where that system's own response arrived, through the real fetch and the real poll
+    (item 37), and a cold start's shape, which names none (item 38);
+  - a swap held at the trains poll's await: no response pairs rows of one generation with the
+    stamp of the other;
+  - item 30's fault: an endpoint answers 200 unstamped under no-cache, logged once.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import hashlib
+import json
+import logging
+from pathlib import Path
+
+import httpx
+import njt_generations
+import pytest
+from test_feeds_alerts import _alert_feed
+from test_static_generation import TU, TU_NOW, archive, build
+
+import airtrain_static
+import bus_static
+import cache
+import feeds
+import main as app_module
+import njt_auth
+import njt_static
+import pollers
+import static_refresh
+import static_shared
+from feeds import njt as njt_feed
+
+pytestmark = pytest.mark.anyio
+
+# Two contents, so two stamps, written out: A is generation A's, B generation B's.
+CONTENT_A = "a1" * 32
+CONTENT_B = "b2" * 32
+STAMP_A = "a1a1a1a1a1a1a1a1"
+STAMP_B = "b2b2b2b2b2b2b2b2"
+
+# The committed publication's content digest (backend/tests/fixtures/njt_gtfs, zipped), and its
+# stamp, read at fa45da7 by Release 2's own builder.
+FIXTURE_CONTENT = "58032d169ddb74cdcc92130dfbde83ef6920bac0370d7fc9ac8b5e2e74d82cb6"
+FIXTURE_STAMP = "58032d169ddb74cd"
+# The committed AirTrain file's sha256 (shasum -a 256 data/airtrain_jfk.json) and its stamp.
+AIRTRAIN_SHA256 = "171f0e1697d8fa44f63a66a49bf7d735569c74b6cac1433f2cdb374629db53eb"
+AIRTRAIN_STAMP = "171f0e1697d8fa44"
+AIRTRAIN_FILE = Path(__file__).resolve().parents[2] / "data" / "airtrain_jfk.json"
+
+
+async def get(path: str, **headers: str) -> httpx.Response:
+    """One request through the real ASGI app, GZipMiddleware included. `identity` encoding by
+    default, so a body is read as sent; a test that wants gzip asks for it."""
+    headers = {"accept-encoding": "identity", **headers}
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://stamp") as client:
+        return await client.get(path, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# The stamp (item 17)
+# ---------------------------------------------------------------------------
+
+
+def test_the_stamp_is_a_digests_first_16_hexadecimal_digits_lowercase():
+    assert static_shared.stamp(FIXTURE_CONTENT) == FIXTURE_STAMP
+    assert static_shared.stamp(AIRTRAIN_SHA256) == AIRTRAIN_STAMP
+    assert static_shared.stamp("ABCDEF0123456789ABCD") == "abcdef0123456789"
+    assert static_shared.stamp("0123456789abcdef") == "0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [None, "", "0123456789abcde", "test-generation", "gen-b", "0123456789abcdeg", "-" * 64],
+    ids=["none", "empty", "fifteen", "words", "short-words", "a-g", "dashes"],
+)
+def test_no_stamp_is_made_of_what_is_not_a_digest(digest):
+    with pytest.raises(ValueError):
+        static_shared.stamp(digest)
+
+
+# ---------------------------------------------------------------------------
+# The world: every static-derived endpoint ready, from small literal tables
+# ---------------------------------------------------------------------------
+
+SUBWAY_ROUTES = [{"route": "A", "polylines": [[[40.7, -74.0], [40.71, -73.99]]]}]
+SUBWAY_STATIONS = {
+    "A27": {"name": "42 St-Port Authority Bus Terminal", "lat": 40.757, "lon": -73.99}
+}
+RAILROAD_ROUTES = {
+    "LIRR": [
+        {
+            "route": "1",
+            "name": "Babylon Branch",
+            "color": "00985F",
+            "text_color": "FFFFFF",
+            "polylines": [[[40.7, -73.8], [40.69, -73.6]]],
+        }
+    ],
+    "MNR": [],
+}
+RAILROAD_STOPS = {"LIRR": {"237": {"name": "Penn Station", "lat": 40.75, "lon": -73.99}}, "MNR": {}}
+PATH_STOPS = {"26733": {"id": "26733", "name": "Hoboken", "lat": 40.735, "lon": -74.029}}
+PATH_ROUTES = [
+    {
+        "id": "859",
+        "name": "HOB-33",
+        "color": "4D92FB",
+        "text_color": "FFFFFF",
+        "shape": [[[40.7, -74.0]]],
+    }
+]
+FERRY_STOPS = {
+    "4": {"id": "4", "name": "Wall St/Pier 11", "lat": 40.703, "lon": -74.006, "wheelchair": True}
+}
+FERRY_ROUTES = [
+    {
+        "id": "ER",
+        "name": "East River",
+        "color": "00839C",
+        "text_color": "FFFFFF",
+        "shape": [[[40.7, -74.0]]],
+    }
+]
+NJT_STOPS = {
+    "105": {"id": "105", "name": "New York Penn Station", "lat": 40.750568, "lon": -73.993519}
+}
+NJT_ROUTES = [
+    {
+        "route": "9",
+        "name": "Northeast Corridor",
+        "short_name": "NEC",
+        "color": "EF3E42",
+        "text_color": None,
+        "polylines": [[[40.75, -73.99], [40.73, -74.16]]],
+    }
+]
+BUS_ROUTE = {"route": "M15", "directions": [[[40.71, -74.0], [40.8, -73.93]]]}
+
+
+def seed_twelve(setattr_) -> None:
+    """Every one of the twelve static-derived endpoints ready. `setattr_` is monkeypatch's
+    setattr, so each value is undone at the end of a test. The same world, read at fa45da7,
+    gave this file's literals for the nine endpoints this step leaves alone."""
+    state = app_module.app.state
+    for name, value in (
+        ("subway_static_status", "ready"),
+        ("subway_routes", SUBWAY_ROUTES),
+        ("subway_stations", SUBWAY_STATIONS),
+        ("subway_station_routes", {"A27": ["A"]}),
+        ("subway_station_complexes", {"A27": "611"}),
+        ("railroad_static_status", "ready"),
+        ("railroad_routes", RAILROAD_ROUTES),
+        ("railroad_stops", RAILROAD_STOPS),
+        ("railroad_station_routes", {"LIRR": {"237": ["1"]}}),
+        ("path_static_status", "ready"),
+        ("path_stops", PATH_STOPS),
+        ("path_station_routes", {"26733": ["859"]}),
+        ("path_routes", PATH_ROUTES),
+        ("ferry_static_status", "ready"),
+        ("ferry_stops", FERRY_STOPS),
+        ("ferry_station_routes", {"4": ["ER"]}),
+        ("ferry_routes", FERRY_ROUTES),
+        ("njt_rows_generation", None),
+    ):
+        setattr_(state, name, value, raising=False)
+    generation = njt_generations.from_tables(
+        stops=NJT_STOPS, station_routes={"105": ["9"]}, routes=NJT_ROUTES, content=CONTENT_A
+    )
+    setattr_(state, "static", {"njt": generation}, raising=False)
+    payload = airtrain_static.load_airtrain()
+    setattr_(state, "airtrain", payload, raising=False)
+    sha256 = hashlib.sha256(AIRTRAIN_FILE.read_bytes()).hexdigest()
+    setattr_(state, "airtrain_read", (payload, sha256), raising=False)
+    setattr_(bus_static, "status", lambda: "ready")
+    setattr_(bus_static, "is_partial", lambda: False)
+    setattr_(bus_static, "get_route_geometry", lambda route_id: {**BUS_ROUTE, "route": route_id})
+
+
+@pytest.fixture
+def twelve(monkeypatch):
+    monkeypatch.setattr(app_module.app.state, "stamped_static_bodies", {}, raising=False)
+    seed_twelve(monkeypatch.setattr)
+
+
+def _seen(response: httpx.Response) -> dict:
+    """What a pin compares: the status, the three cache headers, the stamp header and the
+    body's bytes (by sha256 and length)."""
+    return {
+        "status": response.status_code,
+        "cache-control": response.headers.get("cache-control"),
+        "etag": response.headers.get("etag"),
+        "x-static-generations": response.headers.get("x-static-generations"),
+        "content-type": response.headers.get("content-type"),
+        "sha256": hashlib.sha256(response.content).hexdigest(),
+        "length": len(response.content),
+    }
+
+
+# THE TWELVE, as each answers its bare URL in the world above. The nine this step leaves alone
+# are as fa45da7 answered them, read there with this file's seed_twelve and _seen on
+# 2026-12-13: public, max-age=3600 on the eight GTFS endpoints and no Cache-Control at all on
+# the bus route, no validator and no stamp anywhere, and these exact bytes. The three stamped
+# ones answer the same bytes fa45da7 did (the sha256 and length are fa45da7's) under no-cache,
+# with an ETag of the stamp and the body's hash, and the stamp header.
+TWELVE = {
+    "/api/subway-routes": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "9eed6a4a0b0ac17489433022cabe601effeba70d72426f39c59e0be94c733a7f",
+        "length": 59,
+    },
+    "/api/subway-stops": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "281fcedf611aa3a0b9935ffb4309273f90f6258d22bce3f7fd90f9a4bdd0c524",
+        "length": 117,
+    },
+    "/api/railroad-routes": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "94cda9e7449c628129b1e5594cfa7751d7d0717b951fb58512f1e217ea98431f",
+        "length": 137,
+    },
+    "/api/railroad-stops": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "72464eb47d0a726e81db296ce776996eafafd9bfb9a3270421015563a1a33f64",
+        "length": 92,
+    },
+    "/api/path-stops": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "ebdce68e96dc25dad21ac057296144304c2a50352ce5b850b55c1f794daf9dde",
+        "length": 77,
+    },
+    "/api/path-routes": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "3faf447f82acd3af9981bfa56e0133dd1e651a68fef9dc159af9930a0d36bbc4",
+        "length": 94,
+    },
+    "/api/ferry-stops": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "0b123976ef05bcedcb1dc0de1c6d57d6a655a874aab56e485c3e74b5c2840f26",
+        "length": 98,
+    },
+    "/api/ferry-routes": {
+        "status": 200,
+        "cache-control": "public, max-age=3600",
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "3d03e937c2d1422d9ef4bc54fdf52bdd72472c02bc67f64e3cb1e082024f0f5b",
+        "length": 97,
+    },
+    "/api/bus-route/M15": {
+        "status": 200,
+        "cache-control": None,
+        "etag": None,
+        "x-static-generations": None,
+        "content-type": "application/json",
+        "sha256": "4741d0f273b8eb64b4b96c4f1f6735fa65554b2241c66c345be7f743eacc46fd",
+        "length": 60,
+    },
+    "/api/njt-stops": {
+        "status": 200,
+        "cache-control": "no-cache",
+        "etag": '"a1a1a1a1a1a1a1a1.8be7c0970df29540"',
+        "x-static-generations": "njt=a1a1a1a1a1a1a1a1",
+        "content-type": "application/json",
+        "sha256": "8be7c0970df295401ecfc016c6fc1b652ad72f6ba6a627d8abf4e950bd78269d",
+        "length": 93,
+    },
+    "/api/njt-routes": {
+        "status": 200,
+        "cache-control": "no-cache",
+        "etag": '"a1a1a1a1a1a1a1a1.3ca9e048a0b363dc"',
+        "x-static-generations": "njt=a1a1a1a1a1a1a1a1",
+        "content-type": "application/json",
+        "sha256": "3ca9e048a0b363dcf8c3268b097779a300451a9bc892a45bd339a47f3bd74039",
+        "length": 143,
+    },
+    "/api/airtrain": {
+        "status": 200,
+        "cache-control": "no-cache",
+        "etag": '"171f0e1697d8fa44.df4bbbcbaa8fad4d"',
+        "x-static-generations": "airtrain=171f0e1697d8fa44",
+        "content-type": "application/json",
+        "sha256": "df4bbbcbaa8fad4d661c9aa3c7d7ba94f343c01e4cdb2ab8947ffa38b125947c",
+        "length": 6548,
+    },
+}
+
+
+async def test_the_twelve_static_endpoints_answer_as_listed(twelve):
+    """ONE TEST THAT LISTS ALL TWELVE (the brief's 5.1): the nine this step leaves alone answer
+    header for header and byte for byte as at fa45da7, and the three that name a stamp answer
+    fa45da7's bytes under the new headers. Mutation 12 (_static_endpoint_ready changed for all
+    ten of its callers) moves eight of the nine here."""
+    seen = {url: _seen(await get(url)) for url in TWELVE}
+    assert seen == TWELVE
+
+
+# ---------------------------------------------------------------------------
+# The three stamped bodies are fa45da7's, for the committed publication and AirTrain file
+# ---------------------------------------------------------------------------
+
+# Read at fa45da7 from the committed publication (backend/tests/fixtures/njt_gtfs, built by
+# Release 2's builder) and the committed AirTrain file, 2026-12-13.
+FORK_BODIES = {
+    "/api/njt-stops": ("d40893679392d271e53e1a3856773997312d0e5928bbfb969a93f1bcf8fa7148", 13622),
+    "/api/njt-routes": ("7bafa2691b7eaf4f1674c32fb29a43d05fb0a855b78fca650a0620cb98563b5c", 34668),
+    "/api/airtrain": ("df4bbbcbaa8fad4d661c9aa3c7d7ba94f343c01e4cdb2ab8947ffa38b125947c", 6548),
+}
+
+
+@pytest.fixture
+def committed(tmp_path, monkeypatch):
+    """The real app holding the committed publication's generation and the committed AirTrain
+    file as the process reads it at startup."""
+    state = app_module.app.state
+    monkeypatch.setattr(state, "stamped_static_bodies", {}, raising=False)
+    generation = build(tmp_path, archive())
+    monkeypatch.setattr(state, "static", {"njt": generation}, raising=False)
+    monkeypatch.setattr(state, "njt_rows_generation", None, raising=False)
+    payload, sha256 = airtrain_static.read_airtrain()
+    monkeypatch.setattr(state, "airtrain", payload, raising=False)
+    monkeypatch.setattr(state, "airtrain_read", (payload, sha256), raising=False)
+    return generation
+
+
+@pytest.mark.parametrize("path", list(FORK_BODIES))
+@pytest.mark.parametrize("query", ["", f"?g={FIXTURE_STAMP}", f"?g={AIRTRAIN_STAMP}", "?g=x"])
+async def test_the_three_bodies_are_the_fork_points_bytes_whatever_is_asked(committed, path, query):
+    """A request with no `g` returns the same JSON bytes as fa45da7 for the same generation
+    (the brief's 5.1), and so does every `g`: what a `g` changes is headers only."""
+    assert committed.identity.content == FIXTURE_CONTENT
+    response = await get(path + query)
+    assert response.status_code == 200
+    assert (hashlib.sha256(response.content).hexdigest(), len(response.content)) == FORK_BODIES[
+        path
+    ]
+
+
+async def test_the_airtrain_stamp_is_of_the_files_bytes_as_read_at_startup(committed):
+    response = await get("/api/airtrain")
+    assert response.headers["x-static-generations"] == "airtrain=171f0e1697d8fa44"
+    assert response.headers["etag"] == '"171f0e1697d8fa44.df4bbbcbaa8fad4d"'
+
+
+async def test_the_stamped_answer_validates_against_the_routes_model_as_fastapi_does(monkeypatch):
+    """The review round's F6. The stamped path serializes through the route's response field,
+    its validation included, so a payload carrying a key the model does not name is served
+    without it, byte for byte the body FastAPI's own path sends. The committed file's
+    `_provenance` never reaches the route (the loader drops it), so only a payload put in its
+    place shows this. Mutation 30 (the validation skipped) serves the extra key."""
+    state = app_module.app.state
+    monkeypatch.setattr(state, "stamped_static_bodies", {}, raising=False)
+    payload, sha256 = airtrain_static.read_airtrain()
+    carrying = {**payload, "_provenance": {"leak": "must not appear in the response"}}
+    monkeypatch.setattr(state, "airtrain", carrying, raising=False)
+    monkeypatch.setattr(state, "airtrain_read", (carrying, sha256), raising=False)
+    response = await get("/api/airtrain")
+    assert response.status_code == 200
+    assert response.headers["x-static-generations"] == f"airtrain={AIRTRAIN_STAMP}", "stamped"
+    assert set(response.json()) == {"stations", "routes"}
+    assert (hashlib.sha256(response.content).hexdigest(), len(response.content)) == FORK_BODIES[
+        "/api/airtrain"
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The bare URL: a 200, then a conditional request's bodiless 304 (item 20)
+# ---------------------------------------------------------------------------
+
+STAMPED = {
+    "/api/njt-stops": ("njt=58032d169ddb74cd", '"58032d169ddb74cd.d40893679392d271"'),
+    "/api/njt-routes": ("njt=58032d169ddb74cd", '"58032d169ddb74cd.7bafa2691b7eaf4f"'),
+    "/api/airtrain": ("airtrain=171f0e1697d8fa44", '"171f0e1697d8fa44.df4bbbcbaa8fad4d"'),
+}
+
+
+@pytest.mark.parametrize("path", list(STAMPED))
+@pytest.mark.parametrize(
+    "encoding,validator",
+    [
+        ("identity", "{etag}"),
+        ("gzip", "{etag}"),
+        ("identity", "W/{etag}"),
+        ("gzip", "W/{etag}"),
+        ("identity", '"0000000000000000.0000000000000000", {etag}'),
+        ("gzip", 'W/"other", W/{etag}'),
+        ("identity", "*"),
+    ],
+    ids=["plain", "plain-gzip", "weak", "weak-gzip", "list", "weak-list-gzip", "star"],
+)
+async def test_a_conditional_request_for_the_bare_url_is_a_bodiless_304(
+    committed, path, encoding, validator
+):
+    header, etag = STAMPED[path]
+    first = await get(path, **{"accept-encoding": encoding})
+    assert first.status_code == 200
+    assert first.headers["etag"] == etag
+    again = await get(
+        path, **{"accept-encoding": encoding, "if-none-match": validator.format(etag=etag)}
+    )
+    assert again.status_code == 304
+    assert again.content == b""
+    assert again.headers["etag"] == etag
+    assert again.headers["cache-control"] == "no-cache"
+    assert again.headers["x-static-generations"] == header
+    assert "content-encoding" not in again.headers
+
+
+@pytest.mark.parametrize("path", list(STAMPED))
+async def test_a_validator_that_does_not_match_is_answered_in_full(committed, path):
+    _header, etag = STAMPED[path]
+    stale = etag.replace(".", ".f")[:-2] + '"'
+    response = await get(path, **{"if-none-match": stale})
+    assert response.status_code == 200
+    assert len(response.content) == FORK_BODIES[path][1]
+
+
+@pytest.mark.parametrize("path", list(STAMPED))
+async def test_gzip_leaves_the_strong_validator_as_it_is(committed, path):
+    """MEASURED THROUGH THE REAL APP (item 20): Starlette's GZipMiddleware compresses the body
+    of a bare-URL answer, adds Vary: Accept-Encoding, and leaves the strong ETag exactly as the
+    route set it, neither weakened nor removed. A 304 is not compressed (above)."""
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://stamp") as client:
+        async with client.stream("GET", path, headers={"accept-encoding": "gzip"}) as response:
+            raw = b"".join([chunk async for chunk in response.aiter_raw()])
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["vary"] == "Accept-Encoding"
+    assert response.headers["etag"] == STAMPED[path][1]
+    assert hashlib.sha256(gzip.decompress(raw)).hexdigest() == FORK_BODIES[path][0]
+
+
+async def test_two_builds_of_one_archive_whose_bodies_differ_have_two_etags_and_one_stamp(
+    monkeypatch,
+):
+    """The ETag covers the body as well as the publication (3.7): the same archive built by
+    code that serves another body is another validator, so a reload after such a deploy is
+    answered 200 and not 304. Mutation 13 (the ETag of the stamp alone) gives both one ETag."""
+    state = app_module.app.state
+    monkeypatch.setattr(state, "stamped_static_bodies", {}, raising=False)
+    one = njt_generations.from_tables(stops=NJT_STOPS, content=CONTENT_A)
+    renamed = {"105": {**NJT_STOPS["105"], "name": "Penn Station New York"}}
+    two = njt_generations.from_tables(stops=renamed, content=CONTENT_A)
+    # ONE monkeypatch of the map, then the map changed in place: a second setattr of one
+    # app.state name records it as absent under pytest 9.2 (the PR #130 note in test_api.py).
+    held = {"njt": one}
+    monkeypatch.setattr(state, "static", held, raising=False)
+    first = await get("/api/njt-stops")
+    held["njt"] = two
+    second = await get("/api/njt-stops")
+    assert first.headers["x-static-generations"] == second.headers["x-static-generations"]
+    assert first.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    for response in (first, second):
+        body = hashlib.sha256(response.content).hexdigest()[:16]
+        assert response.headers["etag"] == f'"a1a1a1a1a1a1a1a1.{body}"'
+    assert second.headers["etag"] != first.headers["etag"]
+    # And the first ETag no longer matches: the body it named is not the one served.
+    stale = await get("/api/njt-stops", **{"if-none-match": first.headers["etag"]})
+    assert stale.status_code == 200
+    assert stale.json()[0]["name"] == "Penn Station New York"
+
+
+async def test_the_body_and_etag_are_made_once_per_generation(committed, monkeypatch):
+    """Made once per generation per endpoint, not once per request (item 20)."""
+    made = []
+    real = cache._make_stamped_body
+
+    def counting(*args, **kwargs):
+        made.append(args[0].url.path)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cache, "_make_stamped_body", counting)
+    for _ in range(3):
+        for path in STAMPED:
+            assert (await get(path)).status_code == 200
+    assert sorted(made) == sorted(STAMPED)
+
+
+# ---------------------------------------------------------------------------
+# `g` (item 19)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query,cache_control",
+    [
+        ("", "no-cache"),
+        (f"?g={FIXTURE_STAMP}", "public, max-age=3600"),
+        ("?g=b2b2b2b2b2b2b2b2", "no-cache"),
+        ("?g=58032D169DDB74CD", "no-cache"),
+        ("?g=58032d169ddb74", "no-cache"),
+        ("?g=58032d169ddb74cd0", "no-cache"),
+        ("?g=zz032d169ddb74cd", "no-cache"),
+        ("?g=", "no-cache"),
+        (f"?g={FIXTURE_STAMP}&g={FIXTURE_STAMP}", "no-cache"),
+        (f"?g={FIXTURE_STAMP}-{FIXTURE_STAMP}", "no-cache"),
+    ],
+    ids=[
+        "bare",
+        "live",
+        "no-longer-held",
+        "uppercase",
+        "short",
+        "long",
+        "not-hex",
+        "empty",
+        "repeated",
+        "two-stamps",
+    ],
+)
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+async def test_each_g_is_answered_with_the_live_generation_under_its_cache_rule(
+    committed, path, query, cache_control
+):
+    """Only the live generation's `g` keeps the hour; every other, malformed or repeated ones
+    included, is answered with the live generation under no-cache, its stamp in the header
+    (item 19). Mutation 15 (a `g` naming another generation served max-age) fails here."""
+    response = await get(path + query)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == cache_control
+    assert response.headers["x-static-generations"] == "njt=58032d169ddb74cd"
+    assert response.headers["etag"] == STAMPED[path][1]
+    assert hashlib.sha256(response.content).hexdigest() == FORK_BODIES[path][0]
+
+
+@pytest.mark.parametrize(
+    "query,cache_control",
+    [
+        ("", "no-cache"),
+        (f"?g={AIRTRAIN_STAMP}", "public, max-age=3600"),
+        ("?g=58032d169ddb74cd", "no-cache"),
+        ("?g=171F0E1697D8FA44", "no-cache"),
+        ("?g=", "no-cache"),
+    ],
+    ids=["bare", "live", "another", "uppercase", "empty"],
+)
+async def test_airtrains_g(committed, query, cache_control):
+    response = await get("/api/airtrain" + query)
+    assert response.headers["cache-control"] == cache_control
+    assert response.headers["x-static-generations"] == "airtrain=171f0e1697d8fa44"
+
+
+@pytest.mark.parametrize(
+    "asked",
+    ["zzzzREFLECTEDzzzz", "b2b2b2b2b2b2b2b2", "%3Cscript%3E"],
+    ids=["words", "stamp", "markup"],
+)
+async def test_g_is_never_reflected(committed, asked):
+    """`g` is never reflected into a header or a body (item 19): the header names what the
+    server holds, never what was asked."""
+    for path in STAMPED:
+        response = await get(f"{path}?g={asked}")
+        seen = json.dumps(dict(response.headers)) + response.text
+        assert "REFLECTED" not in seen
+        assert "<script>" not in seen
+        if asked == "b2b2b2b2b2b2b2b2":
+            assert "b2b2b2b2b2b2b2b2" not in seen
+
+
+# ---------------------------------------------------------------------------
+# States other than ready do not change (item 21)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+@pytest.mark.parametrize("state_name", ["failed", "not-configured"])
+async def test_a_load_that_is_not_ready_is_unstamped_and_unvalidated(path, state_name, monkeypatch):
+    state = app_module.app.state
+    monkeypatch.setattr(state, "static", {}, raising=False)
+    monkeypatch.setattr(state, "njt_static_status", state_name, raising=False)
+    response = await get(path + "?g=58032d169ddb74cd")
+    assert response.status_code == 200
+    assert response.json() == []
+    assert response.headers["cache-control"] == "no-cache"
+    assert "etag" not in response.headers
+    assert "x-static-generations" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+async def test_loading_is_still_a_503(path, monkeypatch):
+    state = app_module.app.state
+    monkeypatch.setattr(state, "static", {}, raising=False)
+    monkeypatch.setattr(state, "njt_static_status", "loading", raising=False)
+    response = await get(path)
+    assert response.status_code == 503
+    assert "etag" not in response.headers
+    assert "x-static-generations" not in response.headers
+
+
+# ---------------------------------------------------------------------------
+# Item 30: a fault in the stamp costs no rider anything
+# ---------------------------------------------------------------------------
+
+
+async def test_a_generation_with_no_readable_content_is_served_unstamped(monkeypatch, caplog):
+    """The injected fault of item 30: a generation whose `content` is not a digest. Each
+    endpoint answers 200 with its body under no-cache, with no stamp and no validator, never a
+    500, and the fault is logged at ERROR once per generation, not once per request. Mutation
+    24 (the guard removed) answers 500 here."""
+    state = app_module.app.state
+    monkeypatch.setattr(state, "stamped_static_bodies", {}, raising=False)
+    generation = njt_generations.from_tables(
+        stops=NJT_STOPS, station_routes={"105": ["9"]}, routes=NJT_ROUTES, content="not a digest"
+    )
+    monkeypatch.setattr(state, "static", {"njt": generation}, raising=False)
+    monkeypatch.setattr(cache, "_LOGGED_FAULTS", {})
+    with caplog.at_level(logging.ERROR, logger="main"):
+        for _ in range(3):
+            stops = await get("/api/njt-stops")
+            routes = await get("/api/njt-routes")
+            for response in (stops, routes):
+                assert response.status_code == 200
+                assert response.headers["cache-control"] == "no-cache"
+                assert "etag" not in response.headers
+                assert "x-static-generations" not in response.headers
+    assert stops.json() == [{**NJT_STOPS["105"], "routes": ["9"]}]
+    assert routes.json() == NJT_ROUTES
+    faults = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert sorted(r.getMessage().split(":")[0] for r in faults) == [
+        "/api/njt-routes",
+        "/api/njt-stops",
+    ]
+
+
+@pytest.mark.parametrize("where", ["stamp", "body"])
+async def test_a_fault_making_the_stamp_or_the_body_is_a_200_unstamped(
+    committed, monkeypatch, where
+):
+    def raises(*_args, **_kwargs):
+        raise RuntimeError("injected")
+
+    if where == "stamp":
+        monkeypatch.setattr(static_shared, "stamp", raises)
+    else:
+        monkeypatch.setattr(cache, "_serialized_as_the_route_does", raises)
+    monkeypatch.setattr(cache, "_LOGGED_FAULTS", {})
+    for path in STAMPED:
+        response = await get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+        assert "etag" not in response.headers
+        assert "x-static-generations" not in response.headers
+        assert hashlib.sha256(response.content).hexdigest() == FORK_BODIES[path][0]
+
+
+# ---------------------------------------------------------------------------
+# The live envelopes and the board (items 22 and 23)
+# ---------------------------------------------------------------------------
+
+
+def _generation_b(a: njt_static.NjtGeneration) -> njt_static.NjtGeneration:
+    """Generation B: A with every station id naming another station (the names rotated one
+    place, as 2026-11-03's renumbering made 101 of 172 ids do, ledger:610), Hoboken's id 63
+    gone, and its own content."""
+    ids = sorted(a.stops)
+    names = [a.stops[i]["name"] for i in ids]
+    stops = {
+        i: {**a.stops[i], "name": names[(n + 1) % len(ids)]} for n, i in enumerate(ids) if i != "63"
+    }
+    return njt_static.NjtGeneration(
+        identity=static_shared.ArchiveIdentity(**{**vars(a.identity), "content": CONTENT_B}),
+        stops=stops,
+        station_routes=a.station_routes,
+        routes=a.routes,
+        trips=a.trips,
+        lines=a.lines,
+        stop_schedule=a.stop_schedule,
+        calendar=a.calendar,
+    )
+
+
+@pytest.fixture
+def rows_world(tmp_path, monkeypatch):
+    """The real app holding generation A (the committed publication, content CONTENT_A), the
+    trains poll answered with the committed capture through the real fetch and decode."""
+    state = app_module.app.state
+    a = build(tmp_path, archive())
+    a = njt_static.NjtGeneration(
+        **{
+            **vars(a),
+            "identity": static_shared.ArchiveIdentity(**{**vars(a.identity), "content": CONTENT_A}),
+        }
+    )
+    for name, value in (
+        ("static", {"njt": a}),
+        ("njt_static_status", "ready"),
+        ("njt_rows_generation", None),
+        ("njt_trip_update_body", None),
+        ("njt_arrivals", {}),
+        ("njt_feed_health", None),
+        ("njt_behind_run", None),
+        ("njt_miss_run", None),
+        ("njt_stop_run", None),
+        ("poll_wake", asyncio.Event()),
+        ("feed_cache", {name: app_module._fresh_entry() for name, _ in pollers.FEED_REFRESHERS}),
+        ("alerts_cache", app_module._fresh_alerts_entry()),
+        ("static_refresh", None),
+        ("stamped_static_bodies", {}),
+    ):
+        monkeypatch.setattr(state, name, value, raising=False)
+    monkeypatch.setattr(app_module.time, "time", lambda: TU_NOW)
+
+    async def post(url, form=None, **_kwargs):
+        assert url == njt_feed.NJT_TU_URL
+        return TU
+
+    monkeypatch.setattr(njt_auth, "njt_post", post)
+    monkeypatch.setattr(app_module, "fetch_njt_trains", njt_feed.fetch_njt_trains)
+    return a
+
+
+async def test_the_envelopes_name_the_rows_generation(rows_world):
+    await pollers._refresh_njt(app_module.app, None)
+    trains = await get("/api/njt-trains")
+    assert trains.json()["static_generations"] == {"njt": STAMP_A}
+    stop_id = next(iter(app_module.app.state.njt_arrivals))
+    board = await get(f"/api/njt-arrivals/{stop_id}")
+    assert board.json()["static_generations"] == {"njt": STAMP_A}
+
+
+async def test_the_board_answers_g(rows_world):
+    """Item 23. Generation A's rows; a board asked with A's stamp is served, with no `g` is
+    served exactly as before this step, and with any other `g` is 409, no-store, the rows'
+    stamp in the header, a fixed sentence and no row. Mutation 16 (the `g` check dropped)
+    serves the 409s here as 200s."""
+    await pollers._refresh_njt(app_module.app, None)
+    stop_id = "105"
+    assert stop_id in app_module.app.state.njt_arrivals
+    bare = await get(f"/api/njt-arrivals/{stop_id}")
+    live = await get(f"/api/njt-arrivals/{stop_id}?g={STAMP_A}")
+    assert bare.status_code == live.status_code == 200
+    assert bare.json()["arrivals"] == live.json()["arrivals"]
+    assert len(live.json()["arrivals"]) == len(app_module.app.state.njt_arrivals[stop_id])
+    for asked in (STAMP_B, STAMP_A.upper(), STAMP_A[:15], "", f"{STAMP_A}&g={STAMP_A}"):
+        stale = await get(f"/api/njt-arrivals/{stop_id}?g={asked}")
+        assert stale.status_code == 409, asked
+        assert stale.headers["cache-control"] == "no-store"
+        assert stale.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+        # The sentence is true whichever side is newer: STAMP_B here is newer than the rows.
+        assert stale.json() == {
+            "detail": "This board's stop id is from an NJ Transit schedule other than the one "
+            "the server's departures were decoded under."
+        }
+
+
+async def test_an_id_the_new_table_gave_another_station_is_stale_never_that_stations_board(
+    rows_world,
+):
+    """2026-11-03's case. A tab holding A's table asks for an id that, once the trains decode
+    under B, names another station: 409 under A's stamp, never a 200 under the other station's
+    name. The same id under B's stamp is B's station's board."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    b = static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    # Before the next decode the rows are still A's: A's stamp is current, B's is not.
+    assert (await get(f"/api/njt-arrivals/105?g={STAMP_A}")).json()["stop_name"] == a.stops["105"][
+        "name"
+    ]
+    assert (await get(f"/api/njt-arrivals/105?g={STAMP_B}")).status_code == 409
+    await pollers._refresh_njt(app_module.app, None)
+    assert app_module.app.state.njt_rows_generation is b
+    assert a.stops["105"]["name"] != b.stops["105"]["name"]
+    old = await get(f"/api/njt-arrivals/105?g={STAMP_A}")
+    assert old.status_code == 409
+    assert old.headers["x-static-generations"] == "njt=b2b2b2b2b2b2b2b2"
+    assert "stop_name" not in old.json()
+    new = await get(f"/api/njt-arrivals/105?g={STAMP_B}")
+    assert new.status_code == 200
+    assert new.json()["stop_name"] == b.stops["105"]["name"]
+
+
+async def test_an_id_gone_from_the_new_table(rows_world):
+    """Hoboken's 63, gone from B: 409 under A's stamp (the check comes before the 404), and
+    404 under B's or with no `g`."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    await pollers._refresh_njt(app_module.app, None)
+    assert (await get(f"/api/njt-arrivals/63?g={STAMP_A}")).status_code == 409
+    assert (await get(f"/api/njt-arrivals/63?g={STAMP_B}")).status_code == 404
+    assert (await get("/api/njt-arrivals/63")).status_code == 404
+
+
+async def test_the_never_filled_503_comes_before_g(rows_world):
+    assert (await get(f"/api/njt-arrivals/105?g={STAMP_B}")).status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# The rows' generation, answered for its own `g` while the rows trail (item 32)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+async def test_the_rows_g_is_the_rows_generation_while_the_rows_trail(rows_world, path):
+    """Item 32 (F1's ruling). Rows decoded under A, B promoted: the `g` of A, the generation the
+    rows were decoded under, is answered with A's tables, A's stamp in the header, A's own ETag
+    and no-cache, and a bodiless 304 for A's ETag. The bare URL and B's `g` answer exactly as
+    before in that world, and a board asked with A's `g` is A's. Once the next decode moves the
+    rows to B, A's `g` is any other `g`: B under no-cache. Mutations 37 to 42 fail here."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    while_a = await get(path)  # A live and the rows' own: what A's tables are, as served
+    assert while_a.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert while_a.headers["etag"].startswith('"a1a1a1a1a1a1a1a1.')
+    static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    assert app_module.app.state.njt_rows_generation is a
+
+    rows = await get(f"{path}?g={STAMP_A}")
+    assert rows.status_code == 200
+    assert rows.headers["cache-control"] == "no-cache"
+    assert rows.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert rows.headers["etag"] == while_a.headers["etag"]
+    assert rows.content == while_a.content
+    revalidated = await get(f"{path}?g={STAMP_A}", **{"if-none-match": while_a.headers["etag"]})
+    assert revalidated.status_code == 304
+    assert revalidated.content == b""
+    assert revalidated.headers["cache-control"] == "no-cache"
+    assert revalidated.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert revalidated.headers["etag"] == while_a.headers["etag"]
+
+    # The bare URL and the live `g` are unchanged in that world: B's, each under its rule.
+    bare = await get(path)
+    live = await get(f"{path}?g={STAMP_B}")
+    for response, cache_control in ((bare, "no-cache"), (live, "public, max-age=3600")):
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == cache_control
+        assert response.headers["x-static-generations"] == "njt=b2b2b2b2b2b2b2b2"
+        assert response.headers["etag"].startswith('"b2b2b2b2b2b2b2b2.')
+    assert bare.headers["etag"] == live.headers["etag"] != while_a.headers["etag"]
+    # The bare URL's validator is B's alone: A's is answered in full.
+    assert (await get(path, **{"if-none-match": while_a.headers["etag"]})).status_code == 200
+    if path == "/api/njt-stops":
+        # B gave A's ids other names (_generation_b): the two bodies differ in what a rider reads.
+        assert bare.content != while_a.content
+        assert {s["id"]: s["name"] for s in rows.json()}["105"] == a.stops["105"]["name"]
+        assert {s["id"]: s["name"] for s in bare.json()}["105"] != a.stops["105"]["name"]
+
+    # A board asked with the rows' `g` is the rows' generation's board.
+    board = await get(f"/api/njt-arrivals/105?g={STAMP_A}")
+    assert board.status_code == 200
+    assert board.json()["stop_name"] == a.stops["105"]["name"]
+    assert board.json()["static_generations"] == {"njt": STAMP_A}
+
+    # The next decode moves the rows to B: A's `g` is now any other `g`, B under no-cache.
+    await pollers._refresh_njt(app_module.app, None)
+    moved_on = await get(f"{path}?g={STAMP_A}")
+    assert moved_on.status_code == 200
+    assert moved_on.headers["cache-control"] == "no-cache"
+    assert moved_on.headers["x-static-generations"] == "njt=b2b2b2b2b2b2b2b2"
+    assert moved_on.headers["etag"] == bare.headers["etag"]
+    assert moved_on.content == bare.content
+
+
+@pytest.mark.parametrize("path", ["/api/njt-stops", "/api/njt-routes"])
+async def test_one_stamp_held_twice_is_the_live_ones(rows_world, path):
+    """Where the rows' generation and the live one carry one stamp (a republication of the same
+    bytes), the request is the live one's: its body, under public, max-age=3600."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    again = njt_static.NjtGeneration(**{**vars(_generation_b(a)), "identity": a.identity})
+    static_refresh.assign_njt(app_module.app, again, now=TU_NOW)
+    assert app_module.app.state.njt_rows_generation is a
+    response = await get(f"{path}?g={STAMP_A}")
+    assert response.headers["cache-control"] == "public, max-age=3600"
+    assert response.headers["x-static-generations"] == "njt=a1a1a1a1a1a1a1a1"
+    assert response.content == (await get(path)).content
+    if path == "/api/njt-stops":
+        assert {s["id"]: s["name"] for s in response.json()}["105"] == again.stops["105"]["name"]
+
+
+async def test_alternating_requests_make_two_bodies_per_endpoint(rows_world, monkeypatch):
+    """The body and ETag are made once per generation per endpoint with both in play: six
+    requests alternating between the rows' `g` and the bare URL make two bodies per endpoint,
+    and an answer made for a generation no longer held is dropped once the rows move on.
+    Mutation 43 (the body remade on each alternation) makes six."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    made = []
+    real = cache._make_stamped_body
+
+    def counting(*args, **kwargs):
+        made.append(args[0].url.path)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cache, "_make_stamped_body", counting)
+    for path in ("/api/njt-stops", "/api/njt-routes"):
+        for query in (f"?g={STAMP_A}", "", f"?g={STAMP_A}", "", f"?g={STAMP_A}", ""):
+            assert (await get(path + query)).status_code == 200
+    assert sorted(made) == ["/api/njt-routes"] * 2 + ["/api/njt-stops"] * 2
+    # The rows' answer, first made here while B was live, is A's tables: stop 105 named as A's
+    # generation names it, and the bare URL's (B's) names it otherwise (the confirmation pass's
+    # mutant, B's tables under A's stamp, passed this file whole without it).
+    rows_names = {s["id"]: s["name"] for s in (await get(f"/api/njt-stops?g={STAMP_A}")).json()}
+    bare_names = {s["id"]: s["name"] for s in (await get("/api/njt-stops")).json()}
+    assert rows_names["105"] == a.stops["105"]["name"]
+    assert bare_names["105"] != a.stops["105"]["name"]
+    bodies = app_module.app.state.stamped_static_bodies
+    assert {path: len(held) for path, held in bodies.items()} == {
+        "/api/njt-stops": 2,
+        "/api/njt-routes": 2,
+    }
+    await pollers._refresh_njt(app_module.app, None)
+    for path in ("/api/njt-stops", "/api/njt-routes"):
+        assert (await get(path)).status_code == 200
+    assert {path: len(held) for path, held in bodies.items()} == {
+        "/api/njt-stops": 1,
+        "/api/njt-routes": 1,
+    }
+    assert len(made) == 4
+
+
+# ---------------------------------------------------------------------------
+# AlertFeed's stamp: the generation held where each system's own response arrived, in the
+# poll that last decoded it (items 36 and 37), and a cold start's shape (item 38)
+# ---------------------------------------------------------------------------
+
+# NJ Transit's alert on stop 105, as its feed publishes it, and a feed with nothing to say.
+NJT_ALERT_FEED = _alert_feed(
+    [{"id": "njt-penn-platforms", "stops": ["105"], "header": [("Platforms closed", "en")]}]
+)
+QUIET_FEED = _alert_feed([])
+ALERT_SYSTEMS = ("subway", "bus", "LIRR", "MNR", "ferry", "njt")
+
+
+class AlertsWire:
+    """Every alert feed's answer for the real fetch (feeds.fetch_service_alerts): the five
+    keyless feeds through the client handed to the real poll, NJ Transit's through
+    njt_auth.njt_post, the seam the fetch uses. A feed answers its feed (NJ Transit's alert on
+    stop 105, the others nothing), fails, answers an undecodable body, or is held until
+    released. Nothing is sent anywhere."""
+
+    def __init__(self) -> None:
+        self.answer: dict[str, str] = {}
+        self.holds: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}
+        self.arrived: dict[str, bool] = {}
+        self.system_of = {feeds.ALERT_FEED_URLS[system]: system for system in ALERT_SYSTEMS}
+
+    def hold(self, system: str) -> tuple[asyncio.Event, asyncio.Event]:
+        """Hold `system`'s response in the next poll: (waiting, release)."""
+        self.holds[system] = (asyncio.Event(), asyncio.Event())
+        return self.holds[system]
+
+    async def respond(self, system: str) -> bytes:
+        if system in self.holds:
+            waiting, release = self.holds.pop(system)
+            waiting.set()
+            await release.wait()
+        answer = self.answer.get(system, "ok")
+        if answer == "fail":
+            if system == "njt":
+                raise njt_auth.NjtUpstreamError("upstream 502")
+            raise httpx.ConnectError("upstream down")
+        self.arrived[system] = True
+        if answer == "undecodable":
+            return b"\x00"
+        return NJT_ALERT_FEED if system == "njt" else QUIET_FEED
+
+    async def get(self, url: str) -> "AlertsWire":
+        self._content = await self.respond(self.system_of[url])
+        return self
+
+    @property
+    def content(self) -> bytes:
+        return self._content
+
+    def raise_for_status(self) -> None:
+        pass
+
+    async def njt_post(self, url, form=None, **_kwargs) -> bytes:
+        assert url == feeds.ALERT_FEED_URLS["njt"]
+        return await self.respond("njt")
+
+    def outcome(self, failed) -> None:
+        """The next poll's answers: every system in `failed` fails, or every system for "all"."""
+        down = set(ALERT_SYSTEMS) if failed == "all" else set(failed)
+        self.answer = {system: "fail" if system in down else "ok" for system in ALERT_SYSTEMS}
+        self.arrived = {}
+
+    async def refresh(self) -> None:
+        await pollers._refresh_alerts(app_module.app, self)  # type: ignore[arg-type]
+
+    async def poll(self, failed) -> dict:
+        self.outcome(failed)
+        await self.refresh()
+        return (await get("/api/alerts")).json()
+
+
+@pytest.fixture
+def alerts_world(rows_world, monkeypatch):
+    """The real alerts poll through the real fetch, NJ Transit configured (dummy credentials;
+    its POST answered by the wire, so nothing is sent)."""
+    monkeypatch.setenv(njt_auth.USERNAME_VAR, "stamp-test-user")
+    monkeypatch.setenv(njt_auth.PASSWORD_VAR, "stamp-test-password")
+    # Refilled in place: rows_world patched app.state.alerts_cache already, and a second patch of
+    # one app.state attribute breaks its teardown under pytest 9.2.
+    entry = app_module.app.state.alerts_cache
+    entry.clear()
+    entry.update(app_module._fresh_alerts_entry())
+    assert sorted(entry["health"]) == sorted(ALERT_SYSTEMS)
+    wire = AlertsWire()
+    monkeypatch.setattr(njt_auth, "njt_post", wire.njt_post)
+    return wire
+
+
+def _alert_ids(body: dict) -> list[str]:
+    return [alert["id"] for alert in body["alerts"]]
+
+
+def _systems_ok(body: dict) -> dict[str, bool]:
+    return {system: block["ok"] for system, block in body["systems"].items()}
+
+
+async def test_alerts_name_the_generation_held_at_their_last_successful_fetch(
+    rows_world, alerts_world
+):
+    """Item 36. AlertFeed names, for NJ Transit, the stamp of the generation the server held when
+    its alerts were last fetched successfully, never the one held as it answers: across a swap
+    between two alert polls it stays A until the next successful NJ Transit fetch; a poll in
+    which every feed failed, and one in which another system alone succeeded, leave it with the
+    alerts kept; the next success moves it. Through the real fetch and the real poll since item
+    37. Mutations 51 to 53 fail here."""
+    wire = alerts_world
+    first = await wire.poll(set())
+    assert first["static_generations"] == {"njt": STAMP_A}
+    assert _alert_ids(first) == ["njt-penn-platforms"]
+
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    between = await get("/api/alerts")
+    assert between.json()["static_generations"] == {"njt": STAMP_A}
+
+    outage = await wire.poll("all")
+    assert outage["static_generations"] == {"njt": STAMP_A}
+    assert _alert_ids(outage) == ["njt-penn-platforms"]
+
+    others_only = await wire.poll({"njt"})
+    assert others_only["static_generations"] == {"njt": STAMP_A}
+    assert _alert_ids(others_only) == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in others_only["alerts"]] == ["retained"]
+
+    moved = await wire.poll(set())
+    assert moved["static_generations"] == {"njt": STAMP_B}
+
+
+async def test_alerts_name_no_stamp_before_a_fetch_or_where_none_was_held(
+    rows_world, alerts_world, monkeypatch
+):
+    """Left off where no successful NJ Transit fetch has landed, and where none was held at the
+    last one; and left as it was by the retention cap."""
+    wire = alerts_world
+    entry = app_module.app.state.alerts_cache
+    entry.update(alerts=[], fetched_at=TU_NOW)
+    assert "static_generations" not in (await get("/api/alerts")).json()
+    assert (await wire.poll({"njt"})).get("static_generations") is None
+    assert (await wire.poll(set()))["static_generations"] == {"njt": STAMP_A}
+    # Past the retention cap with NJ Transit failing: its kept alerts drop, its stamp stays.
+    later = TU_NOW + pollers.ALERT_RETENTION_MAX_S + 60
+    await wire.poll({"njt"})
+    monkeypatch.setattr(app_module.time, "time", lambda: later)
+    capped = await wire.poll({"njt"})
+    assert capped["alerts"] == []
+    assert capped["static_generations"] == {"njt": STAMP_A}
+    app_module.app.state.static = {}
+    assert "static_generations" not in await wire.poll(set())
+
+
+async def test_alerts_name_the_generation_held_when_njts_own_response_arrived(
+    rows_world, alerts_world
+):
+    """Item 37. NJ Transit's alerts arrive while A is held; B is promoted while the ferry's feed
+    is still pending; the ferry's feed lands. AlertFeed names A over NJ Transit's alert, all six
+    systems ok: the stamp is read where NJ Transit's own response arrived, not when the slowest
+    feed landed (at 027a787 it named B, and the page joined A's alert to B's tables)."""
+    wire = alerts_world
+    wire.outcome(set())
+    waiting, release = wire.hold("ferry")
+    poll = asyncio.create_task(wire.refresh())
+    await waiting.wait()
+    assert wire.arrived.get("njt") is True
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    release.set()
+    await poll
+    body = (await get("/api/alerts")).json()
+    assert body["static_generations"] == {"njt": STAMP_A}
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+    assert _systems_ok(body) == dict.fromkeys(ALERT_SYSTEMS, True)
+
+
+async def test_alerts_name_the_generation_held_when_a_held_njt_response_arrives(
+    rows_world, alerts_world
+):
+    """Item 37. NJ Transit's own response held across the promotion, the other five landed:
+    it arrives under B, and AlertFeed names B."""
+    wire = alerts_world
+    wire.outcome(set())
+    waiting, release = wire.hold("njt")
+    poll = asyncio.create_task(wire.refresh())
+    await waiting.wait()
+    await asyncio.sleep(0)
+    assert {system for system, landed in wire.arrived.items() if landed} == set(ALERT_SYSTEMS) - {
+        "njt"
+    }
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    release.set()
+    await poll
+    body = (await get("/api/alerts")).json()
+    assert body["static_generations"] == {"njt": STAMP_B}
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+
+
+async def test_an_undecodable_njt_response_leaves_the_stamp_as_it_was(rows_world, alerts_world):
+    """Item 37. A system that fails the poll, an undecodable response included, leaves its stamp
+    as it was, whatever was read at its arrival: NJ Transit's response arrives under A, B is
+    promoted while the ferry's is pending, and the body does not decode. The stamp is what it
+    was before the poll, none (the poll before it landed while no generation was held), and
+    neither A, read at the arrival, nor B, held when the poll's results are written."""
+    wire = alerts_world
+    a = app_module.app.state.static["njt"]
+    app_module.app.state.static = {}
+    before = await wire.poll(set())
+    assert "static_generations" not in before
+    assert _alert_ids(before) == ["njt-penn-platforms"]
+    static_refresh.assign_njt(app_module.app, a, now=TU_NOW)
+    wire.outcome(set())
+    wire.answer["njt"] = "undecodable"
+    waiting, release = wire.hold("ferry")
+    poll = asyncio.create_task(wire.refresh())
+    await waiting.wait()
+    assert wire.arrived.get("njt") is True
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    release.set()
+    await poll
+    body = (await get("/api/alerts")).json()
+    assert "static_generations" not in body
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in body["alerts"]] == ["retained"]
+    assert _systems_ok(body)["njt"] is False
+
+
+async def test_a_cold_starts_alerts_name_no_stamp_through_retention_and_a_promotion(
+    rows_world, alerts_world
+):
+    """Item 38's server half, pinned as built. The first alerts poll lands while no NJ Transit
+    generation is held (main.py starts the alerts poll with the app, so on a cold start it can
+    land before the schedule has loaded): no stamp is taken. Ten NJ Transit alert polls fail and
+    keep the alert, retained, still with none; B is promoted; AlertFeed still names none, the
+    alert kept. The page (item 38) joins it to no stamped table."""
+    wire = alerts_world
+    app_module.app.state.static = {}
+    first = await wire.poll(set())
+    assert "static_generations" not in first
+    assert _alert_ids(first) == ["njt-penn-platforms"]
+    for _ in range(10):
+        kept = await wire.poll({"njt"})
+        assert "static_generations" not in kept
+        assert _alert_ids(kept) == ["njt-penn-platforms"]
+        assert [alert["provenance"] for alert in kept["alerts"]] == ["retained"]
+    static_refresh.assign_njt(app_module.app, _generation_b(rows_world), now=TU_NOW)
+    promoted = await wire.poll({"njt"})
+    assert "static_generations" not in promoted
+    assert _alert_ids(promoted) == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in promoted["alerts"]] == ["retained"]
+
+
+async def test_a_swap_held_at_the_trains_polls_await_pairs_no_rows_with_the_others_stamp(
+    rows_world, monkeypatch
+):
+    """THE SWAP HELD AT THE AWAIT. The real trains poll is held at its POST while generation B
+    is assigned, and the trains and every board are read during the hold, after it, and after
+    the next decode. Every response names the generation its rows were decoded under, and
+    every board's stop name is that generation's name for its id: 0 responses pair rows of one
+    generation with the stamp of the other. Mutation 11 (the envelope's stamp read from the
+    newest generation) pairs A's rows with B's stamp during the hold and after it."""
+    a = rows_world
+    await pollers._refresh_njt(app_module.app, None)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def held(url, form=None, **_kwargs):
+        waiting.set()
+        await release.wait()
+        return TU
+
+    monkeypatch.setattr(njt_auth, "njt_post", held)
+    poll = asyncio.create_task(pollers._refresh_njt(app_module.app, None))
+    await waiting.wait()
+    b = static_refresh.assign_njt(app_module.app, _generation_b(a), now=TU_NOW)
+    by_stamp = {STAMP_A: a, STAMP_B: b}
+    mismatched = read = 0
+
+    async def read_all() -> None:
+        nonlocal mismatched, read
+        trains = (await get("/api/njt-trains")).json()
+        rows = app_module.app.state.njt_rows_generation
+        read += 1
+        if by_stamp[trains["static_generations"]["njt"]] is not rows:
+            mismatched += 1
+        for stop_id in list(app_module.app.state.njt_arrivals)[:40]:
+            board = (await get(f"/api/njt-arrivals/{stop_id}")).json()
+            read += 1
+            named = by_stamp[board["static_generations"]["njt"]]
+            if named.stops.get(stop_id, {}).get("name") != board["stop_name"]:
+                mismatched += 1
+
+    await read_all()  # during the hold: A's rows, B held
+    release.set()
+    await poll
+    assert app_module.app.state.njt_rows_generation is a  # the reader rule: it took A
+    await read_all()  # after it: still A's rows
+    monkeypatch.setattr(njt_auth, "njt_post", lambda *a_, **k_: asyncio.sleep(0, result=TU))
+    await pollers._refresh_njt(app_module.app, None)
+    assert app_module.app.state.njt_rows_generation is b
+    await read_all()  # after the next decode: B's rows
+    assert read > 100
+    assert mismatched == 0

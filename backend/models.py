@@ -666,6 +666,18 @@ def _without_unmarked_identity(row: dict) -> dict:
     return row
 
 
+def _without_unnamed_generations(body: dict) -> dict:
+    """A served envelope with no null `static_generations` key (Release 2, Step 3): the field
+    is on the wire only when it names a stamp, the convention `identity` keeps on the rows
+    above. The page reads an absent field and a null one alike, as an envelope that names no
+    stamp, so nothing it does changes; and the goldens that capture a served envelope with no
+    decoded rows behind it (q10_first_poll_boards.json's NJ Transit board) stay byte for byte
+    what they were."""
+    if body.get("static_generations") is None:
+        body.pop("static_generations", None)
+    return body
+
+
 # NJ Transit Rail realtime (15b). SCHEDULE-DERIVED, never GPS: every position
 # below is computed from the TripUpdates feed's own times against 15a's stop
 # coordinates, because NJ Transit's vehicle positions feed is deliberately not
@@ -730,6 +742,17 @@ class NjtFeed(BaseModel):
     # same per-system shape from every envelope, and NJ Transit being one system
     # today is not a reason to make its client code special.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 3 (the design's 3.7 and 4.4, "Open at the build" items 18 and 22): the
+    # stamp of the generation these rows were decoded under, by archive ("njt"), the first 16
+    # hexadecimal digits of its content digest. Null when no decoded rows are held. The page
+    # replaces its NJ Transit tables when this differs from theirs, and joins rows to them
+    # only while the two agree. Optional with a null default, as `systems` is, and left off
+    # the wire when null (_without_unnamed_generations).
+    static_generations: dict[str, str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
+        return _without_unnamed_generations(handler(self))
 
 
 class NjtArrival(BaseModel):
@@ -781,6 +804,13 @@ class NjtStationArrivals(BaseModel):
     feed_timestamp: float | None = None
     served_at: float | None = None
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 3 ("Open at the build" items 22 and 23): the stamp of the generation the
+    # board's rows were decoded under, as on NjtFeed, and the one a `g` is judged by.
+    static_generations: dict[str, str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
+        return _without_unnamed_generations(handler(self))
 
 
 # NYC Ferry realtime (14b): live GPS boats from the VehiclePositions feed and a
@@ -1018,6 +1048,25 @@ class AlertFeed(BaseModel):
     # /api/status because the client never fetches /api/status: without this, a
     # partial alerts outage was invisible to the rider-facing freshness marker.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 3 (the design's Q24, "Open at the build" items 18, 22 and 36 to 38): per
+    # ARCHIVE (static_archives' keys, not the alert systems above, so there is one vocabulary and
+    # the page maps an alert system to its archive), the stamp of the generation the server held
+    # when that system's own alerts response arrived, in the poll that last decoded it. Never the
+    # generation held when /api/alerts answers, and never the one held when the poll's other
+    # feeds landed: either relabels alerts fetched before a swap with the new generation's stamp,
+    # and the page would join them to the new tables, one station's closure on another where a
+    # swap renumbers stops. A poll in which the system failed, an undecodable response included,
+    # leaves it as it was. An alert's stops are the publisher's own ids, which no generation
+    # decodes, so this cannot say they match a table; it names the generation they were fetched
+    # under, and the page joins a system's alerts to its stations only while its stations table
+    # holds that same stamp: a stamped table never joins alerts whose feed names none (item 38).
+    # NJ Transit's alone at this step. Left off where no response has arrived under a held
+    # generation: null, and then left off the wire (_without_unnamed_generations).
+    static_generations: dict[str, str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
+        return _without_unnamed_generations(handler(self))
 
 
 class FeedError(BaseModel):

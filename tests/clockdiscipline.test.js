@@ -373,7 +373,8 @@ test("de-flake: every boot goes through clock.js, and clock.js boots an hour ear
 
 test("de-flake: the raw-clock allowlist is the size written here, and every entry is used", () => {
   const ids = Object.keys(RAW_CLOCK);
-  assert.equal(ids.length, 8, "the allowlist changed size; say why in the entry and change this literal");
+  // 12 since Release 2, Step 3's correction round 2: reload R2w's three moves and R2x's one, with answers held.
+  assert.equal(ids.length, 12, "the allowlist changed size; say why in the entry and change this literal");
   for (const [id, reason] of Object.entries(RAW_CLOCK)) {
     assert.ok(typeof reason === "string" && reason.length > 40, `RAW_CLOCK["${id}"] needs a reason a reviewer can read`);
   }

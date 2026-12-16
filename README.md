@@ -645,9 +645,12 @@ lie within 200 m of 40.7500,-73.9924 and the row coded `NP` within 200 m of
 line prints the id and name each carries today. Nothing the app runs holds an NJ
 Transit stop id from one archive to the next, since every join is within the archive
 it loaded (three fixture scripts under `backend/scripts` still name the old ids; on
-the live list). A browser tab opened before a deploy does, until it fetches the stop
-table again, which a reload within the hour may not do (`/api/njt-stops` is served
-`max-age=3600`; on the live list). The same
+the live list). Since Release 2, Step 3 an open browser tab does not either: every NJ
+Transit trains answer names the stamp of the publication its rows were decoded under, a
+tab whose stop table is of another publication refetches the table and replaces it, and a
+reload revalidates `/api/njt-stops` (`no-cache` with an `ETag`) instead of reusing an
+hour-old copy (see "The page's stamp" under Monitoring). A tab still running the page from
+before that deploy holds its ids until it is reloaded, as before. The same
 publication also upper-cased every stop name and trip headsign (133 of the 164
 stations by case alone, 31 reworded), which the app shows in mixed case by case
 alone (`njt_static.display_name`: "PRINCETON JCT." is "Princeton Jct."); added 65
@@ -1060,6 +1063,74 @@ While a static group is still loading, its decorative endpoints
 `/api/railroad-routes`) return 503 rather than an empty list, so a browser never
 caches an empty payload for the hour-long `max-age` during a cold start; a failed
 group serves `[]` with `no-cache` so a later retry is picked up.
+
+**The page's stamp (Release 2, Step 3).** A static answer names the publication it was
+built from, and a live answer the publication its rows were decoded under, so an open page
+can tell when its tables are behind. The stamp is the first 16 hexadecimal digits of a
+generation's `content` digest (`static_archives.<archive>.generation.content` in
+`/api/status`), and for AirTrain of the sha256 of `data/airtrain_jfk.json` as the process
+read it at startup; one function makes it (`static_shared.stamp`). Until Step 4,
+`/api/njt-stops`, `/api/njt-routes` and `/api/airtrain` alone name it, in an
+`X-Static-Generations` header (`njt=0123456789abcdef`); every other static endpoint is
+served as before. Each of the three has two URLs:
+
+- **the bare URL**, served `Cache-Control: no-cache` with a strong `ETag` made of the stamp
+  and a hash of the body as sent, so a reload revalidates (a conditional request answers
+  304 with no body) instead of reusing an hour-old table, and a deploy that changes the body
+  of an unchanged publication changes the `ETag`. For up to an hour after the deploy that
+  brings this in, a browser that fetched the bare URL in the hour before can still answer a
+  reload from that copy, served `max-age=3600` and unstamped; the page then refetches on its
+  first trains answer, which names a stamp the copy does not;
+- **the stamped URL**, `?g=<stamp>` (the stamps in the header's order, joined by a hyphen),
+  served `public, max-age=3600`, since it names one publication for its whole life. On
+  `/api/njt-stops` and `/api/njt-routes`, a `g` naming the publication the trains' rows were
+  decoded under, while a newer one is live, is answered with that publication's table, its
+  own stamp in the header and its own `ETag`, under `no-cache` (a conditional request for it
+  answers 304): the server still holds it, and a page whose tables are newer than the rows
+  (one loaded between a swap and the next decode, or after a promotion while the trains poll
+  decoded nothing) takes the rows' tables and opens their boards. Only the live publication's
+  stamped URL keeps the hour. A `g` naming any other publication, or malformed, is answered
+  with the live one under `no-cache`, its stamp in the header, and once the rows move on the
+  old publication's `g` is one of these; `g` is never echoed. The stamp names the
+  publication and not the build, so for up to an hour after a deploy that changes a payload,
+  a stamped URL can serve the older body, as every static URL could before.
+
+A loading endpoint is still a 503 and a failed or unconfigured one still `[]` under
+`no-cache`, neither stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry
+`static_generations` (`{"njt": "<stamp>"}`), the stamp of the publication their rows were
+decoded under, and `/api/alerts` the stamp of the publication the server held when NJ
+Transit's own alerts response arrived, in the poll that last decoded it (read as that
+response arrives, never once the poll's slower feeds have landed), so alerts fetched before
+a swap keep the stamp they were fetched under, through failed polls too, an undecodable
+response included, and are never joined to the new tables; a stamp that is not there (no
+response yet under a held publication) is left off. A board asked with a `g` other than its rows' stamp answers
+**409** (`no-store`, the rows' stamp in its header, a fixed sentence), never the departures
+of whichever station the id names now; a board asked with no `g` is answered as before, so a
+tab still running the page from before the deploy behaves as it did. If a stamp, a
+validator or a body cannot be made, the endpoint answers its body unstamped under
+`no-cache`, logged once per publication.
+
+What an open tab does at a swap: when a live answer names an NJ Transit stamp its tables do
+not hold, the page refetches the two NJ Transit tables at the stamped URL, once each per
+stamp, builds the new stations, coordinates, lines and arrivals URLs, and swaps them in at
+once, saying nothing. An open board moves to the same station's new entry (matched by name
+and system, never by id alone, since a renumbering hands ids to other stations), and one
+whose station is gone closes as the rider's own close does. The page joins nothing across two
+publications: while its stops table and a trains answer name different stamps, a train is
+drawn where the server placed it and links no station, it follows the track only where its
+routes table names the trains' stamp too (otherwise it glides in a straight line from stop to
+stop, as it always has without route geometry), and while its tables and `/api/alerts` name
+different stamps, or `/api/alerts` names none while its tables name one, NJ Transit's alerts are
+left off its stations. The banner is not a join and is unchanged; it carries the alerts that
+name no route and no stop. So after the server's cold start, NJ Transit's alerts stay off its
+stations until the server's first NJ Transit alerts response that arrives with the schedule
+loaded (normally its second alerts poll) and the page's next alerts poll after it, and longer
+while NJ Transit's alerts feed is failing; the banner carries NJ Transit's agency-wide alerts
+throughout. A station's own route ids (its tags, its chips and their names) join the routes
+table only while the stations table and the routes table name the same stamp, never under a
+board's or a train's: while one of the two has reloaded and the other has not, those lines are
+drawn as a route the table lacks is drawn. The same reload is built for every archive, and fires for the others once Step 4 names their
+stamps.
 
 The feed envelopes (`/api/buses`, `/api/subways`, `/api/railroads`) carry
 `fetched_at` (this server's poll time) and `feed_timestamp` (the feed's own

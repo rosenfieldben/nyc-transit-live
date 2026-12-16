@@ -4820,3 +4820,297 @@ test("A03 a board line that changes KIND is announced, one that counts up is not
   assert.equal(A1.announcementWorthy(shaped("as of 10m ago", "aged"), shaped("as of 10m ago; R trains not reporting", "aged+dark")), true);
   assert.equal(A1.announcementWorthy(shaped(null, ""), shaped(null, "slot")), true);
 });
+
+/* ==================================================================
+   Release 2, Step 3: the static tables' stamps (the design's 3.7 and 4.7; rulings 24 to 28)
+   ================================================================== */
+
+const stamps = require("./helpers.js");
+const A = "a1a1a1a1a1a1a1a1";
+const B = "b2b2b2b2b2b2b2b2";
+const C = "c3c3c3c3c3c3c3c3";
+
+test("Step 3: the header names archive=stamp pairs, and a malformed one names nothing", () => {
+  assert.deepEqual(stamps.parseStaticGenerations(`njt=${A}`), { njt: A });
+  assert.deepEqual(stamps.parseStaticGenerations(`railroad_LIRR=${A}, railroad_MNR=${B}`), {
+    railroad_LIRR: A,
+    railroad_MNR: B,
+  });
+  for (const bad of [null, undefined, "", "  ", "njt", `njt=${A.toUpperCase()}`, `njt=${A.slice(1)}`, `njt=${A}=x`, "=a1a1a1a1a1a1a1a1", "1"]) {
+    assert.equal(stamps.parseStaticGenerations(bad), null, String(bad));
+  }
+  // An envelope's field keeps only well-formed stamps, and anything else is the empty object.
+  assert.deepEqual(stamps.envelopeStamps({ njt: A, subway: "nope", ferry: null }), { njt: A });
+  for (const bad of [null, undefined, "njt", [A], 7]) assert.deepEqual(stamps.envelopeStamps(bad), {});
+});
+
+test("Step 3: THE STAMP COMPARISON: an unnamed archive joins, a named one only on its own stamp", () => {
+  assert.equal(stamps.stampJoins(A, A), true);
+  assert.equal(stamps.stampJoins(A, B), false);
+  assert.equal(stamps.stampJoins(null, A), false, "a table with no stamp never joins an envelope that names one");
+  assert.equal(stamps.stampJoins(undefined, A), false);
+  assert.equal(stamps.stampJoins(A, null), true, "an envelope that names no stamp is unchanged (ruling 25)");
+  assert.equal(stamps.stampJoins(null, undefined), true);
+  // Ruling 24: a join that reads two tables needs both.
+  assert.equal(stamps.tablesJoin([{ njt: A }, { njt: A }], "njt", { njt: A }), true);
+  assert.equal(stamps.tablesJoin([{ njt: A }, { njt: B }], "njt", { njt: A }), false, "the glide's routes behind");
+  assert.equal(stamps.tablesJoin([{ njt: B }, { njt: A }], "njt", { njt: A }), false, "the glide's stops behind");
+  assert.equal(stamps.tablesJoin([null, { njt: A }], "njt", { njt: A }), false);
+  assert.equal(stamps.tablesJoin([{ njt: A }], "njt", { subway: B }), true, "another archive's stamp says nothing");
+  assert.equal(stamps.tablesJoin([{ njt: A }], "njt", null), true);
+});
+
+test("Step 3: RULING 25: which loader is behind", () => {
+  const loader = (over = {}) => ({ archives: ["njt"], loaded: true, stamps: { njt: A }, inFlight: false, askedFor: null, ...over });
+  const asked = (l, live) => stamps.staticLoaderDecision(l, live);
+  assert.equal(asked(loader(), { njt: A }).refetch, false, "current");
+  assert.deepEqual(asked(loader(), { njt: B }), { refetch: true, reason: "behind", g: B, key: B, forget: false });
+  assert.equal(asked(loader(), {}).refetch, false, "an archive no live answer names is unchanged");
+  assert.equal(asked(loader(), { subway: B }).refetch, false, "another archive's stamp starts nothing");
+  assert.equal(asked(loader({ loaded: false }), { njt: B }).refetch, false, "not loaded: its boot retry is in flight");
+  assert.deepEqual(asked(loader({ stamps: null }), { njt: B }), { refetch: true, reason: "behind", g: B, key: B, forget: false },
+    "a table with no stamp where the envelope names one");
+  // A table AHEAD of the rows is behind by the same rule, and asks once (ruling 26's Why).
+  assert.equal(asked(loader({ stamps: { njt: C } }), { njt: B }).refetch, true);
+});
+
+test("Step 3: RULING 26: one request per loader per envelope stamp, never two in flight", () => {
+  const live = { njt: B };
+  const l = { archives: ["njt"], loaded: true, stamps: { njt: A }, inFlight: true, askedFor: null };
+  assert.equal(stamps.staticLoaderDecision(l, live).reason, "in flight");
+  l.inFlight = false;
+  l.askedFor = B;
+  assert.equal(stamps.staticLoaderDecision(l, live).reason, "asked", "B was asked for: not again");
+  assert.equal(stamps.staticLoaderDecision(l, { njt: C }).refetch, true, "the envelope moved on: C is asked for");
+  // The page booted between a swap and the next decode: tables C, rows B. It asks for B once,
+  // the server answers C (its word on what it holds), and while the rows stay B it asks no more,
+  // however many polls name B (without this rule it would ask on every poll).
+  const booted = { archives: ["njt"], loaded: true, stamps: { njt: C }, inFlight: false, askedFor: null };
+  const first = stamps.staticLoaderDecision(booted, live);
+  assert.equal(first.refetch, true);
+  booted.askedFor = first.key;
+  assert.equal(stamps.staticAnswerReplaces(true, booted.stamps, { njt: C }), false, "C replaces nothing");
+  for (let poll = 0; poll < 40; poll++) assert.equal(stamps.staticLoaderDecision(booted, live).refetch, false);
+  assert.equal(stamps.staticLoaderKey(["njt"], live), B);
+});
+
+test("Step 3: the railroad's two archives: g names both in the header's order, the key the envelope's alone", () => {
+  const l = { archives: ["railroad_LIRR", "railroad_MNR"], loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B }, inFlight: false, askedFor: null };
+  const d = stamps.staticLoaderDecision(l, { railroad_LIRR: C });
+  assert.deepEqual(d, { refetch: true, reason: "behind", g: `${C}-${B}`, key: `${C}-`, forget: false });
+  // A table that names neither stamp is asked by the bare URL.
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: null }, { railroad_LIRR: C }).g, null);
+  assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A, railroad_MNR: B }), `${A}-${B}`);
+  assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A }), null);
+  assert.equal(stamps.stampedUrl("/api/njt-arrivals/105", A), `/api/njt-arrivals/105?g=${A}`);
+  assert.equal(stamps.stampedUrl("/api/njt-arrivals/105", null), "/api/njt-arrivals/105", "no stamp, the bare URL");
+});
+
+test("Step 3: an answer replaces the tables only where its stamps differ from theirs", () => {
+  assert.equal(stamps.staticAnswerReplaces(false, null, null), true, "the first answer is always taken");
+  assert.equal(stamps.staticAnswerReplaces(true, { njt: A }, { njt: A }), false);
+  assert.equal(stamps.staticAnswerReplaces(true, { njt: A }, { njt: B }), true);
+  assert.equal(stamps.staticAnswerReplaces(true, { njt: A }, null), true, "an unstamped answer is the server's word too");
+  assert.equal(stamps.staticAnswerReplaces(true, null, null), false);
+});
+
+test("Step 3: RULING 28: the same station is the system and the id and name, or a name one station carries in each", () => {
+  const e = (key, name) => ({ key, id: key.split("|")[1], name });
+  // 2026-11-03's shape: Penn 109 -> 105, Newark Penn 112 -> 107, and 109 handed to North Elizabeth.
+  const before = [e("NJT|109", "New York Penn Station"), e("NJT|112", "Newark Penn Station"), e("NJT|12", "Hoboken")];
+  const after = [e("NJT|105", "New York Penn Station"), e("NJT|107", "Newark Penn Station"), e("NJT|109", "North Elizabeth")];
+  assert.equal(stamps.sameStationEntry(before[0], before, after).key, "NJT|105", "by its one name, not its id");
+  assert.equal(stamps.sameStationEntry(before[1], before, after).key, "NJT|107");
+  assert.equal(stamps.sameStationEntry(before[2], before, after), null, "Hoboken is gone");
+  // Never by the id alone: 109 is another station now.
+  assert.notEqual(stamps.sameStationEntry(before[0], before, after).key, "NJT|109");
+  // The id and the name both: kept where both match, even with a second station of that name.
+  const twins = [e("NJT|5", "Union"), e("NJT|6", "Union")];
+  assert.equal(stamps.sameStationEntry(twins[0], twins, [e("NJT|5", "Union"), e("NJT|7", "Union")]).key, "NJT|5");
+  assert.equal(stamps.sameStationEntry(twins[0], twins, [e("NJT|8", "Union"), e("NJT|7", "Union")]), null,
+    "two of a name in either table and neither id: no match");
+  // Two of a name before and one after is no match either: the one left may be the other twin's
+  // (the review round's F8; the guard on the old table's count is what stops the board moving).
+  assert.equal(stamps.sameStationEntry(twins[1], twins, [e("NJT|9", "Union")]), null,
+    "two of a name before, one after, neither id: no match");
+  // And one before, two after, the same.
+  assert.equal(stamps.sameStationEntry(e("NJT|4", "Union"), [e("NJT|4", "Union")], [e("NJT|8", "Union"), e("NJT|7", "Union")]), null);
+  // The system must match.
+  assert.equal(stamps.sameStationEntry(e("NJT|12", "Jamaica"), [e("NJT|12", "Jamaica")], [e("LIRR|12", "Jamaica")]), null);
+  // The panel's focused row follows the same rule, and lands on the search box (null) where there is none.
+  const rows = after.map((x) => x.key);
+  assert.equal(stamps.reloadedRowFocus("NJT|109", before, after, rows), "NJT|105");
+  assert.equal(stamps.reloadedRowFocus("NJT|12", before, after, rows), null);
+  assert.equal(stamps.reloadedRowFocus("NJT|112", before, after, ["NJT|105"]), null, "its new row not in this query");
+  assert.equal(stamps.reloadedRowFocus("subway|A27", before, after, ["subway|A27"]), "subway|A27", "another table's row keeps its key");
+  assert.equal(stamps.reloadedRowFocus(null, before, after, rows), null);
+});
+
+test("Step 3: Q24: a system's alerts join its stations only while AlertFeed's stamp equals the stations table's", () => {
+  const t = stamps.defineStaticTable("njtStops", ["njt"]);
+  t.loaded = true;
+  t.stamps = { njt: A };
+  stamps.noteAlertStamps({ njt: A });
+  assert.equal(stamps.stationAlertsJoin("njt"), true);
+  stamps.noteAlertStamps({ njt: B });
+  assert.equal(stamps.stationAlertsJoin("njt"), false);
+  assert.equal(stamps.stationAlertsJoin("subway"), true, "another system's stamp is not named");
+  assert.equal(stamps.stationAlertsJoin("bus"), true, "the bus has no archive until Step 4");
+  stamps.noteAlertStamps(null);
+  assert.equal(stamps.stationAlertsJoin("njt"), false, "item 38: a stamped table never joins an AlertFeed that names none");
+  // A board's joins are made within ITS envelope's stamp, while it renders, and no longer.
+  assert.equal(stamps.withJoinStamps({ njt: B }, () => stamps.staticJoin(["njtStops"], "njt")), false);
+  assert.equal(stamps.withJoinStamps({ njt: A }, () => stamps.staticJoin(["njtStops"], "njt")), true);
+  assert.equal(stamps.staticJoin(["njtStops"], "njt"), true, "outside it, the live stamps, which name none here");
+  assert.deepEqual(stamps.stationTableOf({ kind: "railroad", system: "MNR" }), { loader: "railroadStops", archive: "railroad_MNR" });
+  assert.equal(stamps.stationTableOf({ kind: "airtrain" }), null, "no live answer names AirTrain");
+  stamps.staticTables.delete("njtStops");
+});
+
+test("Step 3: ITEM 38: a stamped table joins only alerts whose feed names its stamp, and an unnamed feed only an unnamed table", () => {
+  const t = stamps.defineStaticTable("njtStops", ["njt"]);
+  t.loaded = true;
+  try {
+    const join = (table, feed) => {
+      t.stamps = table;
+      stamps.noteAlertStamps(feed);
+      return stamps.stationAlertsJoin("njt");
+    };
+    assert.equal(join({ njt: A }, { njt: A }), true, "both named, and equal");
+    assert.equal(join({ njt: A }, { njt: B }), false, "both named, and different");
+    assert.equal(join({ njt: A }, null), false, "the table alone named: a cold start's feed, fetched with no schedule held");
+    assert.equal(join({ njt: A }, { subway: A }), false, "the table alone named: the feed names only another archive");
+    assert.equal(join(null, { njt: A }), false, "the feed alone named");
+    assert.equal(join(null, null), true, "neither named: as before Step 3");
+    assert.equal(join({ subway: A }, {}), true, "neither named for this archive");
+    // A board's envelope and the rows' stamps are not AlertFeed's, and change none of it.
+    t.stamps = { njt: A };
+    stamps.noteAlertStamps(null);
+    stamps.noteRowsStamps("njt", { njt: A });
+    assert.equal(stamps.withJoinStamps({ njt: A }, () => stamps.stationAlertsJoin("njt")), false);
+    stamps.noteRowsStamps("njt", null);
+  } finally {
+    stamps.noteAlertStamps(null);
+    stamps.staticTables.delete("njtStops");
+  }
+});
+
+test("Step 3: ITEM 39: an id a static table supplies joins another table only while the two hold one stamp", () => {
+  const stops = stamps.defineStaticTable("njtStops", ["njt"]);
+  const routes = stamps.defineStaticTable("njtRoutes", ["njt"]);
+  const railStops = stamps.defineStaticTable("railroadStops", ["railroad_LIRR", "railroad_MNR"]);
+  const railRoutes = stamps.defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"]);
+  for (const table of [stops, routes, railStops, railRoutes]) table.loaded = true;
+  const njt = (a, b) => {
+    stops.stamps = a;
+    routes.stamps = b;
+    return stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt");
+  };
+  try {
+    assert.equal(njt({ njt: A }, { njt: A }), true, "one stamp");
+    assert.equal(njt({ njt: B }, { njt: A }), false, "the stations moved on, the routes did not");
+    assert.equal(njt({ njt: A }, { njt: B }), false, "the routes moved on, the stations did not");
+    assert.equal(njt({ njt: A }, null), false, "the stations table alone named");
+    assert.equal(njt(null, { njt: A }), false, "the routes table alone named");
+    assert.equal(njt(null, null), true, "the unstamped pair agrees, as before Step 3");
+    // No envelope is consulted: the board kept on a moved popup names A, the rows name A, and the
+    // stations table's B route ids still do not join A's routes table; and the other way about.
+    stops.stamps = { njt: B };
+    routes.stamps = { njt: A };
+    stamps.noteRowsStamps("njt", { njt: A });
+    assert.equal(stamps.withJoinStamps({ njt: A }, () => stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt")), false);
+    assert.equal(stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt"), false);
+    assert.equal(stamps.staticJoin(["njtRoutes"], "njt"), true, "while a row the A envelope supplied still joins A's routes");
+    stops.stamps = { njt: A };
+    stamps.noteRowsStamps("njt", { njt: B });
+    assert.equal(stamps.withJoinStamps({ njt: B }, () => stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt")), true);
+    stamps.noteRowsStamps("njt", null);
+    // A table that names two archives is judged per archive.
+    railStops.stamps = { railroad_LIRR: B, railroad_MNR: A };
+    railRoutes.stamps = { railroad_LIRR: A, railroad_MNR: A };
+    assert.equal(stamps.tableSuppliedJoin("railroadStops", ["railroadRoutes"], "railroad_LIRR"), false);
+    assert.equal(stamps.tableSuppliedJoin("railroadStops", ["railroadRoutes"], "railroad_MNR"), true);
+    // A table not loaded names nothing.
+    routes.loaded = false;
+    routes.stamps = { njt: A };
+    stops.stamps = null;
+    assert.equal(stamps.tableSuppliedJoin("njtStops", ["njtRoutes"], "njt"), true, "nothing to join, and nothing named");
+  } finally {
+    for (const name of ["njtStops", "njtRoutes", "railroadStops", "railroadRoutes"]) stamps.staticTables.delete(name);
+  }
+});
+
+test("Step 3: ITEM 33: a vehicle row is joined under its own envelope's stamp, and nothing a board or a 409 names", () => {
+  const t = stamps.defineStaticTable("njtStops", ["njt"]);
+  t.loaded = true;
+  t.stamps = { njt: A };
+  try {
+    // The trains' envelope named A, and its rows were applied: they join A's table.
+    stamps.noteRowsStamps("njt", { njt: A });
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), true);
+    // A board's envelope or a 409 names B: the reload trigger moves (noteLiveStamps does exactly
+    // this assignment), the rows on screen do not, and once the table is B they join nothing.
+    Object.assign(stamps.liveStamps, { njt: B });
+    assert.deepEqual({ ...stamps.rowsStamps }, { njt: A }, "the trigger moved, the rows' stamp did not");
+    t.stamps = { njt: B };
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), false, "A's rows against B's table");
+    // A failed poll applies nothing, so the kept rows keep A; only B's rows, applied, move it.
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), false);
+    stamps.noteRowsStamps("njt", { njt: B });
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), true, "B's rows, B's table");
+    // One source per archive: another source's rows leave NJ Transit's stamp alone, and a source
+    // whose envelope names none joins as before Step 3, for its own archives only.
+    stamps.noteRowsStamps("subways", { subway: C });
+    assert.deepEqual({ ...stamps.rowsStamps }, { njt: B, subway: C });
+    stamps.noteRowsStamps("subways", null);
+    assert.deepEqual({ ...stamps.rowsStamps }, { njt: B });
+    stamps.noteRowsStamps("njt", null);
+    assert.equal(stamps.staticJoin(["njtStops"], "njt"), true, "an envelope naming no stamp joins as before Step 3");
+    // A drawn link carries its table's stamp for its key's archive, and opens only while the table holds it.
+    t.stamps = { njt: A };
+    const penn = { key: "NJT|105", kind: "njt" };
+    assert.equal(stamps.stationLinkStamp(penn), A);
+    assert.equal(stamps.stationLinkOpens(A, stamps.stationLinkStamp(penn)), true);
+    t.stamps = { njt: B };
+    assert.equal(stamps.stationLinkOpens(A, stamps.stationLinkStamp(penn)), false, "a link drawn before the swap opens nothing");
+    assert.equal(stamps.stationLinkOpens(null, stamps.stationLinkStamp(penn)), false, "nor one drawn from an unstamped table");
+    t.stamps = null;
+    assert.equal(stamps.stationLinkStamp(penn), null);
+    assert.equal(stamps.stationLinkOpens(null, null), true, "an unstamped table's link, as before Step 3");
+    assert.equal(stamps.stationLinkOpens(undefined, null), true);
+    assert.equal(stamps.stationLinkStamp({ key: "AT|1", kind: "airtrain" }), null);
+  } finally {
+    stamps.staticTables.delete("njtStops");
+    for (const source of ["njt", "subways"]) stamps.noteRowsStamps(source, null);
+    delete stamps.liveStamps.njt;
+  }
+});
+
+test("Step 3: ITEM 34: the asked memory lasts while the mismatch it was asked under lasts, and ends when the stamps agree", () => {
+  const l = { archives: ["njt"], loaded: true, stamps: { njt: B }, inFlight: false, askedFor: null };
+  // Tables B, rows A: A is asked for once, and answered B (the server's word).
+  const first = stamps.staticLoaderDecision(l, { njt: A });
+  assert.equal(first.refetch, true);
+  assert.equal(first.forget, false);
+  l.askedFor = first.key;
+  // A continuous mismatch asks once: nothing more however many polls name A, and nothing forgotten.
+  for (let poll = 0; poll < 40; poll++) {
+    const d = stamps.staticLoaderDecision(l, { njt: A });
+    assert.deepEqual([d.refetch, d.reason, d.forget], [false, "asked", false]);
+  }
+  // The rows move to B and the two agree: the memory is cleared.
+  const agree = stamps.staticLoaderDecision(l, { njt: B });
+  assert.deepEqual([agree.refetch, agree.reason, agree.forget], [false, "current", true]);
+  l.askedFor = null;
+  // The server restored to exactly A: the rows name A again, and A is asked for again.
+  const again = stamps.staticLoaderDecision(l, { njt: A });
+  assert.deepEqual([again.refetch, again.g, again.forget], [true, A, false]);
+  // Nothing is forgotten where nothing agreed: not loaded, unnamed, in flight.
+  assert.equal(stamps.staticLoaderDecision({ ...l, loaded: false }, { njt: B }).forget, false);
+  assert.equal(stamps.staticLoaderDecision(l, {}).forget, false);
+  assert.equal(stamps.staticLoaderDecision({ ...l, inFlight: true }, { njt: A }).forget, false);
+  // The railroad's two archives agree only when every named one does.
+  const r = { archives: ["railroad_LIRR", "railroad_MNR"], loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B }, inFlight: false, askedFor: `${C}-` };
+  assert.equal(stamps.staticLoaderDecision(r, { railroad_LIRR: A, railroad_MNR: C }).forget, false);
+  assert.equal(stamps.staticLoaderDecision(r, { railroad_LIRR: A, railroad_MNR: B }).forget, true);
+});

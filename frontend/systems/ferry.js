@@ -15,26 +15,55 @@ const ferryRouteNames = new Map();
 
 // A boat's badge/icon color: its route color, or the neutral fallback for a boat
 // with no route (a 14b join miss, kept on the map and shown "Unassigned").
-function ferryColorFor(routeId) {
-  return ferryRouteColors.get(routeId) ?? FERRY_FALLBACK_COLOR;
+function ferryColorFor(routeId, joined = ferryRoutesJoined()) {
+  return ferryColorsJoined(joined).get(routeId) ?? FERRY_FALLBACK_COLOR;
 }
 
-async function loadFerryRoutes() {
-  let routes;
-  try {
-    const res = await fetch("/api/ferry-routes", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) return false; // warming 503 (or transient error): retry
-    routes = await res.json();
-  } catch {
-    return false;
-  }
+// The ferry's two tables' stamps (Release 2, Step 3). No server names the ferry's until Step 4.
+defineStaticTable("ferryRoutes", ["ferry"], (g) => loadFerryRoutes(g));
+defineStaticTable("ferryStops", ["ferry"], (g) => loadFerryStops(g));
+
+// The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
+const ferryRouteLayers = [];
+
+// The ferry's route tables as live rows may join them (Release 2, Step 3).
+const FERRY_NO_ROUTES = new Map();
+function ferryRoutesJoined() {
+  return staticJoin(["ferryRoutes"], "ferry");
+}
+// ITEM 39: a dock's own route ids come from the stops table, so they join the routes table only
+// while the two tables hold one stamp, never under an envelope's.
+function ferryStationRoutesJoined() {
+  return tableSuppliedJoin("ferryStops", ["ferryRoutes"], "ferry");
+}
+function ferryColorsJoined(joined = ferryRoutesJoined()) {
+  return joined ? ferryRouteColors : FERRY_NO_ROUTES;
+}
+function ferryNamesJoined(joined = ferryRoutesJoined()) {
+  return joined ? ferryRouteNames : FERRY_NO_ROUTES;
+}
+
+async function loadFerryRoutes(g = null) {
+  const answer = await fetchStaticAnswer("/api/ferry-routes", { g });
+  const routes = answer ? answer.body : null;
+  if (!Array.isArray(routes)) return false; // warming 503 (or transient error): retry
   // Same contract as the PATH/subway loaders: ferry is a single-system warmup
   // group, so a failed-warmup [] (served no-cache) always means "ask again later".
   if (!routes.length) return false;
+  return takeStaticTable("ferryRoutes", answer, () => buildFerryRoutes(routes));
+}
+
+// THE NEW SET (ruling 27): the two tables and the dashed lines from one payload, built off the
+// map, then one swap.
+function buildFerryRoutes(routes) {
+  const colors = new Map();
+  const names = new Map();
+  const layers = [];
+  const staged = { addLayer: (layer) => layers.push(layer) && staged };
   for (const route of routes) {
     const color = pathColor(route.color, FERRY_FALLBACK_COLOR);
-    ferryRouteColors.set(route.id, color);
-    if (route.name) ferryRouteNames.set(route.id, route.name);
+    colors.set(route.id, color);
+    if (route.name) names.set(route.id, route.name);
     // Every entry of the shape list draws (the modal polyline per direction);
     // non-interactive like the PATH/AirTrain guideways so clicks fall through to
     // the dock dots that sit on the station pane above these lines.
@@ -51,23 +80,33 @@ async function loadFerryRoutes() {
         dashArray: "6 5",
         interactive: false,
         renderer: lineRenderer,
-      }).addTo(ferryRouteLines);
+      }).addTo(staged);
     }
   }
-  return true;
+  return {
+    commit() {
+      swapStatic([
+        (undo) => refillTable(ferryRouteColors, colors, undo),
+        (undo) => refillTable(ferryRouteNames, names, undo),
+        (undo) => swapLayerSet(ferryRouteLines, ferryRouteLayers, layers, undo),
+      ]);
+    },
+  };
 }
 
-async function loadFerryStops() {
-  let stops;
-  try {
-    const res = await fetch("/api/ferry-stops", { signal: AbortSignal.timeout(FETCH_DEADLINE_MS) });
-    if (!res.ok) return false; // warming 503 (or transient error): retry
-    stops = await res.json();
-  } catch {
-    return false;
-  }
+async function loadFerryStops(g = null) {
+  const answer = await fetchStaticAnswer("/api/ferry-stops", { g });
+  const stops = answer ? answer.body : null;
+  if (!Array.isArray(stops)) return false; // warming 503 (or transient error): retry
   if (!stops.length) return false; // failed-warmup []: retry until the backend heals
-  for (const stop of stops) {
+  const tableStamps = tableG(["ferry"], answer.stamps);
+  return takeStaticTable("ferryStops", answer, () => buildStationSet("ferryStops", () => {
+    for (const stop of stops) buildFerryDock(stop, tableStamps);
+  }));
+}
+
+function buildFerryDock(stop, g) {
+  {
     /* MR4: the design's dock (README: "circleMarker radius 4, fill #00839c, paper stroke
        1.5"). Deep cyan under a paper ring, on the shared station pane and renderer for click
        priority and a cheap canvas, which is unchanged.
@@ -91,7 +130,7 @@ async function loadFerryStops() {
     // no count over `.stn-label` can mistake a dock for a subway station (shared.js says why).
     bindFerryDockLabel(marker, stop.name ?? stop.id);
     // Built once, used by the popup descriptor and the A1 registry alike.
-    const arrivalsUrl = `/api/ferry-arrivals/${encodeURIComponent(stop.id)}`;
+    const arrivalsUrl = stampedUrl(`/api/ferry-arrivals/${encodeURIComponent(stop.id)}`, g);
     bindStationPopup(marker, (m) => ({
       station: stop,
       marker: m,
@@ -125,12 +164,16 @@ async function loadFerryStops() {
           "",
           // R3: the routes calling here, as hulls in their published colours, sharing the kicker's
           // right-hand slot with the access glyph this dock was already publishing there.
-          (routeId) => ({
-            svg: ferryHullSvg(ferryColorFor(routeId)),
-            name: ferryRouteNames.get(routeId) || routeId,
-          }),
+          // The dock's own route ids, joined under its stops table's stamp (item 39).
+          (routeId) => {
+            const joined = ferryStationRoutesJoined();
+            return {
+              svg: ferryHullSvg(ferryColorFor(routeId, joined)),
+              name: ferryNamesJoined(joined).get(routeId) || routeId,
+            };
+          },
         ),
-    })).addTo(ferryDocks);
+    }));
     registerStation({
       key: `ferry|${stop.id}`,
       kind: "ferry",
@@ -149,10 +192,9 @@ async function loadFerryStops() {
       arrivalsUrl,
       marker,
       layer: ferryDocks,
-      nameFor: (routeId) => ferryRouteNames.get(routeId) || null,
+      nameFor: (routeId) => ferryNamesJoined().get(routeId) || null,
     });
   }
-  return true;
 }
 
 // A horizontal rounded "hull" shape: a boat reads as a boat, distinct from every
@@ -211,7 +253,7 @@ function ferryBoatPopup(record) {
     // against it rather than against the white a Leaflet popup used to be (popupSurfaceColor).
     ferryBoatPopupHtml(
       b,
-      ferryRouteNames.get(b.route_id) || null,
+      ferryNamesJoined().get(b.route_id) || null,
       ferryColorFor(b.route_id),
       position,
       popupSurfaceColor(),
@@ -235,7 +277,7 @@ function ferryPosition(boat, now = correctedNow()) {
 // A boat's accessible name at `now`, the one composition the apply path and the stale
 // sweep both write (railroadMarkerName in railroad.js says why the sweep writes it too).
 function ferryMarkerName(boat, now = correctedNow()) {
-  return ferryBoatName(boat, ferryRouteNames.get(boat.route_id), ferryPosition(boat, now));
+  return ferryBoatName(boat, ferryNamesJoined().get(boat.route_id), ferryPosition(boat, now));
 }
 
 // A boat's resting opacity: dimmed while it is parked at a dock. This USED TO be a

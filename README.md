@@ -1297,6 +1297,11 @@ Otherwise wait: for a check that reads so, and under a mint hold for its end, th
 Eastern midnight plus 60 s. If the deploy cannot wait, it goes ahead as a choice, and the
 values read and the choice are recorded in that merge's pull request.
 
+**The read is the merge's own.** It is taken in the minutes before the merge, and taken again
+if `static_archives.njt.next_check_at`, as the read gave it, has passed before the merge: a
+check the read did not see can have started a hold or promoted a publication that the read's
+values do not show.
+
 **The Redeploy for NJ Transit's refresh** (Railway's Redeploy, not Restart, whose keeping of
 the data directory is not measured), by ruling L (Ben's decision, 2026-12-11; Claude's fifth
 pass on PR #165), which supersedes rulings F, G, H and K.

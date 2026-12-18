@@ -3,7 +3,18 @@
    The boot order (tests/e2e/mock.js) keeps every other spec from booting into this world: a source's first
    answer waits until the page has nothing else in flight, the routes tables included. The world is real all
    the same (a production page has no such order: its rows and its tables race), so it is pinned here, with
-   the order switched off and the routes answer held on a latch, released once the rows are drawn.
+   one routes table's request held in a DECK until the rows are drawn, and released then.
+
+   A DECK, NOT THE ORDER'S SWITCH, and the measurement is why. These tests were first written with
+   ctx.bootOrder = false and the routes answer on a latch; with every railroad routes answer held back
+   1000 ms, four of the six failed, because the switch leaves EVERY system's first rows to the machine, so
+   in that page the railroad's rows beat their table too, and the railroad's marks differed from the
+   default boot's at the first three moments of B1b, B1c, B1d and B1f. That is the class this branch
+   removes, inside its own tests. A deck is a wrapper of window.fetch that holds one call without passing
+   it on (stations.spec.js A1u's, busroute.spec.js A7i's), so the fetch tracker never sees it and the order,
+   which waits for every TRACKED fetch out to be a source's, delivers every system's first rows after every
+   other table and the alerts, as in the default boot, and the one held table's system ahead of it. Nothing
+   here moves the clock while the deck holds its call, so no deadline is near it (clock.js's header).
 
    EACH TEST READS THE MARKS AT SIX MOMENTS and holds them to a default boot's at the same moments, booted in
    a context of its own with the order in place, so "differs" and "the same" are measured against the page
@@ -78,12 +89,12 @@ function differing(reference, read) {
     .sort();
 }
 
-/* THE SIX MOMENTS. `held` is the routes table and its latch on the rows-first page, null on the default
-   boot, whose second read is its first again (nothing moves). */
+/* THE SIX MOMENTS. `held` is the routes table and its deck's release on the rows-first page, null on the
+   default boot, whose second read is its first again (nothing moves). */
 async function sixMoments(page, held) {
   const reads = [await snapshot(page)];
   if (held) {
-    held.gate.release();
+    await held.release();
     await page.waitForFunction((name) => staticTables.get(name).loaded, held.table);
   }
   await settle(page);
@@ -110,24 +121,44 @@ async function defaultBoot(browser) {
   return reads;
 }
 
-/* THE ROWS-FIRST BOOT: `table`'s answer held on a latch, the order switched off, and the page settled with
-   that one fetch out, every system's first rows applied. */
+/* THE DECK: the page's calls to one path held, unanswered and unseen by the fetch tracker, until the spec
+   releases them; then each goes on to the tracked fetch, and so to mock.js. Registered after installMocks,
+   so it wraps the tracker's own window.fetch (init scripts run in the order they were added). */
+const ROUTES_PATH = {
+  subwayRoutes: "/api/subway-routes",
+  railroadRoutes: "/api/railroad-routes",
+  pathRoutes: "/api/path-routes",
+  ferryRoutes: "/api/ferry-routes",
+  njtRoutes: "/api/njt-routes",
+};
+async function installRoutesDeck(page, path) {
+  await page.addInitScript((held) => {
+    const tracked = window.fetch;
+    let open;
+    const deck = { calls: 0, opened: new Promise((resolve) => (open = resolve)) };
+    deck.release = () => open();
+    window.__routesDeck = deck;
+    window.fetch = function fetch(input, init) {
+      const url = String(input && input.url ? input.url : input);
+      if (new URL(url, location.href).pathname !== held) return tracked.call(window, input, init);
+      deck.calls += 1;
+      return deck.opened.then(() => tracked.call(window, input, init));
+    };
+  }, path);
+}
+
+/* THE ROWS-FIRST BOOT: `table`'s request held in the deck, the boot order in place for everything else,
+   and the page settled, every system's first rows applied and nothing tracked out. */
 async function rowsFirst(page, table) {
-  const gate = latch();
-  const ctx = await installMocks(page);
-  // THE SWITCH, which is this file's subject: each test holds a routes table out at boot on purpose, and
-  // under the boot order the rows would wait on it for ever.
-  ctx.bootOrder = false;
-  ctx.overrides[table] = async (route, fixtures) => {
-    await gate.held;
-    return json(route, fixtures[table]());
-  };
+  await installMocks(page);
+  await installRoutesDeck(page, ROUTES_PATH[table]);
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await stockCounts(page);
-  await settleHolding(page, { fetches: 1 });
+  await settle(page);
+  expect(await page.evaluate(() => window.__routesDeck.calls), `the page asked for ${table}, and the deck holds it`).toBe(1);
   expect(await page.evaluate((name) => staticTables.get(name).loaded, table), `${table} is still out`).toBe(false);
-  return { gate, table };
+  return { release: () => page.evaluate(() => window.__routesDeck.release()), table };
 }
 
 // Which marks differ at each moment, as one object, so a failure shows the whole table.
@@ -238,7 +269,7 @@ test("B1d. AS BUILT (a known gap): an NJ Transit train drawn before its routes t
    frontend-e2e (154390766705): pins.spec.js P6b failed with "busZoom/othersMarkup moved", both railroad tags
    received in the fallback (its log's lines 729 and 740, copied here byte for byte) while their names were
    already the table's. Attempt 2 re-ran that job and passed. The order that gives it: the railroads' rows,
-   then their routes table, then ANOTHER system's first answer (the ferry's here, held on a second latch),
+   then their routes table, then ANOTHER system's first answer (the ferry's here, held on a latch),
    then pins.spec.js's boot's advance(page, 1000) and P6b's read. The page re-derives a railroad marker's
    name in the stale sweep that runs when any source's answer lands, and re-skins its tag only when the
    railroads' own rows are applied again, so the name heals a poll before the tag does. */
@@ -270,16 +301,12 @@ const railroadTags = (page) =>
 test("B1e. AS BUILT (a known gap): a railroad's name heals at another system's first answer and its tag at its own next poll (run 840's P6b)", async ({
   page,
 }) => {
-  const routes = latch();
+  // The railroad routes' request in the deck, and the ferry's first answer on a latch, which the order
+  // releases to its override with the other five and the override holds: so the railroads' rows, then
+  // their table, then the ferry's first answer, run 840's order.
   const ferry = latch();
   const ctx = await installMocks(page);
-  // THE SWITCH, which is this test's subject: the railroad routes table and the ferry's first answer are
-  // held out at boot on purpose, in the order run 840 drew, which the boot order exists to prevent.
-  ctx.bootOrder = false;
-  ctx.overrides.railroadRoutes = async (route, fixtures) => {
-    await routes.held;
-    return json(route, fixtures.railroadRoutes());
-  };
+  await installRoutesDeck(page, ROUTES_PATH.railroadRoutes);
   ctx.overrides.ferry = async (route, fixtures) => {
     await ferry.held;
     return json(route, fixtures.ferry());
@@ -287,13 +314,13 @@ test("B1e. AS BUILT (a known gap): a railroad's name heals at another system's f
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await page.waitForFunction(() => railroads.size === 2);
-  await settleHolding(page, { sources: ["ferry"], fetches: 2 });
+  await settleHolding(page, { sources: ["ferry"], fetches: 1 });
   const rowsOnly = await railroadTags(page);
   expect(rowsOnly.map((tag) => tag.name), "the rows, the table out: the route's id in each name").toEqual([
     "LIRR route 1, train 521, next stop Jamaica, Outbound, scheduled position, no GPS",
     "Metro-North route 1, train 1797, live GPS",
   ]);
-  routes.release();
+  await page.evaluate(() => window.__routesDeck.release());
   await page.waitForFunction(() => staticTables.get("railroadRoutes").loaded);
   await settleHolding(page, { sources: ["ferry"], fetches: 1 });
   expect(await railroadTags(page), "the table loaded: nothing redrawn").toEqual(rowsOnly);

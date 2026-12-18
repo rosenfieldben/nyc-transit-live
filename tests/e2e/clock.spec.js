@@ -672,12 +672,13 @@ async function closedWithTheOrderHolding(browser, reason) {
 test("K2f. a page that closes with the order holding says which answers it held and what was not answered", async ({
   browser,
 }) => {
-  // How a spec that holds a table out at boot WITHOUT the switch fails: its boot waits until the test's
-  // budget ends, and the closing page writes this to the test's stderr. Three closes: with no reason
-  // (Playwright's own "has been closed"); with a reason, as the runner closes a page whose test timed out
-  // or failed (the page reads closed by then, the arm that keeps the report); and with the runner's
-  // reason for a test that ended and passed ("Test ended.", in a test whose status is still "passed"),
-  // which writes nothing, so a green run carries no report of a failure that is not there.
+  // How a spec that holds a table out at boot WITHOUT the switch fails: its boot's wait fails (a witness's
+  // own timeout, so the test FAILS) or runs to the test's budget (it TIMES OUT), and the closing page writes
+  // this to the test's stderr. Four closes: with no reason (Playwright's own "has been closed"); with the
+  // runner's reason for a test that timed out (its own words; the page reads closed by then, the arm that
+  // keeps the report); with the runner's reason for a test that ended, "Test ended.", in a test whose status
+  // is "failed", which reports; and the same in a test whose status is still "passed", which writes
+  // nothing, so a green run carries no report of a failure that is not there.
   for (const reason of [undefined, "Test timeout of 30000ms exceeded."]) {
     const { written, waited } = await closedWithTheOrderHolding(browser, reason);
     expect(written.length, `one report (${reason || "no reason"})`).toBe(1);
@@ -688,6 +689,18 @@ test("K2f. a page that closes with the order holding says which answers it held 
     expect(written[0], "names the request it waited on").toMatch(/Requests this mock had not answered then: [^.]*\brailroadRoutes \(1\)/);
     expect(written[0]).toContain("ctx.bootOrder = false");
   }
+  // A FAILED test's end, the common case (a witness gives up after its own five seconds): the runner's
+  // status is set here for the one close and put back, so an expect below still fails this test.
+  const info = test.info();
+  info.status = "failed";
+  let failed;
+  try {
+    failed = await closedWithTheOrderHolding(browser, "Test ended.");
+  } finally {
+    info.status = "passed";
+  }
+  expect(failed.written.length, "the end of a failed test reports").toBe(1);
+  expect(failed.written[0]).toMatch(/Requests this mock had not answered then: [^.]*\brailroadRoutes \(1\)/);
   const passed = await closedWithTheOrderHolding(browser, "Test ended.");
   expect(passed.written, "the end of a passing test writes no report").toEqual([]);
 });

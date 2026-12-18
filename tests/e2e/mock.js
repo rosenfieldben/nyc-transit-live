@@ -66,10 +66,11 @@ const { instrument, settleSources } = require("./clock");
    A WAIT THAT NEVER ENDS IS FINDABLE. quiet() records it in the page, lastWait with the key of the
    source whose request started the wait in `order`; ctx.order records it here (`held`, each source's
    first answer waiting, from when); and a page that closes with one still held, which is how a test
-   that timed out on it ends, writes to the test's stderr which answers it held and which requests this
-   mock had not answered then. Not when the runner closes the page at the end of a test that PASSED
-   ("Test ended."): a passing test may end before its page's first rows land, and a report there would
-   send a reader after a failure that is not there. */
+   that failed or timed out on it ends (the runner closes its page with "Test ended." and the status
+   "failed", or with the timeout's own words), writes to the test's stderr which answers it held and which
+   requests this mock had not answered then. Not when the runner closes the page at the end of a test
+   that PASSED ("Test ended.", the status "passed"): a passing test may end before its page's first rows
+   land, and a report there would send a reader after a failure that is not there. */
 const SOURCE_KEYS = ["buses", "subways", "railroads", "path", "ferry", "njt"];
 
 // A 1x1 transparent PNG. The basemap tile layer would otherwise reach out to
@@ -133,8 +134,10 @@ async function installMocks(page) {
     order: { document: 0, asked: new Set(), release: null, held: new Map(), unanswered: {} },
   };
   // A new document: a main-frame navigation REQUEST, then its commit. A same-document navigation (the
-  // skip link's fragment) commits with no request, so it is not one. Each event arrives in the order the
-  // browser sent it, so a request of the old document reaches its route handler before the commit.
+  // skip link's fragment) commits with no request, so it is not one, and a navigation request that fails
+  // commits no document of the app's. Each event arrives in the order the browser sent it, so a request of
+  // the old document reaches its route handler before the commit, unless a route registered after
+  // installMocks defers it past a navigation (K2g's defers one, and navigates nowhere).
   let navigating = false;
   page.on("request", (request) => {
     if (!request.isNavigationRequest()) return;
@@ -145,6 +148,9 @@ async function installMocks(page) {
       return;
     }
     if (frame === page.mainFrame()) navigating = true;
+  });
+  page.on("requestfailed", (request) => {
+    if (request.isNavigationRequest()) navigating = false;
   });
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !navigating) return;

@@ -1,0 +1,317 @@
+/* ROWS FIRST, AS BUILT: WHAT A RIDER SEES WHEN A SYSTEM'S FIRST ROWS ARE APPLIED BEFORE ITS ROUTES TABLE.
+
+   The boot order (tests/e2e/mock.js) keeps every other spec from booting into this world: a source's first
+   answer waits until the page has nothing else in flight, the routes tables included. The world is real all
+   the same (a production page has no such order: its rows and its tables race), so it is pinned here, with
+   the order switched off and the routes answer held on a latch, released once the rows are drawn.
+
+   EACH TEST READS THE MARKS AT SIX MOMENTS and holds them to a default boot's at the same moments, booted in
+   a context of its own with the order in place, so "differs" and "the same" are measured against the page
+   and not against a literal: rows drawn with the table still out; the table loaded, the clock not moved; one
+   second later; after one poll; after two; after three. And each pins the fallback look itself at the first
+   moment (the id where the name goes, the fallback colour), so two pages that are equally wrong cannot pass.
+
+   WHAT IS ALREADY PINNED ELSEWHERE, from a 503 rather than a held answer, and not pinned twice here:
+   markers.spec.js A2c, that a PATH train's NAME moves to the table's on a poll after the table lands
+   (the label is recomputed every poll); A2j, that an NJ Transit train's name, branch fill and code move to
+   the table's on a poll after it lands; and smoke.spec.js 25, that a ferry boat's FILL moves to its route's
+   colour on the first ferry poll after its routes land. What none of them pins, and these do: that nothing
+   redraws a mark when its table first loads (the second and third moments), the railroad at all, the
+   ferry's name, the order in which a railroad's name and tag heal (B1e), and PATH's fill, which never heals.
+
+   OWED TO STEP 4 (docs/design/static-refresh.md, 6.3, "Owed to Step 4", Ben's ruling of 2026-12-18): A12
+   (B1b, which flips when a PATH diamond is re-iconed at its routes table's first load), and the fallback for
+   up to one poll on the railroad (B1a, B1e), the ferry (B1c) and NJ Transit (B1d), where Step 4 rules per
+   system whether a redraw at the table's first load repairs it or it stays as built. B1f, the subway, is no
+   gap: nothing on its marks comes from its routes table at draw time, and it says so at every moment. */
+const { test, expect } = require("@playwright/test");
+const { installMocks, json, latch } = require("./mock");
+const fx = require("./fixtures/api");
+const { advance, freeze, settle, settleHolding } = require("./clock");
+
+const POLL_MS = 15_000;
+const MOMENTS = [
+  "rows drawn, table out",
+  "table loaded, clock not moved",
+  "one second later",
+  "after one poll",
+  "after two polls",
+  "after three polls",
+];
+
+// The stock fixtures' counts (pins.spec.js's boot): every system's first rows applied.
+const stockCounts = (page) =>
+  page.waitForFunction(
+    () =>
+      trains.size === 2 &&
+      buses.size === 2 &&
+      railroads.size === 2 &&
+      pathTrainRecords.size === 2 &&
+      ferryBoatRecords.size === 3 &&
+      njtTrainRecords.size === 4,
+  );
+
+/* EVERY MARK THAT IS NOT A BUS (P6b's set), each with an identity that does not depend on its look: a
+   vehicle by its system and registry key, anything else (a station, AirTrain) by its name. */
+const snapshot = (page) =>
+  page.evaluate(() => {
+    const registries = { subway: trains, railroad: railroads, path: pathTrainRecords, ferry: ferryBoatRecords, njt: njtTrainRecords };
+    const ids = new Map();
+    for (const [system, registry] of Object.entries(registries)) {
+      for (const [key, record] of registry) ids.set(record.marker.getElement(), `${system}:${key}`);
+    }
+    return [...document.querySelectorAll(".leaflet-marker-icon:not(.bus-marker)")]
+      .map((el) => ({ id: ids.get(el) || `other:${el.getAttribute("aria-label")}`, name: el.getAttribute("aria-label"), html: el.innerHTML }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  });
+
+// The ids whose name or markup differ between two reads of the same moment, sorted.
+function differing(reference, read) {
+  const byId = new Map(reference.map((mark) => [mark.id, mark]));
+  const ids = new Set([...reference.map((m) => m.id), ...read.map((m) => m.id)]);
+  return [...ids]
+    .filter((id) => {
+      const a = byId.get(id);
+      const b = read.find((m) => m.id === id);
+      return !a || !b || a.name !== b.name || a.html !== b.html;
+    })
+    .sort();
+}
+
+/* THE SIX MOMENTS. `held` is the routes table and its latch on the rows-first page, null on the default
+   boot, whose second read is its first again (nothing moves). */
+async function sixMoments(page, held) {
+  const reads = [await snapshot(page)];
+  if (held) {
+    held.gate.release();
+    await page.waitForFunction((name) => staticTables.get(name).loaded, held.table);
+  }
+  await settle(page);
+  reads.push(await snapshot(page));
+  for (const ms of [1_000, POLL_MS - 1_000, POLL_MS, POLL_MS]) {
+    await advance(page, ms);
+    reads.push(await snapshot(page));
+  }
+  for (const [i, read] of reads.entries()) expect(read.length, `${MOMENTS[i]}: every mark that is not a bus`).toBe(21);
+  return reads;
+}
+
+// The default boot, in a context of its own (its own clock, its own mock), read at the six moments.
+async function defaultBoot(browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await installMocks(page);
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await stockCounts(page);
+  await settle(page);
+  const reads = await sixMoments(page, null);
+  await context.close();
+  return reads;
+}
+
+/* THE ROWS-FIRST BOOT: `table`'s answer held on a latch, the order switched off, and the page settled with
+   that one fetch out, every system's first rows applied. */
+async function rowsFirst(page, table) {
+  const gate = latch();
+  const ctx = await installMocks(page);
+  // THE SWITCH, which is this file's subject: each test holds a routes table out at boot on purpose, and
+  // under the boot order the rows would wait on it for ever.
+  ctx.bootOrder = false;
+  ctx.overrides[table] = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures[table]());
+  };
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await stockCounts(page);
+  await settleHolding(page, { fetches: 1 });
+  expect(await page.evaluate((name) => staticTables.get(name).loaded, table), `${table} is still out`).toBe(false);
+  return { gate, table };
+}
+
+// Which marks differ at each moment, as one object, so a failure shows the whole table.
+const differences = (reference, reads) => Object.fromEntries(MOMENTS.map((moment, i) => [moment, differing(reference[i], reads[i])]));
+
+// A mark's look, as a rider reads it off the page: its name, each text in its svg, and each fill.
+const look = (read, id) => {
+  const mark = read.find((m) => m.id === id);
+  return {
+    name: mark.name,
+    texts: [...mark.html.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]),
+    fills: [...mark.html.matchAll(/fill(?:="|: )(#[0-9a-fA-F]{3,6})/g)].map((m) => m[1]),
+  };
+};
+
+/* WHICH MARKS DIFFER AT EACH MOMENT: `ids` at the first `moments` moments, and none after. */
+const differAt = (ids, moments) => Object.fromEntries(MOMENTS.map((moment, i) => [moment, i < moments ? [...ids].sort() : []]));
+
+test("B1a. AS BUILT (a known gap): a railroad train drawn before its routes table wears the fallback tag until its next poll", async ({
+  page,
+  browser,
+}) => {
+  const reference = await defaultBoot(browser);
+  const reads = await sixMoments(page, await rowsFirst(page, "railroadRoutes"));
+  const [lirr, mnr] = ["railroad:LIRR|lirr-placed-1", "railroad:MNR|mnr-gps-1"];
+  // The table's first load redraws nothing; the next railroad poll redraws both.
+  expect(differences(reference, reads)).toEqual(differAt([lirr, mnr], 3));
+  // The fallback: the route's id where its code and name go, on the README's neutral.
+  expect(look(reads[0], lirr)).toEqual({
+    name: "LIRR route 1, train 521, next stop Jamaica, Outbound, scheduled position, no GPS",
+    texts: ["L", "1"],
+    fills: ["#6d6e71"],
+  });
+  expect(look(reads[0], mnr)).toEqual({ name: "Metro-North route 1, train 1797, live GPS", texts: ["M", "1"], fills: ["#6d6e71", "#ffffff"] });
+  // And the default boot's, which the page wears from the next poll on.
+  expect(look(reference[0], lirr)).toEqual({
+    name: "LIRR Babylon Branch, train 521, next stop Jamaica, Outbound, scheduled position, no GPS",
+    texts: ["L", "BAB"],
+    fills: ["#00985F"],
+  });
+  expect(look(reference[0], mnr)).toEqual({ name: "Metro-North Hudson, train 1797, live GPS", texts: ["M", "HUD"], fills: ["#009B3A", "#1a1a1a"] });
+});
+
+test("B1b. AS BUILT (a known gap, the ledger's A12): a PATH diamond drawn before its routes table keeps the fallback fill for good", async ({
+  page,
+  browser,
+}) => {
+  const reference = await defaultBoot(browser);
+  const reads = await sixMoments(page, await rowsFirst(page, "pathRoutes"));
+  const trains = ["path:p-1", "path:p-2"];
+  // Different at every moment: the NAME heals on the next poll (markers.spec.js A2c pins that from a
+  // 503), the FILL never does, because applyPath re-icons a train only when its route id or its rows'
+  // stamp moves (frontend/systems/path.js). Step 4's repair, a re-icon at the table's first load, flips this.
+  expect(differences(reference, reads)).toEqual(differAt(trains, 6));
+  expect(look(reads[0], "path:p-1")).toEqual({
+    name: "PATH route 862, PATH, next stop World Trade Center, To New York, scheduled position, no GPS",
+    texts: [],
+    fills: ["#546e7a"],
+  });
+  for (const [i, read] of reads.entries()) {
+    for (const id of trains) {
+      const [mine, theirs] = [look(read, id), look(reference[i], id)];
+      expect(mine.fills, `${MOMENTS[i]}: ${id} in PATH_FALLBACK_COLOR`).toEqual(["#546e7a"]);
+      expect(theirs.fills, `${MOMENTS[i]}: the default boot's ${id} in its route's colour`).toEqual(["#d93a30"]);
+      expect(mine.name === theirs.name, `${MOMENTS[i]}: ${id}'s name is the table's from the first poll on`).toBe(i >= 3);
+    }
+  }
+});
+
+test("B1c. AS BUILT (a known gap): a ferry boat drawn before its routes table is an unassigned grey boat until its next poll", async ({
+  page,
+  browser,
+}) => {
+  const reference = await defaultBoot(browser);
+  const reads = await sixMoments(page, await rowsFirst(page, "ferryRoutes"));
+  // H1 and H2 have routes; H3 has none and is the fallback on both pages, so it never differs.
+  expect(differences(reference, reads)).toEqual(differAt(["ferry:H1", "ferry:H2"], 3));
+  expect(look(reads[0], "ferry:H1")).toEqual({ name: "Unassigned route, NYC Ferry, boat H201, under way", texts: [], fills: ["#78909c"] });
+  expect(look(reads[0], "ferry:H2")).toEqual({ name: "Unassigned route, NYC Ferry, boat H202, at dock", texts: [], fills: ["#78909c"] });
+  expect(look(reference[0], "ferry:H1").name).toBe("East River, NYC Ferry, boat H201, under way");
+  expect(look(reference[0], "ferry:H1").fills).not.toEqual(["#78909c"]);
+});
+
+test("B1d. AS BUILT (a known gap): an NJ Transit train drawn before its routes table wears the route's id on the neutral until its next poll", async ({
+  page,
+  browser,
+}) => {
+  const reference = await defaultBoot(browser);
+  const reads = await sixMoments(page, await rowsFirst(page, "njtRoutes"));
+  // NJ_3800 and NJ_6633 are on routes 9 and 2; njt:9001 and njt:9002 are on route 17, which is on no
+  // routes table, so they are the fallback on both pages (markers.spec.js A2j pins route 17's tag).
+  expect(differences(reference, reads)).toEqual(differAt(["njt:NJ_3800", "njt:NJ_6633"], 3));
+  expect(look(reads[0], "njt:NJ_3800")).toEqual({
+    name: "NJ Transit route 9, NJ Transit, train 3800, to New York, next stop New York Penn Station, 4 min late, estimated from a prediction",
+    texts: ["NJ", "9"],
+    fills: ["#6d6e71"],
+  });
+  expect(look(reads[0], "njt:NJ_6633")).toEqual({
+    name: "NJ Transit route 2, NJ Transit, train 6633, to Hackettstown, next stop Hoboken, scheduled position, no GPS",
+    texts: ["NJ", "2"],
+    fills: ["#6d6e71"],
+  });
+  expect(look(reference[0], "njt:NJ_3800").texts).toEqual(["NJ", "NEC"]);
+  expect(look(reference[0], "njt:NJ_6633").texts).toEqual(["NJ", "MNBTN"]);
+});
+
+/* RUN 840'S P6b, PRODUCED EXACTLY. CI's push run 840 (50078004549) on main at fd4742c, attempt 1, job
+   frontend-e2e (154390766705): pins.spec.js P6b failed with "busZoom/othersMarkup moved", both railroad tags
+   received in the fallback (its log's lines 729 and 740, copied here byte for byte) while their names were
+   already the table's. Attempt 2 re-ran that job and passed. The order that gives it: the railroads' rows,
+   then their routes table, then ANOTHER system's first answer (the ferry's here, held on a second latch),
+   then pins.spec.js's boot's advance(page, 1000) and P6b's read. The page re-derives a railroad marker's
+   name in the stale sweep that runs when any source's answer lands, and re-skins its tag only when the
+   railroads' own rows are applied again, so the name heals a poll before the tag does. */
+const RUN_840_RECEIVED = [
+  {
+    cls: "leaflet-interactive leaflet-marker-icon rail-lirr rail-tag-marker rail-tag-outlined",
+    name: "LIRR Babylon Branch, train 521, next stop Jamaica, Outbound, scheduled position, no GPS",
+    html: "<svg viewBox=\"0 0 24 30\" width=\"24\" height=\"30\" class=\"rail-tag rail-tag-outlined rail-head-outlined\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"0.6\" y=\"0.6\" width=\"22.8\" height=\"11.8\" style=\"fill: var(--paper); stroke: var(--ink)\" stroke-width=\"1.2\"></rect><line x1=\"11\" y1=\"0.6\" x2=\"11\" y2=\"12.4\" style=\"stroke: var(--ink)\" stroke-width=\"1.2\"></line><rect x=\"11.6\" y=\"9.9\" width=\"11.8\" height=\"2.5\" fill=\"#6d6e71\"></rect><text x=\"5.5\" y=\"8.9\" text-anchor=\"middle\" font-family=\"Archivo, system-ui, sans-serif\" font-size=\"8\" font-weight=\"800\" letter-spacing=\"0.01\" style=\"fill: var(--ink)\">L</text><text x=\"17.5\" y=\"8.9\" text-anchor=\"middle\" font-family=\"Archivo, system-ui, sans-serif\" font-size=\"8\" font-weight=\"800\" letter-spacing=\"0.01\" style=\"fill: var(--ink)\">1</text><line x1=\"12\" y1=\"13\" x2=\"12\" y2=\"16.5\" style=\"stroke: var(--ink)\" stroke-width=\"1\"></line><circle cx=\"12\" cy=\"21\" r=\"3\" style=\"fill: var(--paper); stroke: var(--ink)\" stroke-width=\"1.4\"></circle></svg>",
+  },
+  {
+    cls: "leaflet-interactive leaflet-marker-icon rail-mnr rail-tag-marker rail-tag-solid",
+    name: "Metro-North Hudson, train 1797, live GPS",
+    html: "<svg viewBox=\"0 0 24 30\" width=\"24\" height=\"30\" class=\"rail-tag rail-tag-solid rail-head-filled\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"-0.5\" y=\"-0.5\" width=\"25\" height=\"14\" style=\"fill: var(--paper)\" opacity=\"0.9\"></rect><rect x=\"0\" y=\"0\" width=\"11\" height=\"13\" style=\"fill: var(--ink)\"></rect><rect x=\"11\" y=\"0\" width=\"13\" height=\"13\" fill=\"#6d6e71\"></rect><text x=\"5.5\" y=\"8.9\" text-anchor=\"middle\" font-family=\"Archivo, system-ui, sans-serif\" font-size=\"8\" font-weight=\"800\" letter-spacing=\"0.01\" style=\"fill: var(--paper)\">M</text><text x=\"17.5\" y=\"8.9\" text-anchor=\"middle\" font-family=\"Archivo, system-ui, sans-serif\" font-size=\"8\" font-weight=\"800\" letter-spacing=\"0.01\" fill=\"#ffffff\">1</text><line x1=\"12\" y1=\"13\" x2=\"12\" y2=\"16.5\" style=\"stroke: var(--ink)\" stroke-width=\"1\"></line><path d=\"M 12 15.5 L 17 24.5 L 12 22 L 7 24.5 Z\" style=\"fill: var(--ink); stroke: var(--paper)\" stroke-width=\"1\" transform=\"rotate(210 12 21)\"></path></svg>",
+  },
+];
+// The two railroad tags as P6b reads a marker: classes, name and markup.
+const railroadTags = (page) =>
+  page.evaluate(() =>
+    ["LIRR|lirr-placed-1", "MNR|mnr-gps-1"].map((key) => {
+      const el = railroads.get(key).marker.getElement();
+      return {
+        cls: [...el.classList].filter((c) => c !== "leaflet-zoom-animated").sort().join(" "),
+        name: el.getAttribute("aria-label"),
+        html: el.innerHTML,
+      };
+    }),
+  );
+
+test("B1e. AS BUILT (a known gap): a railroad's name heals at another system's first answer and its tag at its own next poll (run 840's P6b)", async ({
+  page,
+}) => {
+  const routes = latch();
+  const ferry = latch();
+  const ctx = await installMocks(page);
+  // THE SWITCH, which is this test's subject: the railroad routes table and the ferry's first answer are
+  // held out at boot on purpose, in the order run 840 drew, which the boot order exists to prevent.
+  ctx.bootOrder = false;
+  ctx.overrides.railroadRoutes = async (route, fixtures) => {
+    await routes.held;
+    return json(route, fixtures.railroadRoutes());
+  };
+  ctx.overrides.ferry = async (route, fixtures) => {
+    await ferry.held;
+    return json(route, fixtures.ferry());
+  };
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await page.waitForFunction(() => railroads.size === 2);
+  await settleHolding(page, { sources: ["ferry"], fetches: 2 });
+  const rowsOnly = await railroadTags(page);
+  expect(rowsOnly.map((tag) => tag.name), "the rows, the table out: the route's id in each name").toEqual([
+    "LIRR route 1, train 521, next stop Jamaica, Outbound, scheduled position, no GPS",
+    "Metro-North route 1, train 1797, live GPS",
+  ]);
+  routes.release();
+  await page.waitForFunction(() => staticTables.get("railroadRoutes").loaded);
+  await settleHolding(page, { sources: ["ferry"], fetches: 1 });
+  expect(await railroadTags(page), "the table loaded: nothing redrawn").toEqual(rowsOnly);
+  ferry.release();
+  await stockCounts(page);
+  await advance(page, 1_000); // pins.spec.js's boot's last step, before P6b reads
+  expect(await railroadTags(page), "run 840's Received markup, byte for byte").toEqual(RUN_840_RECEIVED);
+  // The railroads' next poll, at +15 s: the tags are the table's too.
+  await advance(page, POLL_MS - 1_000);
+  const healed = await railroadTags(page);
+  expect(healed.map((tag) => tag.name)).toEqual(RUN_840_RECEIVED.map((tag) => tag.name));
+  expect(healed.map((tag) => look([{ id: "t", ...tag }], "t").texts)).toEqual([["L", "BAB"], ["M", "HUD"]]);
+});
+
+test("B1f. the subway's first rows ahead of its routes table draw the same marks at every moment", async ({ page, browser }) => {
+  // No gap: a subway train's mark takes nothing from /api/subway-routes when it is drawn. Pinned so that a
+  // mark that came to depend on it would show here as a difference, at the moment it began to.
+  const reference = await defaultBoot(browser);
+  const reads = await sixMoments(page, await rowsFirst(page, "subwayRoutes"));
+  expect(differences(reference, reads)).toEqual(differAt([], 0));
+});

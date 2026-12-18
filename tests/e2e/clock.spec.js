@@ -523,13 +523,11 @@ async function bootHeld(page, gate, before) {
   return ctx;
 }
 // The order holding: its record, and nothing drawn. Then the tables land, and the page draws what the
-// default boot drew. (Every table was asked before any source, and a source's request has reached the
-// mock once a boot-order record exists, since the wait runs in its handler: so the counts below are read
-// after the page-side wait, as an assertion. Which of the six sources' requests have reached the mock by
-// then is not ordered against the page, so ctx.order.held is not read here.)
-async function heldThenReleased(page, ctx, gate, reference, afterSeq) {
+// default boot drew. Nothing here reads the mock's own record (ctx.counts, ctx.order): which requests have
+// reached its handlers by a page-side moment is not ordered against the page (the de-flake rule), and a
+// first draft that read ctx.counts here failed whenever a table's handler was slow to start.
+async function heldThenReleased(page, gate, reference, afterSeq) {
   await orderFoundBusy(page, afterSeq);
-  expect(STATIC_KEYS.filter((key) => !ctx.counts[key]), "every table was asked for").toEqual([]);
   expect(await drawnVehicles(page), "no vehicle is drawn while the tables are out").toBe(0);
   gate.release();
   await expectState(page, "every vehicle system loaded");
@@ -543,8 +541,8 @@ test("K2a. with every table held, no vehicle is drawn until they land, and then 
 }) => {
   const reference = await defaultMarks(browser);
   const gate = latch();
-  const ctx = await bootHeld(page, gate);
-  await heldThenReleased(page, ctx, gate, reference, 0);
+  await bootHeld(page, gate);
+  await heldThenReleased(page, gate, reference, 0);
 });
 
 test("K2b. a reload starts a new order: the same, in the reloaded document", async ({ page, browser }) => {
@@ -555,7 +553,7 @@ test("K2b. a reload starts a new order: the same, in the reloaded document", asy
   holdStatics(ctx, gate);
   await page.reload();
   // The reloaded document's tracker is a new one, so any boot-order record it holds is this document's.
-  await heldThenReleased(page, ctx, gate, reference, 0);
+  await heldThenReleased(page, gate, reference, 0);
 });
 
 test("K2c. with the switch set, a held routes table leaves that system drawn in the fallback while it is out", async ({

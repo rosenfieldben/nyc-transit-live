@@ -660,7 +660,9 @@ test("K2f. a page that closes with the order holding says which answers it held 
   }
   expect(SOURCE_KEYS, "the record names a source").toContain(waited);
   expect(written[0], "names the answer whose wait the page recorded").toMatch(new RegExp(`the first answer of [^.]*\\b${waited}\\b[^.]* still held by the boot order`));
-  expect(written[0], "names the request it waited on").toContain("Requests this mock had not answered then: railroadRoutes (1).");
+  // Among what it had not answered: any other request still out at the close is listed too (a held
+  // measurement's table in its delay was, the first time this ran under one).
+  expect(written[0], "names the request it waited on").toMatch(/Requests this mock had not answered then: [^.]*\brailroadRoutes \(1\)/);
   expect(written[0]).toContain("ctx.bootOrder = false");
   gate.release();
 });

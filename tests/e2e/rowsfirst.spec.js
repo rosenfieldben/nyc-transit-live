@@ -1,7 +1,8 @@
 /* ROWS FIRST, AS BUILT: WHAT A RIDER SEES WHEN A SYSTEM'S FIRST ROWS ARE APPLIED BEFORE ITS ROUTES TABLE.
 
-   The boot order (tests/e2e/mock.js) keeps every other spec from booting into this world: a source's first
-   answer waits until the page has nothing else in flight, the routes tables included. The world is real all
+   The boot order (tests/e2e/mock.js) keeps every spec that does not hold a table out from booting into
+   this world (clock.spec.js K2c's switch and the specs whose table answers 503 boot into it on purpose): a
+   source's first answer waits until the page has nothing else in flight, the routes tables included. The world is real all
    the same (a production page has no such order: its rows and its tables race), so it is pinned here, with
    one routes table's request held in a DECK until the rows are drawn, and released then.
 
@@ -123,7 +124,10 @@ async function defaultBoot(browser) {
 
 /* THE DECK: the page's calls to one path held, unanswered and unseen by the fetch tracker, until the spec
    releases them; then each goes on to the tracked fetch, and so to mock.js. Registered after installMocks,
-   so it wraps the tracker's own window.fetch (init scripts run in the order they were added). */
+   so it wraps the tracker's own window.fetch: Chromium runs init scripts in the order they were added,
+   though Playwright leaves the order undefined, so the deck records whether the window.fetch it wraps is
+   already a wrapper rather than the browser's own (`afterTracker`; only clock.js reads the tracker itself),
+   and rowsFirst() asserts it, so a flipped order fails at once instead of hanging. */
 const ROUTES_PATH = {
   subwayRoutes: "/api/subway-routes",
   railroadRoutes: "/api/railroad-routes",
@@ -135,7 +139,8 @@ async function installRoutesDeck(page, path) {
   await page.addInitScript((held) => {
     const tracked = window.fetch;
     let open;
-    const deck = { calls: 0, opened: new Promise((resolve) => (open = resolve)) };
+    const native = /\[native code\]/.test(Function.prototype.toString.call(tracked));
+    const deck = { calls: 0, afterTracker: !native, opened: new Promise((resolve) => (open = resolve)) };
     deck.release = () => open();
     window.__routesDeck = deck;
     window.fetch = function fetch(input, init) {
@@ -154,6 +159,7 @@ async function rowsFirst(page, table) {
   await installRoutesDeck(page, ROUTES_PATH[table]);
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
+  expect(await page.evaluate(() => window.__routesDeck.afterTracker), "the deck wraps the fetch tracker's window.fetch").toBe(true);
   await stockCounts(page);
   await settle(page);
   expect(await page.evaluate(() => window.__routesDeck.calls), `the page asked for ${table}, and the deck holds it`).toBe(1);
@@ -271,8 +277,9 @@ test("B1d. AS BUILT (a known gap): an NJ Transit train drawn before its routes t
    already the table's. Attempt 2 re-ran that job and passed. The order that gives it: the railroads' rows,
    then their routes table, then ANOTHER system's first answer (the ferry's here, held on a latch),
    then pins.spec.js's boot's advance(page, 1000) and P6b's read. The page re-derives a railroad marker's
-   name in the stale sweep that runs when any source's answer lands, and re-skins its tag only when the
-   railroads' own rows are applied again, so the name heals a poll before the tag does. */
+   name in the stale sweep at the end of a poll round (refreshAll's tail, frontend/map.js), which runs once
+   every source that round fired has answered (here the ferry, the boot round's last), and re-skins its
+   tag only when the railroads' own rows are applied again, so the name heals a poll before the tag does. */
 const RUN_840_RECEIVED = [
   {
     cls: "leaflet-interactive leaflet-marker-icon rail-lirr rail-tag-marker rail-tag-outlined",
@@ -298,7 +305,7 @@ const railroadTags = (page) =>
     }),
   );
 
-test("B1e. AS BUILT (a known gap): a railroad's name heals at another system's first answer and its tag at its own next poll (run 840's P6b)", async ({
+test("B1e. AS BUILT (a known gap): a railroad's name heals when its poll round's last answer lands, another system's, and its tag at its own next poll (run 840's P6b)", async ({
   page,
 }) => {
   // The railroad routes' request in the deck, and the ferry's first answer on a latch, which the order
@@ -313,6 +320,7 @@ test("B1e. AS BUILT (a known gap): a railroad's name heals at another system's f
   };
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
+  expect(await page.evaluate(() => window.__routesDeck.afterTracker), "the deck wraps the fetch tracker's window.fetch").toBe(true);
   await page.waitForFunction(() => railroads.size === 2);
   await settleHolding(page, { sources: ["ferry"], fetches: 1 });
   const rowsOnly = await railroadTags(page);

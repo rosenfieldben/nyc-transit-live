@@ -25,7 +25,7 @@ const { test, expect } = require("@playwright/test");
 const AxeBuilder = require("@axe-core/playwright").default;
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
-const { fixTime } = require("./clock");
+const { fixTime, settle } = require("./clock");
 const { danglingCitations, citedPairs } = require("../specids");
 const { expectState, crossLinkedRailroadKey } = require("./state");
 const { placeView } = require("./views");
@@ -109,6 +109,14 @@ async function open(
       timeout: 15_000,
     })
     .toBeGreaterThanOrEqual(6);
+  // AND THE FIRST POLL APPLIED, with every table it was ordered behind (mock.js's boot order). Six
+  // stations register before the vehicles' first answers land, so a state scanned straight after this
+  // could be scanned before the poll wrote the status line, or while its tail rebuilt the popup's board
+  // (A1w's "axe must have examined #status" and "arr-none"), or before any vehicle was drawn (A1r's scan
+  // before the reload). Found by holding each static table's answers back 1000 ms in turn (the flake
+  // list's routes-loader row has the figures). settle() works on this fixed, running clock: it waits on
+  // the page and never moves the clock.
+  await settle(page);
   return ctx;
 }
 
@@ -1780,8 +1788,12 @@ test("A1r. after NJ Transit's tables are replaced under an open board, the page 
     ctx.rows[archive] = A;
   }
   // The page booted before the stamps were set: one live answer names A, and the tables take it.
+  // BOTH TABLES, because each loader refetches on its own: the popup scanned below lists its routes
+  // from njtRoutes, so a wait on njtStops alone could scan a popup whose routes table was still out
+  // ("the reload adds no undecidable", with the NJ Transit routes' answers held back 1000 ms).
+  const njtStamps = () => page.evaluate(() => JSON.stringify([staticTableStamps("njtStops"), staticTableStamps("njtRoutes")]));
   await page.evaluate(() => noteLiveStamps({ njt: "a1a1a1a1a1a1a1a1" }));
-  await expect.poll(() => page.evaluate(() => JSON.stringify(staticTableStamps("njtStops")))).toBe(JSON.stringify({ njt: A }));
+  await expect.poll(njtStamps).toBe(JSON.stringify([{ njt: A }, { njt: A }]));
   // THE SAME POPUP BEFORE THE SWAP, for the record: no gate state scanned an NJ Transit station
   // popup before Step 3, and on main (fa45da7) it carries color-contrast undecidables on its
   // kicker's route tags that no named shape covers. That gap is main's and is recorded under the
@@ -1826,6 +1838,8 @@ test("A1r. after NJ Transit's tables are replaced under an open board, the page 
   await page.evaluate(() => noteLiveStamps({ njt: "b2b2b2b2b2b2b2b2" }));
   await expect.poll(() => page.evaluate(() => (panelStation ? panelStation.key : null))).toBe("NJT|105");
   await expect.poll(() => page.evaluate(() => (openStation ? openStation.url : null))).toBe(`/api/njt-arrivals/105?g=${B}`);
+  // And both tables on B before either surface is scanned, for the reason given at A.
+  await expect.poll(njtStamps).toBe(JSON.stringify([{ njt: B }, { njt: B }]));
 
   // THE PANEL'S MOVED STATION, scanned as the gate's "panel detail" state is: the popup closed by
   // the rider's own close, the one-second repaint stopped through the app's own door.

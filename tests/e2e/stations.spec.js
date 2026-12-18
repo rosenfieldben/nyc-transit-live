@@ -41,6 +41,12 @@ async function open(page, { install = true } = {}) {
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await awaitRegistry(page);
+  // AND THE FIRST POLL APPLIED, with every table it was ordered behind (mock.js's boot order): the
+  // station registry fills before the vehicles' first answers land, so a spec that then read what the
+  // first poll writes (a board named from NJ Transit's routes, A1s and A1t; the panel's own refresh in
+  // the poll's tail, which overwrote A1u's held answer) read the page before it. Found by holding each
+  // static table's answers back 1000 ms in turn (the flake list's routes-loader row has the figures).
+  await settle(page);
   return ctx;
 }
 

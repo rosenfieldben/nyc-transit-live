@@ -24,9 +24,13 @@
    A count a spec WAITS on is the page's (the tracker's), never the mock's: a
    route handler runs when Playwright delivers the request, which nothing orders against a page-side
    wait. The mock's own counts (ctx.counts in K1a to K1c) are read only after a page-side wait has
-   shown the response consumed, so its handler has run by then. */
+   shown the response consumed, so its handler has run by then.
+
+   K2a to K2f pin the boot order (tests/e2e/mock.js) the same way: by quiet()'s record of where its
+   wait stopped and by what the page drew, never by the mock having answered (their own header,
+   below). */
 const { test, expect } = require("@playwright/test");
-const { installMocks, json, latch } = require("./mock");
+const { installMocks, json, latch, STATIC_ARCHIVES, SOURCE_KEYS } = require("./mock");
 const fx = require("./fixtures/api");
 const { advance, jump, settle, settleHolding, rawClock, freeze } = require("./clock");
 const { expectState } = require("./state");
@@ -439,4 +443,226 @@ test("K1f. settle() refuses a page the tracker was never installed on, rather th
   const blank = await page.context().newPage();
   await expect(settle(blank)).rejects.toThrow(/the fetch tracker is not installed on this page/);
   await blank.close();
+});
+
+/* THE BOOT ORDER (tests/e2e/mock.js): A SOURCE'S FIRST ANSWER IN A DOCUMENT IS DELIVERED ONLY WHEN THE
+   PAGE HAS NOTHING ELSE IN FLIGHT, through settleSources() (clock.js), quiet()'s third want. Pinned as
+   advance() and settleHolding() are, by where it waited and by what the page drew, never by the mock
+   having answered.
+
+   Each spec that says "the order held" first waits for quiet()'s own record of a boot-order wait that
+   found the page busy on a tracked fetch, with every source in flight: a mock that never waited makes
+   no such record, and one that released early has sources out of flight. The marks are compared with
+   a default boot's, drawn in a context of its own, so "the same" is measured against the page and not
+   against a literal; K2c pins the fallback itself, so two pages that are equally wrong cannot pass. */
+
+const STATIC_KEYS = Object.keys(STATIC_ARCHIVES);
+// Every vehicle registry, the six "every vehicle system loaded" asks (tests/e2e/state.js).
+const drawnVehicles = (page) =>
+  page.evaluate(() =>
+    [buses, trains, railroads, pathTrainRecords, ferryBoatRecords, njtTrainRecords].reduce((n, registry) => n + registry.size, 0),
+  );
+// Every marker icon on the map, as a rider's page carries it: class, accessible name and markup.
+const marks = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll(".leaflet-marker-icon")]
+      .map((el) => ({
+        cls: [...el.classList].filter((c) => c !== "leaflet-zoom-animated").sort().join(" "),
+        name: el.getAttribute("aria-label"),
+        html: el.innerHTML,
+      }))
+      .sort((a, b) => `${a.cls}|${a.name}|${a.html}`.localeCompare(`${b.cls}|${b.name}|${b.html}`)),
+  );
+// The default boot's marks, in a browser context of its own (its own clock, its own mock).
+async function defaultMarks(browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await open(page);
+  const read = await marks(page);
+  await context.close();
+  expect(read.length, "the default boot drew too few markers for anything below to be compared").toBeGreaterThan(10);
+  return read;
+}
+// Every static table's answer waits on `gate` (the fixtures name each table as the mock's keys do).
+const holdStatics = (ctx, gate) => {
+  for (const key of STATIC_KEYS) {
+    ctx.overrides[key] = async (route, fixtures) => {
+      await gate.held;
+      return json(route, fixtures[key]());
+    };
+  }
+};
+// quiet()'s record of a boot-order wait finding the page busy on a tracked fetch, every source out.
+const orderFoundBusy = (page, afterSeq = 0) =>
+  page.waitForFunction(
+    (seq) => {
+      const wait = window.__fetchTracker.lastWait;
+      return (
+        typeof sources !== "undefined" &&
+        Object.values(sources).every((source) => source.inFlight) &&
+        wait !== null && typeof wait.order === "string" && wait.on === "fetches" && wait.seq > seq
+      );
+    },
+    afterSeq,
+  );
+const PATH_FALLBACK = "rgb(84, 110, 122)"; // #546e7a, PATH_FALLBACK_COLOR (frontend/systems/path.js)
+// Each PATH diamond's drawn fill, computed, as families.spec.js D4a reads it.
+const pathFills = (page) =>
+  page.evaluate(() =>
+    [...pathTrainRecords.values()].map((record) => getComputedStyle(record.marker.getElement().querySelector("svg path")).fill),
+  );
+
+// A boot whose tables wait on `gate`: open()'s three steps, with no wait for the vehicles, which the
+// order keeps out while the tables are.
+async function bootHeld(page, gate, before) {
+  const ctx = await installMocks(page);
+  holdStatics(ctx, gate);
+  if (before) await before(ctx);
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  return ctx;
+}
+// The order holding: its record, and nothing drawn. Then the tables land, and the page draws what the
+// default boot drew. (Every table was asked before any source, and a source's request has reached the
+// mock once a boot-order record exists, since the wait runs in its handler: so the counts below are read
+// after the page-side wait, as an assertion. Which of the six sources' requests have reached the mock by
+// then is not ordered against the page, so ctx.order.held is not read here.)
+async function heldThenReleased(page, ctx, gate, reference, afterSeq) {
+  await orderFoundBusy(page, afterSeq);
+  expect(STATIC_KEYS.filter((key) => !ctx.counts[key]), "every table was asked for").toEqual([]);
+  expect(await drawnVehicles(page), "no vehicle is drawn while the tables are out").toBe(0);
+  gate.release();
+  await expectState(page, "every vehicle system loaded");
+  await settle(page);
+  expect(await marks(page), "every mark is the default boot's").toEqual(reference);
+}
+
+test("K2a. with every table held, no vehicle is drawn until they land, and then every mark is the default boot's", async ({
+  page,
+  browser,
+}) => {
+  const reference = await defaultMarks(browser);
+  const gate = latch();
+  const ctx = await bootHeld(page, gate);
+  await heldThenReleased(page, ctx, gate, reference, 0);
+});
+
+test("K2b. a reload starts a new order: the same, in the reloaded document", async ({ page, browser }) => {
+  const reference = await defaultMarks(browser);
+  const ctx = await open(page);
+  expect(await marks(page), "the first document, unheld").toEqual(reference);
+  const gate = latch();
+  holdStatics(ctx, gate);
+  await page.reload();
+  // The reloaded document's tracker is a new one, so any boot-order record it holds is this document's.
+  await heldThenReleased(page, ctx, gate, reference, 0);
+});
+
+test("K2c. with the switch set, a held routes table leaves that system drawn in the fallback while it is out", async ({
+  page,
+}) => {
+  const gate = latch();
+  const ctx = await installMocks(page);
+  // THE SWITCH, which is this spec's subject: PATH's routes are held out at boot on purpose, and under
+  // the order the PATH rows would wait on them for ever.
+  ctx.bootOrder = false;
+  ctx.overrides.pathRoutes = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures.pathRoutes());
+  };
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await expectState(page, "every vehicle system loaded");
+  expect(await page.evaluate(() => staticTables.get("pathRoutes").loaded), "the PATH table is still out").toBe(false);
+  const fills = await pathFills(page);
+  expect(fills.length, "PATH trains drawn").toBeGreaterThan(0);
+  expect(fills, "each in the fallback, its table out").toEqual(fills.map(() => PATH_FALLBACK));
+  gate.release();
+  await settle(page);
+});
+
+test("K2d. a table that answers 503 at boot does not hold the rows: they land with it out", async ({ page }) => {
+  const ctx = await installMocks(page);
+  ctx.overrides.pathRoutes = (route) => json(route, { detail: "warming" }, 503);
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await expectState(page, "every vehicle system loaded");
+  await settle(page);
+  expect(ctx.counts.pathRoutes, "one attempt, its retry asleep under the paused clock").toBe(1);
+  expect(await page.evaluate(() => staticTables.get("pathRoutes").loaded), "the PATH table is out").toBe(false);
+  const fills = await pathFills(page);
+  expect(fills.length, "PATH trains drawn").toBeGreaterThan(0);
+  expect(fills, "in the fallback, the table out").toEqual(fills.map(() => PATH_FALLBACK));
+});
+
+test("K2e. the order waits for the page to read a table, not for the mock to answer it", async ({ page }) => {
+  // The PATH routes' answer is fulfilled at once and its BODY held in the page, as K1h holds the
+  // alerts': a wait on the mock's fulfilment would let the rows go here.
+  const ctx = await installMocks(page);
+  await page.addInitScript(() => {
+    const read = Response.prototype.json;
+    const gate = {};
+    gate.held = new Promise((resolve) => {
+      gate.release = resolve;
+    });
+    window.__bodyGate = gate;
+    Response.prototype.json = function json() {
+      if (!new URL(this.url).pathname.endsWith("/api/path-routes")) return read.call(this);
+      gate.readingAfter = window.__fetchTracker.waits;
+      return gate.held.then(() => read.call(this));
+    };
+  });
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  // A boot-order record made after the app began reading the held body.
+  await page.waitForFunction(() => window.__bodyGate.readingAfter !== undefined);
+  await orderFoundBusy(page, await page.evaluate(() => window.__bodyGate.readingAfter));
+  expect(ctx.counts.pathRoutes, "the mock has answered the table").toBe(1);
+  expect(await drawnVehicles(page), "and no vehicle is drawn while the page reads it").toBe(0);
+  await page.evaluate(() => window.__bodyGate.release());
+  await expectState(page, "every vehicle system loaded");
+  await settle(page);
+  const fills = await pathFills(page);
+  expect(fills.length).toBeGreaterThan(0);
+  expect(fills.filter((fill) => fill === PATH_FALLBACK), "PATH drawn after its table: no fallback").toEqual([]);
+});
+
+test("K2f. a page that closes with the order holding says which answers it held and what was not answered", async ({
+  browser,
+}) => {
+  // How a spec that holds a table out at boot WITHOUT the switch fails: its boot waits until the test's
+  // budget ends, and the closing page writes this to the test's stderr. Captured here by closing the page
+  // with the wait still out.
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const gate = latch();
+  const ctx = await installMocks(page);
+  ctx.overrides.railroadRoutes = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures.railroadRoutes());
+  };
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await orderFoundBusy(page);
+  const waited = await page.evaluate(() => window.__fetchTracker.lastWait.order);
+  const written = [];
+  const write = process.stderr.write;
+  process.stderr.write = function capture(chunk, ...rest) {
+    if (String(chunk).startsWith("mock.js:")) {
+      written.push(String(chunk));
+      return true;
+    }
+    return write.call(this, chunk, ...rest);
+  };
+  try {
+    await context.close();
+    await expect.poll(() => written.length, { message: "the closing page reported the held answers" }).toBe(1);
+  } finally {
+    process.stderr.write = write;
+  }
+  expect(SOURCE_KEYS, "the record names a source").toContain(waited);
+  expect(written[0], "names the answer whose wait the page recorded").toMatch(new RegExp(`the first answer of [^.]*\\b${waited}\\b[^.]* still held by the boot order`));
+  expect(written[0], "names the request it waited on").toContain("Requests this mock had not answered then: railroadRoutes (1).");
+  expect(written[0]).toContain("ctx.bootOrder = false");
+  gate.release();
 });

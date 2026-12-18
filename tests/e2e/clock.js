@@ -145,6 +145,8 @@ function quiet(held) {
   // `held` names what a spec holds on purpose (settleHolding, below): sources that must be in flight
   // and a number of tracked fetches that must be out. Quiet is then "exactly that is out, and
   // nothing else". settle() passes nothing, which is everything idle and no fetch out.
+  // settleSources() (below, mock.js's boot order) passes { order: "<source key>" }: any source may be
+  // out, none must be, and every tracked fetch out is a source's. The key is only for the record.
   const want = held || { sources: [], fetches: 0 };
   const tracker = window.__fetchTracker;
   if (!tracker) {
@@ -156,26 +158,35 @@ function quiet(held) {
   if (typeof sources === "undefined") return false;
   // A held name that is no source's could never be out, so the wait could never end: refused here,
   // which fails the wait at once with this message (a misspelt "bus", the fourth round).
-  for (const name of want.sources) {
+  const order = typeof want.order === "string";
+  for (const name of order ? [want.order] : want.sources) {
     if (!Object.prototype.hasOwnProperty.call(sources, name)) {
       throw new Error(`clock.js: settleHolding: "${name}" is not a source (${Object.keys(sources).join(", ")})`);
     }
   }
   const out = Object.keys(sources).filter((name) => sources[name].inFlight);
+  // The boot order's want, in the same terms: every source allowed out, none required, and as many
+  // fetches out as there are sources out, which is every fetch out being a source's (an in-flight
+  // source is exactly one tracked fetch out, its request or its body's read, at any task boundary).
+  const allowed = order ? Object.keys(sources) : want.sources;
+  const required = order ? [] : want.sources;
+  const fetches = order ? out.length : want.fetches;
   // "sources" and "fetches" are more out than wanted; "held" is less out than a settleHolding wants
   // (a held fetch not started yet, or already over). Each is recorded in the page's
   // window.__fetchTracker.lastWait, where clock.spec.js reads all three (K1c, K1e, K1g to K1j, K1m, K1n)
   // and anyone debugging a wait that never ends can; the test's own timeout message does not carry it.
-  const busy = out.some((name) => !want.sources.includes(name))
+  // A boot-order wait's record names the source whose first answer it holds (`order`), K2e's read.
+  const busy = out.some((name) => !allowed.includes(name))
     ? "sources"
-    : tracker.pending > want.fetches
+    : tracker.pending > fetches
       ? "fetches"
-      : want.sources.some((name) => !out.includes(name)) || tracker.pending < want.fetches
+      : required.some((name) => !out.includes(name)) || (!order && tracker.pending < fetches)
         ? "held"
         : null;
   if (busy) {
     tracker.waits += 1;
     tracker.lastWait = { at: Date.now(), on: busy, seq: tracker.waits };
+    if (order) tracker.lastWait.order = want.order;
   }
   return busy === null;
 }
@@ -204,6 +215,23 @@ async function settleHolding(page, held) {
     );
   }
   await page.waitForFunction(quiet, want);
+}
+
+/* THE BOOT ORDER'S WAIT, AND ONLY tests/e2e/mock.js CALLS IT (tests/clockdiscipline.test.js holds
+   that). mock.js answers a source's first request in a document only once this returns: when every
+   tracked fetch the page has out is a source's, so the static tables the boot started (and the
+   alerts poll) have each been answered and read by the code that started them, and applied, as
+   settle() means it. It waits on the page and not on the mock for (c)'s reason: a fulfilled static
+   route says nothing about whether the page has applied the table. A table that answered 503 is
+   applied too (its loader is asleep on its retry's timer, which a paused clock does not fire), so
+   the rows land with the table out, the world the cold-start specs are about.
+
+   `source` is the source key whose first answer waits; it is checked as a source (a misspelt one
+   fails the wait at once) and written into lastWait's record, so a wait that never ends says whose
+   it was. No timeout of its own: like settle(), it is bounded by the test's. */
+async function settleSources(page, source) {
+  if (typeof source !== "string") throw new Error(`clock.js: settleSources: a source key, got ${source}`);
+  await page.waitForFunction(quiet, { order: source });
 }
 
 function checkMs(ms) {
@@ -353,4 +381,4 @@ function rawClock(page, id) {
   return { runFor: once("runFor"), fastForward: once("fastForward") };
 }
 
-module.exports = { STEP_MS, RAW_CLOCK, BODY_READS, instrument, settle, settleHolding, advance, jump, rawClock, freeze, fixTime, trackFetches, quiet };
+module.exports = { STEP_MS, RAW_CLOCK, BODY_READS, instrument, settle, settleHolding, settleSources, advance, jump, rawClock, freeze, fixTime, trackFetches, quiet };

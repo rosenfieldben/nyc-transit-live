@@ -26,9 +26,10 @@
    wait. The mock's own counts (ctx.counts in K1a to K1c) are read only after a page-side wait has
    shown the response consumed, so its handler has run by then.
 
-   K2a to K2f pin the boot order (tests/e2e/mock.js) the same way: by quiet()'s record of where its
-   wait stopped and by what the page drew, never by the mock having answered (their own header,
-   below). */
+   K2a to K2h pin the boot order (tests/e2e/mock.js) the same way: by quiet()'s record of where its
+   wait stopped and by what the page drew, never by the mock having answered alone: its counts (K2d,
+   K2e) are read only after a page-side wait, as in K1, and only K2f and K2h, whose subject is the
+   mock's own record, read that record (their own header, below). */
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch, STATIC_ARCHIVES, SOURCE_KEYS } = require("./mock");
 const fx = require("./fixtures/api");
@@ -454,7 +455,9 @@ test("K1f. settle() refuses a page the tracker was never installed on, rather th
    found the page busy on a tracked fetch, with every source in flight: a mock that never waited makes
    no such record, and one that released early has sources out of flight. The marks are compared with
    a default boot's, drawn in a context of its own, so "the same" is measured against the page and not
-   against a literal; K2c pins the fallback itself, so two pages that are equally wrong cannot pass. */
+   against a literal; and so that two pages that are equally wrong cannot pass, the default boot's PATH
+   trains are held to their route's colour, K2e holds a PATH train drawn after its table to it too, and
+   K2c and K2d pin the fallback itself. */
 
 const STATIC_KEYS = Object.keys(STATIC_ARCHIVES);
 // Every vehicle registry, the six "every vehicle system loaded" asks (tests/e2e/state.js).
@@ -479,8 +482,10 @@ async function defaultMarks(browser) {
   const page = await context.newPage();
   await open(page);
   const read = await marks(page);
+  const fills = await pathFills(page);
   await context.close();
   expect(read.length, "the default boot drew too few markers for anything below to be compared").toBeGreaterThan(10);
+  expect(fills.length > 0 && fills.every((fill) => fill !== PATH_FALLBACK), "the default boot draws PATH in its route's colour").toBe(true);
   return read;
 }
 // Every static table's answer waits on `gate` (the fixtures name each table as the mock's keys do).
@@ -625,12 +630,10 @@ test("K2e. the order waits for the page to read a table, not for the mock to ans
   expect(fills.filter((fill) => fill === PATH_FALLBACK), "PATH drawn after its table: no fallback").toEqual([]);
 });
 
-test("K2f. a page that closes with the order holding says which answers it held and what was not answered", async ({
-  browser,
-}) => {
-  // How a spec that holds a table out at boot WITHOUT the switch fails: its boot waits until the test's
-  // budget ends, and the closing page writes this to the test's stderr. Captured here by closing the page
-  // with the wait still out.
+/* A PAGE CLOSED WITH THE ORDER HOLDING: the railroad routes' answer on a latch, so every source's first
+   answer waits, and the page's context closed (with `reason`, as the runner closes it) with the wait still
+   out. Returns what mock.js wrote to stderr then, and the source whose request started the wait. */
+async function closedWithTheOrderHolding(browser, reason) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const gate = latch();
@@ -642,6 +645,9 @@ test("K2f. a page that closes with the order holding says which answers it held 
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await orderFoundBusy(page);
+  // The held table's request has reached its handler: the mock's own record, which is what the report
+  // reads, and so what this waits on (the page's record cannot say it).
+  await expect.poll(() => ctx.order.unanswered.railroadRoutes, { message: "the held table's request reached the mock" }).toBe(1);
   const waited = await page.evaluate(() => window.__fetchTracker.lastWait.order);
   const written = [];
   const write = process.stderr.write;
@@ -653,16 +659,86 @@ test("K2f. a page that closes with the order holding says which answers it held 
     return write.call(this, chunk, ...rest);
   };
   try {
-    await context.close();
-    await expect.poll(() => written.length, { message: "the closing page reported the held answers" }).toBe(1);
+    await context.close(reason === undefined ? undefined : { reason });
+    // Every source's handler has returned, so the wait has rejected and its catch has run.
+    await expect.poll(() => SOURCE_KEYS.filter((key) => ctx.order.unanswered[key])).toEqual([]);
   } finally {
     process.stderr.write = write;
   }
-  expect(SOURCE_KEYS, "the record names a source").toContain(waited);
-  expect(written[0], "names the answer whose wait the page recorded").toMatch(new RegExp(`the first answer of [^.]*\\b${waited}\\b[^.]* still held by the boot order`));
-  // Among what it had not answered: any other request still out at the close is listed too (a held
-  // measurement's table in its delay was, the first time this ran under one).
-  expect(written[0], "names the request it waited on").toMatch(/Requests this mock had not answered then: [^.]*\brailroadRoutes \(1\)/);
-  expect(written[0]).toContain("ctx.bootOrder = false");
   gate.release();
+  return { written, waited };
+}
+
+test("K2f. a page that closes with the order holding says which answers it held and what was not answered", async ({
+  browser,
+}) => {
+  // How a spec that holds a table out at boot WITHOUT the switch fails: its boot waits until the test's
+  // budget ends, and the closing page writes this to the test's stderr. Three closes: with no reason
+  // (Playwright's own "has been closed"); with a reason, as the runner closes a page whose test timed out
+  // or failed (the page reads closed by then, the arm that keeps the report); and with the runner's
+  // reason for a test that ended and passed ("Test ended.", in a test whose status is still "passed"),
+  // which writes nothing, so a green run carries no report of a failure that is not there.
+  for (const reason of [undefined, "Test timeout of 30000ms exceeded."]) {
+    const { written, waited } = await closedWithTheOrderHolding(browser, reason);
+    expect(written.length, `one report (${reason || "no reason"})`).toBe(1);
+    expect(SOURCE_KEYS, "the record names a source").toContain(waited);
+    expect(written[0], "names the answer whose wait the page recorded").toMatch(new RegExp(`the first answer of [^.]*\\b${waited}\\b[^.]* still held by the boot order`));
+    // Among what it had not answered: any other request still out at the close is listed too (a held
+    // measurement's table in its delay was, the first time this ran under one).
+    expect(written[0], "names the request it waited on").toMatch(/Requests this mock had not answered then: [^.]*\brailroadRoutes \(1\)/);
+    expect(written[0]).toContain("ctx.bootOrder = false");
+  }
+  const passed = await closedWithTheOrderHolding(browser, "Test ended.");
+  expect(passed.written, "the end of a passing test writes no report").toEqual([]);
+});
+
+test("K2g. the boot's first answers go together: one whose apply starts a held fetch does not hold the rest", async ({
+  page,
+}) => {
+  // Reload R2r's boot: every archive stamped A, NJ Transit's tables on B and its rows on A, so NJ
+  // Transit's first answer starts a reload of its stops at A's `g`, held here. The buses' first request
+  // is kept short of the mock (a route registered after installMocks runs first, and hands the request
+  // on with fallback()) until that reload is out. One wait per document has already ended by then, so
+  // the buses' first answer goes at once; a wait of its own would wait on the held reload for ever.
+  const reload = latch();
+  const busGate = latch();
+  const ctx = await installMocks(page);
+  for (const archive of new Set(Object.values(STATIC_ARCHIVES).flat())) {
+    ctx.stamps[archive] = "a1a1a1a1a1a1a1a1";
+    ctx.rows[archive] = "a1a1a1a1a1a1a1a1";
+  }
+  ctx.stamps.njt = "b2b2b2b2b2b2b2b2";
+  ctx.rowsTables.njtStops = async (route, fixtures) => {
+    await reload.held;
+    return fixtures.njtStops();
+  };
+  await page.route("**/api/buses", async (route) => {
+    await busGate.held;
+    return route.fallback();
+  });
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await page.waitForFunction(() => njtTrainRecords.size > 0);
+  // NJ Transit applied, its reload out, and the buses' request the one source still out.
+  await settleHolding(page, { sources: ["buses"], fetches: 2 });
+  busGate.release();
+  await page.waitForFunction(() => buses.size > 0);
+  reload.release();
+  await settle(page);
+  await expectState(page, "every vehicle system loaded");
+});
+
+test("K2h. a same-document navigation (the skip link) starts no new order, and a reload does", async ({ page }) => {
+  // The app's one same-document navigation is its skip link's fragment (stations A1a and mobile A6h press
+  // it). It commits with no request, and Playwright reports it as a framenavigated all the same; counted
+  // as a new document, it would hold the next poll's answers as first answers. The mock's own record is
+  // this test's subject, read after the page's URL shows the navigation landed.
+  const ctx = await open(page);
+  const first = ctx.order.document;
+  await page.locator('a[href="#stations-panel"]').press("Enter");
+  await page.waitForURL(/#stations-panel$/);
+  expect(ctx.order.document, "a fragment is the same document").toBe(first);
+  await page.reload();
+  await expectState(page, "every vehicle system loaded");
+  expect(ctx.order.document, "a reload is a new one").toBe(first + 1);
 });

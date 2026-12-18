@@ -24,33 +24,52 @@ const { instrument, settleSources } = require("./clock");
    loaders (frontend/map.js, the retryUntil calls) and the alerts poll before refreshAll(), but nothing
    orders their ANSWERS. So a test that reads a vehicle's look after a boot that waits for the vehicles
    read the fallback whenever a vehicle's first answer won the race against its routes table: the flake
-   list's routes-loader row (docs/reviews/map-redesign-rounds.md), four tests red in CI in seven days.
+   list's routes-loader row (docs/reviews/map-redesign-rounds.md): four tests red in CI in seven days,
+   pins P1h, families D4a, reload R3g and pins P6b, each recorded there.
    Here and not in each spec, because twenty-five helpers boot a page, each its own way, and every one
    comes through installMocks, which is why the fetch tracker is installed here too.
 
    WHAT. The six sources are the keys of the page's `sources` (frontend/map.js): SOURCE_KEYS. The
-   first request of each in a document waits on settleSources() (tests/e2e/clock.js), which waits on
-   the page through quiet(), settle()'s reader, until every tracked fetch out is a source's: every
-   static table's first attempt and the first alerts poll answered and read by the code that started
-   them. On the page, not on this mock, for clock.js's (c): a fulfilled route says nothing about whether
-   the page has applied what it received. "Nothing else in flight" and not "the tables loaded", because
-   a table that answers 503 (smoke 12, 15, 23 and 25; markers A2c and A2j) is applied too, its loader
-   asleep on its retry, so those specs still get their rows, with the table out. After a source's first
-   answer this never waits on that source again in that document; a main-frame navigation (a reload, a
-   second goto) starts a new document and a new order. Playwright's framenavigated fires for a
-   same-document navigation too (pushState, a hash), which neither the app nor any spec makes.
+   first request of each in a document waits on ONE wait per document, settleSources()
+   (tests/e2e/clock.js), which waits on the page through quiet(), settle()'s reader, until every tracked
+   fetch out is a source's: every static table's first attempt and the first alerts poll answered and
+   read by the code that started them. On the page, not on this mock, for clock.js's (c): a fulfilled
+   route says nothing about whether the page has applied what it received. "Nothing else in flight" and
+   not "the tables loaded", because a table that answers 503 (smoke 12, 15, 23 and 25; markers A2c and
+   A2j) is applied too, its loader asleep on its retry, so those specs still get their rows, with the
+   table out.
+
+   ONE WAIT, SO THE FIRST ANSWERS GO TOGETHER. The six requests reach this mock one by one, and a first
+   draft gave each its own wait: then a source released early could start a fetch in its apply (a
+   stamped reload, as reload R2r's NJ Transit answer does, its table held on a gate) that the sources
+   still waiting would wait on for ever (the branch's review round; clock.spec.js K2g forces it). So the
+   first of them starts the document's wait, every first answer awaits it, and one that reaches the
+   mock after it has ended goes at once. After a source's first answer this never waits on that source
+   again in that document.
+
+   A DOCUMENT IS A MAIN-FRAME NAVIGATION WITH A REQUEST (a reload, a second goto), which starts a new
+   order. Playwright's framenavigated also fires for a same-document navigation, and the app makes one:
+   its skip link, `<a href="#stations-panel">`, which stations A1a and mobile A6h press (the review round
+   again). A same-document navigation sends no request, so a framenavigated with no main-frame
+   navigation request since the last document is not a new one (clock.spec.js K2h).
+
    The alerts poll is not a source and is never held. Buses are held with the rest, though no table
    shapes a bus mark at boot, so the rule has no exception to remember.
 
    THE SWITCH. ctx.bootOrder = false, set before page.goto, leaves the order to the machine, as it was
-   before this. Only for a spec whose subject is a non-source fetch held out at boot on purpose (a latch
-   on a table or on the alerts): under the order its rows would wait on that fetch for ever. Every use
-   carries a comment that says why (tests/clockdiscipline.test.js holds that).
+   before this, for every system. Only for a spec whose subject is a non-source fetch held out at boot on
+   purpose (a latch on a table or on the alerts): under the order its rows would wait on that fetch for
+   ever. Every use carries a comment that says why (tests/clockdiscipline.test.js holds that). A spec
+   that needs ONE table out while every other system keeps the order holds that table's request in a
+   deck instead, a wrapper of window.fetch the tracker never sees (rowsfirst.spec.js says why).
 
-   A WAIT THAT NEVER ENDS IS FINDABLE. quiet() records it in the page, lastWait with the source's key
-   in `order`; ctx.order records it here (`held`, each source's first answer waiting, from when); and a
-   page that closes with one still held, which is how a test that timed out on it ends, writes to the
-   test's stderr which answers it held and which requests this mock had not answered then. */
+   A WAIT THAT NEVER ENDS IS FINDABLE. quiet() records it in the page, lastWait with the key of the
+   source whose request started the wait in `order`; ctx.order records it here (`held`, each source's
+   first answer waiting, from when); and a page that closes with one still held, which is how a test
+   that timed out on it ends, writes to the test's stderr which answers it held and which requests this
+   mock had not answered then. Not when the runner closes the page at the end of a test that PASSED
+   ("Test ended."): a passing test may end before its page's first rows land, and a report there would
+   send a reader after a failure that is not there. */
 const SOURCE_KEYS = ["buses", "subways", "railroads", "path", "ferry", "njt"];
 
 // A 1x1 transparent PNG. The basemap tile layer would otherwise reach out to
@@ -105,17 +124,34 @@ async function installMocks(page) {
   const ctx = {
     counts: {}, overrides: {}, leaks: [], stamps: {}, rows: {}, alertStamps: {}, tables: {}, rowsTables: {},
     holdsRows: true, urls: {},
-    // The boot order (above): the switch, and its record. `document` counts main-frame navigations;
-    // `asked` is the sources whose first request in this document has arrived; `held` maps a source to
-    // the real time its first answer began to wait; `unanswered` counts, per key, requests this mock has
-    // received and not yet answered, for the report a page that closes mid-wait writes.
+    // The boot order (above): the switch, and its record. `document` counts the page's documents;
+    // `asked` is the sources whose first request in this document has arrived; `release` is this
+    // document's one wait, started by the first of them; `held` maps a source to the real time its first
+    // answer began to wait; `unanswered` counts, per key, requests this mock has received and not yet
+    // answered, for the report a page that closes mid-wait writes.
     bootOrder: true,
-    order: { document: 0, asked: new Set(), held: new Map(), unanswered: {} },
+    order: { document: 0, asked: new Set(), release: null, held: new Map(), unanswered: {} },
   };
+  // A new document: a main-frame navigation REQUEST, then its commit. A same-document navigation (the
+  // skip link's fragment) commits with no request, so it is not one. Each event arrives in the order the
+  // browser sent it, so a request of the old document reaches its route handler before the commit.
+  let navigating = false;
+  page.on("request", (request) => {
+    if (!request.isNavigationRequest()) return;
+    let frame = null;
+    try {
+      frame = request.frame(); // throws for a service worker's request, which has no frame
+    } catch {
+      return;
+    }
+    if (frame === page.mainFrame()) navigating = true;
+  });
   page.on("framenavigated", (frame) => {
-    if (frame !== page.mainFrame()) return;
+    if (frame !== page.mainFrame() || !navigating) return;
+    navigating = false;
     ctx.order.document += 1;
     ctx.order.asked.clear();
+    ctx.order.release = null;
   });
   // The fetch tracker clock.js settles on (see its header). Here because every hermetic page in
   // the suite comes through here before its first navigation, and an init script registered
@@ -163,17 +199,27 @@ async function installMocks(page) {
         `A spec that holds a table or the alerts out at boot on purpose sets ctx.bootOrder = false before page.goto, with a comment saying why.\n`,
     );
   };
-  // The boot order's wait (the header). True once the answer may go; false where it may not: its page
-  // closed (the test is over), or the wait, which survives a navigation, ended on another document,
-  // whose navigation took the held request with it.
+  // The runner closing the page at the end of a test that passed (the header: no report then).
+  const endedPassing = (err) => {
+    if (!/Test ended\.$/.test(String(err && err.message))) return false;
+    try {
+      return require("@playwright/test").test.info().status === "passed";
+    } catch {
+      return false;
+    }
+  };
+  // The boot order's wait (the header): this document's one wait, which the first source to ask starts.
+  // True once the answer may go; false where it may not: its page closed (the test is over), or the
+  // wait, which survives a navigation, ended on another document, whose navigation took the held
+  // request with it.
   const ordered = async (key) => {
     const document = ctx.order.document;
     ctx.order.held.set(key, Date.now());
     try {
-      await settleSources(page, key);
+      await (ctx.order.release ??= settleSources(page, key));
     } catch (err) {
       if (!page.isClosed() && !/has been closed/.test(String(err && err.message))) throw err;
-      reportHeld();
+      if (!endedPassing(err)) reportHeld();
       return false;
     }
     ctx.order.held.delete(key);

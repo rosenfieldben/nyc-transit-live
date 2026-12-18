@@ -526,10 +526,13 @@ test("de-flake: no spec re-derives what settle() knows; the fetch tracker is clo
    lexer: a use written any other way (true, a computed key, a string naming it) is listed, not passed. */
 const MOCK = join("tests", "e2e", "mock.js");
 function orderUses(text) {
-  const { code, strings } = lex(text);
+  const { code, strings, regexes } = lex(text);
   const lines = text.split("\n");
   const at = (index) => code.slice(0, index).split("\n").length;
-  const calls = [...code.matchAll(/\bsettleSources\b/g)].filter((m) => !/^\s*[,}]/.test(code.slice(m.index + m[0].length)));
+  // EVERY reach of settleSources counts, in a call, a list of names, an alias or a reference passed on
+  // (the review round passed it to a helper, through an array and through an object, and the first draft,
+  // which counted calls alone, saw none of them): no spec has a reason to name it at all.
+  const calls = [...code.matchAll(/\bsettleSources\b/g)];
   const switches = [...code.matchAll(/\bbootOrder\b/g)].map((m) => {
     const line = at(m.index);
     const above = (lines[line - 2] || "").trim();
@@ -539,7 +542,7 @@ function orderUses(text) {
       commented: above.startsWith("//") || above.startsWith("*") || above.endsWith("*/"),
     };
   });
-  const named = strings.map(cook).filter((s) => /^\s*(?:bootOrder|settleSources)\s*$/.test(s));
+  const named = [...strings.map(cook), ...regexes].filter((s) => /^\s*(?:bootOrder|settleSources)\s*$/.test(s));
   return { calls: calls.map((m) => at(m.index)), switches, named };
 }
 
@@ -548,7 +551,7 @@ test("de-flake: the boot order is mock.js's, and every use of its switch says wh
   let switched = 0;
   for (const { name, text } of files) {
     const { calls, switches, named } = orderUses(text);
-    if (name !== MOCK) for (const line of calls) bad.push(`${name}:${line}: settleSources is mock.js's boot order's wait`);
+    if (name !== MOCK) for (const line of calls) bad.push(`${name}:${line}: settleSources is mock.js's boot order's wait, and no spec names it`);
     for (const value of named) bad.push(`${name}: a string naming "${value}"`);
     if (name === MOCK) continue;
     for (const use of switches) {
@@ -568,7 +571,13 @@ test("de-flake: the boot order is mock.js's, and every use of its switch says wh
   assert.deepEqual(read("// why\nctx.bootOrder = true;").switches, [{ line: 2, off: false, commented: true }]);
   assert.deepEqual(read('ctx["bootOrder"] = false;').named, ["bootOrder"]);
   assert.deepEqual(read("await settleSources(page, \"buses\");").calls, [1]);
-  assert.deepEqual(read("const { settle, settleSources } = require(\"./clock\");").calls, []);
+  assert.deepEqual(read("const { settle, settleSources } = require(\"./clock\");").calls, [1]);
+  assert.deepEqual(read("retry(settleSources, page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("[settleSources, settle][0](page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("const w = { a: settleSources }; w.a(page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("ctx[/bootOrder/.source] = false;").named, ["bootOrder"]);
+  // quiet() itself is not exported, so a spec cannot wait on it with an order of its own.
+  assert.equal(require("./e2e/clock.js").quiet, undefined, "clock.js exports quiet() again: a spec could run a second boot order through it");
 });
 
 test("de-flake: the app's source the pins read is every script it loads, and every script under frontend/", () => {

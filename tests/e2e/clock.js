@@ -146,7 +146,8 @@ function quiet(held) {
   // and a number of tracked fetches that must be out. Quiet is then "exactly that is out, and
   // nothing else". settle() passes nothing, which is everything idle and no fetch out.
   // settleSources() (below, mock.js's boot order) passes { order: "<source key>" }: any source may be
-  // out, none must be, and every tracked fetch out is a source's. The key is only for the record.
+  // out, none must be, and every tracked fetch out is a source's. The key does not change the
+  // condition: it is checked as a source and written into the record.
   const want = held || { sources: [], fetches: 0 };
   const tracker = window.__fetchTracker;
   if (!tracker) {
@@ -161,7 +162,7 @@ function quiet(held) {
   const order = typeof want.order === "string";
   for (const name of order ? [want.order] : want.sources) {
     if (!Object.prototype.hasOwnProperty.call(sources, name)) {
-      throw new Error(`clock.js: settleHolding: "${name}" is not a source (${Object.keys(sources).join(", ")})`);
+      throw new Error(`clock.js: ${order ? "settleSources" : "settleHolding"}: "${name}" is not a source (${Object.keys(sources).join(", ")})`);
     }
   }
   const out = Object.keys(sources).filter((name) => sources[name].inFlight);
@@ -218,17 +219,17 @@ async function settleHolding(page, held) {
 }
 
 /* THE BOOT ORDER'S WAIT, AND ONLY tests/e2e/mock.js CALLS IT (tests/clockdiscipline.test.js holds
-   that). mock.js answers a source's first request in a document only once this returns: when every
-   tracked fetch the page has out is a source's, so the static tables the boot started (and the
+   that). mock.js starts one per document and answers the sources' first requests in that document
+   together once it returns: when every tracked fetch the page has out is a source's, so the static tables the boot started (and the
    alerts poll) have each been answered and read by the code that started them, and applied, as
    settle() means it. It waits on the page and not on the mock for (c)'s reason: a fulfilled static
    route says nothing about whether the page has applied the table. A table that answered 503 is
    applied too (its loader is asleep on its retry's timer, which a paused clock does not fire), so
    the rows land with the table out, the world the cold-start specs are about.
 
-   `source` is the source key whose first answer waits; it is checked as a source (a misspelt one
-   fails the wait at once) and written into lastWait's record, so a wait that never ends says whose
-   it was. No timeout of its own: like settle(), it is bounded by the test's. */
+   `source` is the key of the source whose first request started the wait; it is checked as a source
+   (a misspelt one fails the wait at once) and written into lastWait's record, so a wait that never
+   ends says whose it was. No timeout of its own: like settle(), it is bounded by the test's. */
 async function settleSources(page, source) {
   if (typeof source !== "string") throw new Error(`clock.js: settleSources: a source key, got ${source}`);
   await page.waitForFunction(quiet, { order: source });
@@ -381,4 +382,6 @@ function rawClock(page, id) {
   return { runFor: once("runFor"), fastForward: once("fastForward") };
 }
 
-module.exports = { STEP_MS, RAW_CLOCK, BODY_READS, instrument, settle, settleHolding, settleSources, advance, jump, rawClock, freeze, fixTime, trackFetches, quiet };
+// quiet() is not exported: settle(), settleHolding() and settleSources() are its only callers, so a spec
+// cannot wait on it with a want of its own (a second boot order, the branch's review round).
+module.exports = { STEP_MS, RAW_CLOCK, BODY_READS, instrument, settle, settleHolding, settleSources, advance, jump, rawClock, freeze, fixTime, trackFetches };

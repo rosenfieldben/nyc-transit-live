@@ -504,14 +504,80 @@ const APP_FILES = [...INDEX_HTML.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)]
   .map((src) => join(ROOT, "frontend", src));
 
 test("de-flake: no spec re-derives what settle() knows; the fetch tracker is clock.js's", () => {
-  // quiet() is the one reader of "what is in flight": settle() and settleHolding() wait on it. Four
-  // specs once wrote its condition out by hand (the second round), each a copy nothing tied to it, so
-  // the tracker's record is read only by clock.js and by clock.js's own spec, which pins it.
+  // quiet() is the one reader of "what is in flight": settle(), settleHolding() and the boot order's
+  // settleSources() wait on it. Four specs once wrote its condition out by hand (the second round),
+  // each a copy nothing tied to it, so the tracker's record is read only by clock.js and by clock.js's
+  // own spec, which pins it; the boot order's first draft read it from mock.js, and failed here.
   const readers = files
     .filter(({ name }) => name !== join("tests", "e2e", "clock.spec.js"))
     .filter(({ text }) => readsTracker(text))
     .map(({ name }) => name);
-  assert.deepEqual(readers, [], "wait through settle() or settleHolding() (tests/e2e/clock.js) instead of reading window.__fetchTracker");
+  assert.deepEqual(
+    readers,
+    [],
+    "wait through settle() or settleHolding() (tests/e2e/clock.js) instead of reading window.__fetchTracker; the boot order's wait is settleSources(), and mock.js's",
+  );
+});
+
+/* THE BOOT ORDER IS mock.js's (its header): one place holds a source's first answer, through clock.js's
+   settleSources(), and a spec that calls it is a second order nothing ties to the first. And its one
+   switch, ctx.bootOrder = false, is for a spec whose subject is a non-source fetch held out at boot on
+   purpose, so every use says why on the line above it, where a reviewer reads it. Read through the
+   lexer: a use written any other way (true, a computed key, a string naming it) is listed, not passed. */
+const MOCK = join("tests", "e2e", "mock.js");
+function orderUses(text) {
+  const { code, strings, regexes } = lex(text);
+  const lines = text.split("\n");
+  const at = (index) => code.slice(0, index).split("\n").length;
+  // EVERY reach of settleSources counts, in a call, a list of names, an alias or a reference passed on
+  // (the review round passed it to a helper, through an array and through an object, and the first draft,
+  // which counted calls alone, saw none of them): no spec has a reason to name it at all.
+  const calls = [...code.matchAll(/\bsettleSources\b/g)];
+  const switches = [...code.matchAll(/\bbootOrder\b/g)].map((m) => {
+    const line = at(m.index);
+    const above = (lines[line - 2] || "").trim();
+    return {
+      line,
+      off: /^\s*=\s*false\s*;/.test(code.slice(m.index + m[0].length)),
+      commented: above.startsWith("//") || above.startsWith("*") || above.endsWith("*/"),
+    };
+  });
+  const named = [...strings.map(cook), ...regexes].filter((s) => /^\s*(?:bootOrder|settleSources)\s*$/.test(s));
+  return { calls: calls.map((m) => at(m.index)), switches, named };
+}
+
+test("de-flake: the boot order is mock.js's, and every use of its switch says why", () => {
+  const bad = [];
+  let switched = 0;
+  for (const { name, text } of files) {
+    const { calls, switches, named } = orderUses(text);
+    if (name !== MOCK) for (const line of calls) bad.push(`${name}:${line}: settleSources is mock.js's boot order's wait, and no spec names it`);
+    for (const value of named) bad.push(`${name}: a string naming "${value}"`);
+    if (name === MOCK) continue;
+    for (const use of switches) {
+      if (!use.off) bad.push(`${name}:${use.line}: bootOrder is switched only as ctx.bootOrder = false;`);
+      else if (!use.commented) bad.push(`${name}:${use.line}: ctx.bootOrder = false with no comment above it saying why`);
+      else switched += 1;
+    }
+  }
+  assert.deepEqual(bad, []);
+  assert.ok(switched > 0, "no spec switches the order off, so this test can no longer see a use (clock.spec.js K2c does)");
+  assert.ok(orderUses(readFileSync(join(ROOT, MOCK), "utf8")).calls.length > 0, "mock.js no longer calls settleSources: the boot order is gone");
+  // The spellings this reads, each as it must be classed.
+  const read = (text) => orderUses(text);
+  assert.deepEqual(read("// why\nctx.bootOrder = false;").switches, [{ line: 2, off: true, commented: true }]);
+  assert.deepEqual(read("ctx.bootOrder = false;").switches, [{ line: 1, off: true, commented: false }]);
+  assert.deepEqual(read("/* why */\nc.bootOrder = false;").switches, [{ line: 2, off: true, commented: true }]);
+  assert.deepEqual(read("// why\nctx.bootOrder = true;").switches, [{ line: 2, off: false, commented: true }]);
+  assert.deepEqual(read('ctx["bootOrder"] = false;').named, ["bootOrder"]);
+  assert.deepEqual(read("await settleSources(page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("const { settle, settleSources } = require(\"./clock\");").calls, [1]);
+  assert.deepEqual(read("retry(settleSources, page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("[settleSources, settle][0](page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("const w = { a: settleSources }; w.a(page, \"buses\");").calls, [1]);
+  assert.deepEqual(read("ctx[/bootOrder/.source] = false;").named, ["bootOrder"]);
+  // quiet() itself is not exported, so a spec cannot wait on it with an order of its own.
+  assert.equal(require("./e2e/clock.js").quiet, undefined, "clock.js exports quiet() again: a spec could run a second boot order through it");
 });
 
 test("de-flake: the app's source the pins read is every script it loads, and every script under frontend/", () => {

@@ -10,18 +10,21 @@
    ctx.bootOrder = false and the routes answer on a latch; with every railroad routes answer held back
    1000 ms, four of the six failed, because the switch leaves EVERY system's first rows to the machine, so
    in that page the railroad's rows beat their table too, and the railroad's marks differed from the
-   default boot's at the first three moments of B1b, B1c, B1d and B1f. That is the class this branch
-   removes, inside its own tests. A deck is a wrapper of window.fetch that holds one call without passing
-   it on (stations.spec.js A1u's, busroute.spec.js A7i's), so the fetch tracker never sees it and the order,
-   which waits for every TRACKED fetch out to be a source's, delivers every system's first rows after every
-   other table and the alerts, as in the default boot, and the one held table's system ahead of it. Nothing
-   here moves the clock while the deck holds its call, so no deadline is near it (clock.js's header).
+   default boot's in B1b, B1c, B1d and B1f. That is the class this branch removes, inside its own tests. A
+   deck is a wrapper of window.fetch that holds a call unanswered until the spec releases it and then hands
+   it to the tracked fetch (stations.spec.js A1u's and busroute.spec.js A7i's decks answer theirs
+   themselves), so the fetch tracker does not see it while it is held, and the order, which waits for every
+   TRACKED fetch out to be a source's, delivers every system's first rows after every other table and the
+   alerts, as in the default boot, and the one held table's system ahead of it. Nothing here moves the clock
+   while the deck holds its call, so no deadline is near it (clock.js's header).
 
-   EACH TEST READS THE MARKS AT SIX MOMENTS and holds them to a default boot's at the same moments, booted in
-   a context of its own with the order in place, so "differs" and "the same" are measured against the page
-   and not against a literal: rows drawn with the table still out; the table loaded, the clock not moved; one
-   second later; after one poll; after two; after three. And each pins the fallback look itself at the first
-   moment (the id where the name goes, the fallback colour), so two pages that are equally wrong cannot pass.
+   B1a TO B1d AND B1f READ THE MARKS AT SIX MOMENTS and hold them to a default boot's at the same moments,
+   booted in a context of its own with the order in place, so "differs" and "the same" are measured against
+   the page and not against a literal: rows drawn with the table still out; the table loaded, the clock not
+   moved; one second later; after one poll; after two; after three. B1e reads the railroad tags at its own
+   moments, against run 840's Received markup, a literal on purpose. And B1a to B1d each pin the fallback look
+   itself at the first moment (the route's id, or the ferry's "Unassigned route", where the name goes, and the
+   fallback colour), so two pages that are equally wrong cannot pass.
 
    WHAT IS ALREADY PINNED ELSEWHERE, from a 503 rather than a held answer, and not pinned twice here:
    markers.spec.js A2c, that a PATH train's NAME moves to the table's on a poll after the table lands

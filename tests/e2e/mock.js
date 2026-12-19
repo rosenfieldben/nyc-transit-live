@@ -26,8 +26,8 @@ const { instrument, settleSources } = require("./clock");
    read the fallback whenever a vehicle's first answer won the race against its routes table: the flake
    list's routes-loader row (docs/reviews/map-redesign-rounds.md): four tests red in CI in seven days,
    pins P1h, families D4a, reload R3g and pins P6b, each recorded there.
-   Here and not in each spec, because twenty-five helpers boot a page, each its own way, and every one
-   comes through installMocks, which is why the fetch tracker is installed here too.
+   Here and not in each spec, because every helper that boots a page (twenty-five when this branch began),
+   each its own way, comes through installMocks, which is why the fetch tracker is installed here too.
 
    WHAT. The six sources are the keys of the page's `sources` (frontend/map.js): SOURCE_KEYS. The
    first request of each in a document waits on ONE wait per document, settleSources()
@@ -36,7 +36,7 @@ const { instrument, settleSources } = require("./clock");
    read by the code that started them. On the page, not on this mock, for clock.js's (c): a fulfilled
    route says nothing about whether the page has applied what it received. "Nothing else in flight" and
    not "the tables loaded", because a table that answers 503 (smoke 12, 15, 23 and 25; markers A2c and
-   A2j) is applied too, its loader asleep on its retry, so those specs still get their rows, with the
+   A2j; clock.spec.js K2d pins it) is applied too, its loader asleep on its retry, so those specs still get their rows, with the
    table out.
 
    ONE WAIT, SO THE FIRST ANSWERS GO TOGETHER. The six requests reach this mock one by one, and a first
@@ -61,7 +61,8 @@ const { instrument, settleSources } = require("./clock");
    purpose (a latch on a table or on the alerts): under the order its rows would wait on that fetch for
    ever. Every use carries a comment that says why (tests/clockdiscipline.test.js holds that). A spec
    that needs ONE table out while every other system keeps the order holds that table's request in a
-   deck instead, a wrapper of window.fetch the tracker never sees (rowsfirst.spec.js says why).
+   deck instead, a wrapper of window.fetch that keeps the request from the tracker until the spec releases
+   it (rowsfirst.spec.js says why).
 
    A WAIT THAT NEVER ENDS IS FINDABLE. quiet() records it in the page, lastWait with the key of the
    source whose request started the wait in `order`; ctx.order records it here (`held`, each source's

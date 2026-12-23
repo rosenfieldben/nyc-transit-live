@@ -16,9 +16,11 @@ import types
 import zipfile
 from pathlib import Path
 
+import held_generations
 import httpx
 import njt_generations
 import pytest
+from held_generations import held, hold
 
 import bus_static
 import feeds
@@ -498,7 +500,10 @@ async def test_status_reports_path_static(client, status_env):
     # total failure), so its warmup state must be visible in the operational
     # snapshot alongside subway_static and railroad_static. Railroad joins it there
     # only when EVERY system came back empty (R3); a partial load still reaches ready.
-    app_module.app.state.path_static_status = "failed"
+    hold(
+        app_module.app.state,
+        path_static_status="failed",
+    )
     res = await client.get("/api/status")
     assert res.status_code == 200
     assert res.json()["path_static"] == "failed"
@@ -507,7 +512,10 @@ async def test_status_reports_path_static(client, status_env):
 async def test_status_reports_ferry_static(client, status_env):
     # NYC Ferry is a single-system static group like PATH, so its warmup state
     # is likewise reported in the snapshot.
-    app_module.app.state.ferry_static_status = "ready"
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+    )
     res = await client.get("/api/status")
     assert res.status_code == 200
     assert res.json()["ferry_static"] == "ready"
@@ -558,7 +566,10 @@ async def test_subway_refresh_error_never_records_url(client, cache, monkeypatch
         )
 
     monkeypatch.setattr(app_module, "fetch_subway_trains", boom)
-    app_module.app.state.subway_stops = {"101N": {}}
+    hold(
+        app_module.app.state,
+        subway_stops={"101N": {}},
+    )
     await app_module._refresh_subways(app_module.app, client=None)
 
     detail = cache["subways"]["error"]["detail"]
@@ -573,7 +584,10 @@ async def test_subway_refresh_records_partial_feed_health(client, cache, monkeyp
         return TRAINS, {}, 996.0, ["BDFM"], {"ACE": TRAINS}, {"ACE": {}}, {"ACE": 996.0}
 
     monkeypatch.setattr(app_module, "fetch_subway_trains", partial)
-    app_module.app.state.subway_stops = {"101N": {}}
+    hold(
+        app_module.app.state,
+        subway_stops={"101N": {}},
+    )
     await app_module._refresh_subways(app_module.app, client=None)
 
     assert cache["subways"]["error"] is None
@@ -591,7 +605,10 @@ async def test_subway_refresh_records_full_feed_health(client, cache, monkeypatc
         return TRAINS, {}, 996.0, [], {"ACE": TRAINS}, {"ACE": {}}, {"ACE": 996.0}
 
     monkeypatch.setattr(app_module, "fetch_subway_trains", full)
-    app_module.app.state.subway_stops = {"101N": {}}
+    hold(
+        app_module.app.state,
+        subway_stops={"101N": {}},
+    )
     await app_module._refresh_subways(app_module.app, client=None)
 
     total = len(feeds.SUBWAY_FEED_URLS)
@@ -607,7 +624,10 @@ async def test_subway_refresh_total_failure_marks_all_feeds_failed(client, cache
         raise RuntimeError("All subway feeds failed: every group timed out")
 
     monkeypatch.setattr(app_module, "fetch_subway_trains", boom)
-    app_module.app.state.subway_stops = {"101N": {}}
+    hold(
+        app_module.app.state,
+        subway_stops={"101N": {}},
+    )
     await app_module._refresh_subways(app_module.app, client=None)
 
     total = len(feeds.SUBWAY_FEED_URLS)
@@ -624,12 +644,15 @@ async def test_subway_refresh_total_failure_marks_all_feeds_failed(client, cache
 def subway_state(cache):
     """Prime the station list and arrivals index without running the lifespan.
     The static group is marked ready (the warmup task would have set it)."""
-    app_module.app.state.subway_static_status = "ready"
-    app_module.app.state.subway_stations = {
-        "A01": {"name": "Alpha", "lat": 40.7, "lon": -74.0},
-    }
-    app_module.app.state.subway_station_routes = {"A01": ["1", "2"]}  # H5
-    app_module.app.state.subway_station_complexes = {"A01": "A01"}  # a complex of one
+    hold(
+        app_module.app.state,
+        subway_static_status="ready",
+        subway_stations={
+            "A01": {"name": "Alpha", "lat": 40.7, "lon": -74.0},
+        },
+        subway_station_routes={"A01": ["1", "2"]},  # H5
+        subway_station_complexes={"A01": "A01"},  # a complex of one
+    )
     app_module.app.state.subway_arrivals = {
         "A01": {"Northbound": [{"route_id": "1", "trip_id": "t1", "arrival": 1000.0}]}
     }
@@ -656,7 +679,10 @@ async def test_subway_stops_lists_stations(client, subway_state):
 async def test_subway_stops_routes_default_empty_when_index_absent(client, subway_state):
     # A ready static group whose routes-per-station index failed to build still
     # serves markers; the routes field just comes back empty, never missing.
-    app_module.app.state.subway_station_routes = {}
+    hold(
+        app_module.app.state,
+        subway_station_routes={},
+    )
     res = await client.get("/api/subway-stops")
     assert res.json() == [
         {"id": "A01", "name": "Alpha", "lat": 40.7, "lon": -74.0, "routes": [], "complex_id": "A01"}
@@ -669,7 +695,10 @@ async def test_subway_stops_complex_id_is_none_when_no_index_is_loaded(client, s
     has made it. The frontend keeps the two apart as well (a complex of one takes the
     complex rule, a missing complex_id takes F9's per-stop answer), which is why the wire
     must, and an operator reading the payload can tell which it is."""
-    app_module.app.state.subway_station_complexes = {}
+    hold(
+        app_module.app.state,
+        subway_station_complexes={},
+    )
     res = await client.get("/api/subway-stops")
     assert [row["complex_id"] for row in res.json()] == [None]
 
@@ -679,10 +708,13 @@ async def test_subway_stops_serves_every_stop_of_a_complex_under_one_id(client, 
     what lets the frontend union their trunks. The station order is the stations dict's,
     untouched by the join."""
     ids = ["127", "725", "902", "A27", "R16"]
-    app_module.app.state.subway_stations = {
-        sid: {"name": "Times Sq-42 St", "lat": 40.755, "lon": -73.987} for sid in ids
-    }
-    app_module.app.state.subway_station_complexes = {sid: "127" for sid in ids}
+    hold(
+        app_module.app.state,
+        subway_stations={
+            sid: {"name": "Times Sq-42 St", "lat": 40.755, "lon": -73.987} for sid in ids
+        },
+        subway_station_complexes={sid: "127" for sid in ids},
+    )
     res = await client.get("/api/subway-stops")
     assert [(row["id"], row["complex_id"]) for row in res.json()] == [(sid, "127") for sid in ids]
 
@@ -738,16 +770,19 @@ async def test_subway_arrivals_rejects_malformed_station_id(client, subway_state
 def railroad_state(cache):
     """Prime the per-system station lists and arrivals index without the lifespan.
     The static group is marked ready (the warmup task would have set it)."""
-    app_module.app.state.railroad_static_status = "ready"
-    app_module.app.state.railroad_stops = {
-        "LIRR": {"12": {"name": "Jamaica", "lat": 40.7, "lon": -73.8}},
-        "MNR": {"1": {"name": "Grand Central", "lat": 40.75, "lon": -73.97}},
-    }
-    # Routes-per-station index per system (H5), scoped so LIRR/MNR ids never mix.
-    app_module.app.state.railroad_station_routes = {
-        "LIRR": {"12": ["5", "8"]},
-        "MNR": {"1": ["1"]},
-    }
+    hold(
+        app_module.app.state,
+        railroad_static_status="ready",
+        railroad_stops={
+            "LIRR": {"12": {"name": "Jamaica", "lat": 40.7, "lon": -73.8}},
+            "MNR": {"1": {"name": "Grand Central", "lat": 40.75, "lon": -73.97}},
+        },
+        # Routes-per-station index per system (H5), scoped so LIRR/MNR ids never mix.
+        railroad_station_routes={
+            "LIRR": {"12": ["5", "8"]},
+            "MNR": {"1": ["1"]},
+        },
+    )
     app_module.app.state.railroad_arrivals = {
         "LIRR": {
             "12": {
@@ -793,11 +828,14 @@ async def test_railroad_stops_lists_stations_per_system(client, railroad_state):
 
 async def test_railroad_stops_skips_systems_without_static(client, cache):
     # A system whose static failed to load (None) contributes nothing; no crash.
-    app_module.app.state.railroad_static_status = "ready"
-    app_module.app.state.railroad_stops = {
-        "LIRR": {"12": {"name": "Jamaica", "lat": 40.7, "lon": -73.8}},
-        "MNR": None,
-    }
+    hold(
+        app_module.app.state,
+        railroad_static_status="ready",
+        railroad_stops={
+            "LIRR": {"12": {"name": "Jamaica", "lat": 40.7, "lon": -73.8}},
+            "MNR": None,
+        },
+    )
     res = await client.get("/api/railroad-stops")
     assert res.status_code == 200
     assert [s["system"] for s in res.json()] == ["LIRR"]
@@ -893,12 +931,18 @@ def healthz_env(cache, monkeypatch):
     for index in _ARRIVALS_INDEXES:
         monkeypatch.setattr(app_module.app.state, index, {}, raising=False)
     # /healthz reads the subway's served lines (subway-lines-degraded), and tests here
-    # assign the group's status directly, so both are put back after each test.
+    # assign the group's status directly, so both are put back after each test (the lines
+    # with every generation, by _no_njt_generation).
     monkeypatch.setattr(app_module.app.state, "subway_static_status", "loading", raising=False)
-    monkeypatch.setattr(app_module.app.state, "subway_routes", [], raising=False)
     static_shared.reset_archive_status()
     yield cache
     static_shared.reset_archive_status()
+
+
+# What a subway world that polls holds beside its stops, so /healthz has nothing to say of
+# its lines: a group holding stops is `ready` (Release 2, Step 4a), where these worlds used to
+# set the stops and leave the group's status `loading`.
+A_DRAWN_LINE = [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}]
 
 
 def _fresh(entry, age=5.0):
@@ -1006,7 +1050,10 @@ async def test_healthz_gating_reasons_all_appear_as_codes(client, healthz_env, m
     # MonkeyPatch.setattr takes the old value from the target's __dict__, and app.state keeps
     # nothing there (Starlette's State holds it in _state), so both patches would record the
     # name as absent and each undo would delete it, the second raising KeyError.
-    app_module.app.state.subway_static_status = "failed"
+    hold(
+        app_module.app.state,
+        subway_static_status="failed",
+    )
     res = await client.get("/healthz")
     assert res.status_code == 503
     assert res.json()["degraded"] == [
@@ -1144,19 +1191,28 @@ async def test_healthz_carries_subway_lines_degraded_while_no_served_line_draws(
     _fresh(healthz_env["buses"])
     assert (await client.get("/healthz")).json() == {"status": "pass", "degraded": []}
 
-    state.subway_static_status = "ready"
+    hold(
+        state,
+        subway_static_status="ready",
+    )
     res = await client.get("/healthz")
     assert res.status_code == 200, "upstream's broken geometry must never refuse a deploy"
     assert res.json() == {"status": "pass", "degraded": [models.HEALTH_SUBWAY_LINES_DEGRADED]}
     assert models.HEALTH_SUBWAY_LINES_DEGRADED not in models.HEALTH_GATING_CODES
 
-    state.subway_routes = [{"route": "1", "polylines": [[[40.7, -74.0]]]}]
+    hold(
+        state,
+        subway_routes=[{"route": "1", "polylines": [[[40.7, -74.0]]]}],
+    )
     assert (await client.get("/healthz")).json()["degraded"] == [
         models.HEALTH_SUBWAY_LINES_DEGRADED
     ], "a one-point polyline draws nothing"
 
     static_shared._record("subway", promoted=True, degraded={"shapes.txt": "an EMFILE"})
-    state.subway_routes = [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}]
+    hold(
+        state,
+        subway_routes=[{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}],
+    )
     assert (await client.get("/healthz")).json() == {"status": "pass", "degraded": []}
 
 
@@ -1313,11 +1369,10 @@ async def test_healthz_qualified_observations_are_not_stale_content(
     being a code of its own."""
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(app_module.time, "time", lambda: clock["now"])
-    monkeypatch.setattr(
+    hold(
         app_module.app.state,
-        "subway_stops",
-        {"127N": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}},
-        raising=False,
+        subway_stops={"127N": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}},
+        subway_routes=A_DRAWN_LINE,
     )
 
     # Every row is due long after the walk, so none expires inside it.
@@ -1390,11 +1445,10 @@ async def test_healthz_names_a_dropped_group_on_every_poll_of_its_outage(
     outage_polls = int(outage_s // poll_s) + 1
     clock = {"now": 3_000_000.0}
     monkeypatch.setattr(app_module.time, "time", lambda: clock["now"])
-    monkeypatch.setattr(
+    hold(
         app_module.app.state,
-        "subway_stops",
-        {"127N": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}},
-        raising=False,
+        subway_stops={"127N": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}},
+        subway_routes=A_DRAWN_LINE,
     )
 
     async def poll(groups, failed):
@@ -1483,7 +1537,7 @@ async def test_healthz_reports_the_f03_world_as_qualified_observations(
     clock = {"now": now}
     monkeypatch.setattr(app_module.time, "time", lambda: clock["now"])
     stops = json.loads((_FIXTURES / "subway_1_7_s_stops.json").read_text())
-    monkeypatch.setattr(app_module.app.state, "subway_stops", stops, raising=False)
+    hold(app_module.app.state, subway_stops=stops, subway_routes=A_DRAWN_LINE)
     raw = (_FIXTURES / "subway_1_7_s.pb").read_bytes()
     stale_bytes = _shift_capture(raw, now, _STALE_LAG_S)
     fresh_bytes = _shift_capture(raw, now, 5.0)
@@ -1557,27 +1611,30 @@ async def test_static_revalidation_is_a_cheap_304(client):
 
 
 async def test_railroad_routes_endpoint_flattens_and_caches(client):
-    app_module.app.state.railroad_static_status = "ready"
-    app_module.app.state.railroad_routes = {
-        "LIRR": [
-            {
-                "route": "5",
-                "name": "Montauk Branch",
-                "color": "00B2A9",
-                "text_color": "121212",
-                "polylines": [[[40.7, -74.0], [40.71, -74.01]]],
-            }
-        ],
-        "MNR": [
-            {
-                "route": "9",
-                "name": None,
-                "color": None,
-                "text_color": None,
-                "polylines": [[[41.0, -73.0], [41.1, -73.1]]],
-            }
-        ],
-    }
+    hold(
+        app_module.app.state,
+        railroad_static_status="ready",
+        railroad_routes={
+            "LIRR": [
+                {
+                    "route": "5",
+                    "name": "Montauk Branch",
+                    "color": "00B2A9",
+                    "text_color": "121212",
+                    "polylines": [[[40.7, -74.0], [40.71, -74.01]]],
+                }
+            ],
+            "MNR": [
+                {
+                    "route": "9",
+                    "name": None,
+                    "color": None,
+                    "text_color": None,
+                    "polylines": [[[41.0, -73.0], [41.1, -73.1]]],
+                }
+            ],
+        },
+    )
     res = await client.get("/api/railroad-routes")
     assert res.status_code == 200
     assert res.json() == [
@@ -1606,41 +1663,44 @@ async def test_railroad_routes_endpoint_serves_both_colours_per_system_and_route
     # exists to preserve: LIRR and MNR both have a route "1" and they are different
     # lines with different colours. A flattening that dropped `system`, or one that
     # looked a colour up by route_id alone, would answer one of these twice.
-    app_module.app.state.railroad_static_status = "ready"
-    app_module.app.state.railroad_routes = {
-        "LIRR": [
-            {
-                "route": "1",
-                "name": "Babylon Branch",
-                "color": "00985F",  # LIRR 1 is green
-                "text_color": "FFFFFF",
-                "polylines": [[[40.7, -74.0], [40.71, -74.01]]],
-            },
-            {
-                "route": "11",
-                "name": "Belmont Park",
-                "color": None,  # a blank column stays null, never a fallback colour
-                "text_color": "FFFFFF",
-                "polylines": [[[40.72, -74.02], [40.73, -74.03]]],
-            },
-        ],
-        "MNR": [
-            {
-                "route": "1",
-                "name": "Hudson",
-                "color": "009B3A",  # MNR 1 is a DIFFERENT green, same route id
-                "text_color": "FFFFFF",
-                "polylines": [[[41.0, -73.0], [41.1, -73.1]]],
-            },
-            {
-                "route": "4",
-                "name": "New Canaan",
-                "color": "EE0034",  # the shared New Haven red
-                "text_color": "FFFFFF",
-                "polylines": [[[41.2, -73.2], [41.3, -73.3]]],
-            },
-        ],
-    }
+    hold(
+        app_module.app.state,
+        railroad_static_status="ready",
+        railroad_routes={
+            "LIRR": [
+                {
+                    "route": "1",
+                    "name": "Babylon Branch",
+                    "color": "00985F",  # LIRR 1 is green
+                    "text_color": "FFFFFF",
+                    "polylines": [[[40.7, -74.0], [40.71, -74.01]]],
+                },
+                {
+                    "route": "11",
+                    "name": "Belmont Park",
+                    "color": None,  # a blank column stays null, never a fallback colour
+                    "text_color": "FFFFFF",
+                    "polylines": [[[40.72, -74.02], [40.73, -74.03]]],
+                },
+            ],
+            "MNR": [
+                {
+                    "route": "1",
+                    "name": "Hudson",
+                    "color": "009B3A",  # MNR 1 is a DIFFERENT green, same route id
+                    "text_color": "FFFFFF",
+                    "polylines": [[[41.0, -73.0], [41.1, -73.1]]],
+                },
+                {
+                    "route": "4",
+                    "name": "New Canaan",
+                    "color": "EE0034",  # the shared New Haven red
+                    "text_color": "FFFFFF",
+                    "polylines": [[[41.2, -73.2], [41.3, -73.3]]],
+                },
+            ],
+        },
+    )
     res = await client.get("/api/railroad-routes")
     assert res.status_code == 200
     served = {(e["system"], e["route"]): (e["color"], e["text_color"]) for e in res.json()}
@@ -1696,17 +1756,23 @@ PATH_STATIC_DATA = {
 
 
 async def test_path_stops_503_while_loading(client):
-    app_module.app.state.path_static_status = "loading"
+    hold(
+        app_module.app.state,
+        path_static_status="loading",
+    )
     res = await client.get("/api/path-stops")
     assert res.status_code == 503
     assert "loading" in res.json()["detail"].lower()
 
 
 async def test_path_stops_served_with_max_age_when_ready(client):
-    app_module.app.state.path_static_status = "ready"
-    app_module.app.state.path_stops = PATH_STOPS
-    # Routes-per-station index (H5): Newark serves 862 + the Harrison shuttle.
-    app_module.app.state.path_station_routes = {"26733": ["74320", "862"], "26734": ["862"]}
+    hold(
+        app_module.app.state,
+        path_static_status="ready",
+        path_stops=PATH_STOPS,
+        # Routes-per-station index (H5): Newark serves 862 + the Harrison shuttle.
+        path_station_routes={"26733": ["74320", "862"], "26734": ["862"]},
+    )
     res = await client.get("/api/path-stops")
     assert res.status_code == 200
     assert res.json() == [
@@ -1717,9 +1783,12 @@ async def test_path_stops_served_with_max_age_when_ready(client):
 
 
 async def test_path_stops_routes_default_empty_when_index_absent(client):
-    app_module.app.state.path_static_status = "ready"
-    app_module.app.state.path_stops = PATH_STOPS
-    app_module.app.state.path_station_routes = {}
+    hold(
+        app_module.app.state,
+        path_static_status="ready",
+        path_stops=PATH_STOPS,
+        path_station_routes={},
+    )
     res = await client.get("/api/path-stops")
     assert res.json() == [{**s, "routes": []} for s in PATH_STOPS.values()]
 
@@ -1727,8 +1796,11 @@ async def test_path_stops_routes_default_empty_when_index_absent(client):
 async def test_path_stops_no_cache_empty_when_failed(client):
     # A failed (retrying) load serves [] under no-cache even if stale state is
     # present, so an empty 200 always means "ask again later", never success.
-    app_module.app.state.path_static_status = "failed"
-    app_module.app.state.path_stops = PATH_STOPS
+    hold(
+        app_module.app.state,
+        path_static_status="failed",
+        path_stops=PATH_STOPS,
+    )
     res = await client.get("/api/path-stops")
     assert res.status_code == 200
     assert res.json() == []
@@ -1736,15 +1808,21 @@ async def test_path_stops_no_cache_empty_when_failed(client):
 
 
 async def test_path_routes_503_while_loading(client):
-    app_module.app.state.path_static_status = "loading"
+    hold(
+        app_module.app.state,
+        path_static_status="loading",
+    )
     res = await client.get("/api/path-routes")
     assert res.status_code == 503
     assert "loading" in res.json()["detail"].lower()
 
 
 async def test_path_routes_served_with_branding_when_ready(client):
-    app_module.app.state.path_static_status = "ready"
-    app_module.app.state.path_routes = PATH_ROUTES
+    hold(
+        app_module.app.state,
+        path_static_status="ready",
+        path_routes=PATH_ROUTES,
+    )
     res = await client.get("/api/path-routes")
     assert res.status_code == 200
     assert res.json() == PATH_ROUTES  # id/name/color/text_color/shape verbatim
@@ -1752,8 +1830,11 @@ async def test_path_routes_served_with_branding_when_ready(client):
 
 
 async def test_path_routes_no_cache_empty_when_failed(client):
-    app_module.app.state.path_static_status = "failed"
-    app_module.app.state.path_routes = PATH_ROUTES
+    hold(
+        app_module.app.state,
+        path_static_status="failed",
+        path_routes=PATH_ROUTES,
+    )
     res = await client.get("/api/path-routes")
     assert res.status_code == 200
     assert res.json() == []
@@ -1767,8 +1848,11 @@ async def test_path_routes_ready_but_empty_is_no_cache(client):
     # max-age, so a browser does not pin empty geometry for an hour ("empty 200
     # means ask again later"). Distinct from the failed case above: here the
     # group really is ready, there is just nothing drawable this load.
-    app_module.app.state.path_static_status = "ready"
-    app_module.app.state.path_routes = []
+    hold(
+        app_module.app.state,
+        path_static_status="ready",
+        path_routes=[],
+    )
     res = await client.get("/api/path-routes")
     assert res.status_code == 200
     assert res.json() == []
@@ -1829,17 +1913,23 @@ FERRY_STATIC_DATA = {
 
 
 async def test_ferry_stops_503_while_loading(client):
-    app_module.app.state.ferry_static_status = "loading"
+    hold(
+        app_module.app.state,
+        ferry_static_status="loading",
+    )
     res = await client.get("/api/ferry-stops")
     assert res.status_code == 503
     assert "loading" in res.json()["detail"].lower()
 
 
 async def test_ferry_stops_served_with_max_age_when_ready(client):
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_stops = FERRY_STOPS
-    # Routes-per-station index (H5): dock 18 is served by ER + SB, dock 2 by ER.
-    app_module.app.state.ferry_station_routes = {"18": ["ER", "SB"], "2": ["ER"]}
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_stops=FERRY_STOPS,
+        # Routes-per-station index (H5): dock 18 is served by ER + SB, dock 2 by ER.
+        ferry_station_routes={"18": ["ER", "SB"], "2": ["ER"]},
+    )
     res = await client.get("/api/ferry-stops")
     assert res.status_code == 200
     # Each dock carries its wheelchair flag AND the routes serving it (H5).
@@ -1853,16 +1943,22 @@ async def test_ferry_stops_served_with_max_age_when_ready(client):
 async def test_ferry_stops_routes_default_empty_when_index_absent(client):
     # The committed trim carries no stop_times.txt, so the derive comes up empty;
     # the dock still serves with an empty routes list, never a missing field.
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_stops = FERRY_STOPS
-    app_module.app.state.ferry_station_routes = {}
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_stops=FERRY_STOPS,
+        ferry_station_routes={},
+    )
     res = await client.get("/api/ferry-stops")
     assert res.json() == [{**s, "routes": []} for s in FERRY_STOPS.values()]
 
 
 async def test_ferry_stops_no_cache_empty_when_failed(client):
-    app_module.app.state.ferry_static_status = "failed"
-    app_module.app.state.ferry_stops = FERRY_STOPS
+    hold(
+        app_module.app.state,
+        ferry_static_status="failed",
+        ferry_stops=FERRY_STOPS,
+    )
     res = await client.get("/api/ferry-stops")
     assert res.status_code == 200
     assert res.json() == []
@@ -1870,8 +1966,11 @@ async def test_ferry_stops_no_cache_empty_when_failed(client):
 
 
 async def test_ferry_routes_served_with_branding_when_ready(client):
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_routes = FERRY_ROUTES
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_routes=FERRY_ROUTES,
+    )
     res = await client.get("/api/ferry-routes")
     assert res.status_code == 200
     assert res.json() == FERRY_ROUTES
@@ -1879,8 +1978,11 @@ async def test_ferry_routes_served_with_branding_when_ready(client):
 
 
 async def test_ferry_routes_no_cache_empty_when_failed(client):
-    app_module.app.state.ferry_static_status = "failed"
-    app_module.app.state.ferry_routes = FERRY_ROUTES
+    hold(
+        app_module.app.state,
+        ferry_static_status="failed",
+        ferry_routes=FERRY_ROUTES,
+    )
     res = await client.get("/api/ferry-routes")
     assert res.status_code == 200
     assert res.json() == []
@@ -1890,8 +1992,11 @@ async def test_ferry_routes_no_cache_empty_when_failed(client):
 async def test_ferry_routes_ready_but_empty_is_no_cache(client):
     # Same guard as /api/path-routes: ready is gated on stops, so a degraded
     # feed can be ready with empty geometry; that empty list is served no-cache.
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_routes = []
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_routes=[],
+    )
     res = await client.get("/api/ferry-routes")
     assert res.status_code == 200
     assert res.json() == []
@@ -1963,21 +2068,30 @@ async def test_ferry_arrivals_503_while_cache_never_filled(client):
 
 async def test_ferry_arrivals_404_unknown_stop(client, cache):
     cache["ferry"].update(data=FERRY_BOATS, fetched_at=1001.0, feed_timestamp=996.0, error=None)
-    app_module.app.state.ferry_stops = FERRY_STOPS
+    hold(
+        app_module.app.state,
+        ferry_stops=FERRY_STOPS,
+    )
     res = await client.get("/api/ferry-arrivals/999")  # well-formed but not a stop
     assert res.status_code == 404
 
 
 async def test_ferry_arrivals_404_malformed_stop(client, cache):
     cache["ferry"].update(data=FERRY_BOATS, fetched_at=1001.0, feed_timestamp=996.0, error=None)
-    app_module.app.state.ferry_stops = FERRY_STOPS
+    hold(
+        app_module.app.state,
+        ferry_stops=FERRY_STOPS,
+    )
     res = await client.get("/api/ferry-arrivals/not-a-number")
     assert res.status_code == 404
 
 
 async def test_ferry_arrivals_served_for_known_stop(client, cache):
     cache["ferry"].update(data=FERRY_BOATS, fetched_at=1001.0, feed_timestamp=996.0, error=None)
-    app_module.app.state.ferry_stops = FERRY_STOPS
+    hold(
+        app_module.app.state,
+        ferry_stops=FERRY_STOPS,
+    )
     app_module.app.state.ferry_arrivals = FERRY_ARRIVALS_INDEX
     res = await client.get("/api/ferry-arrivals/18")
     assert res.status_code == 200
@@ -1997,7 +2111,10 @@ async def test_ferry_arrivals_served_for_known_stop(client, cache):
 async def test_ferry_arrivals_empty_when_nothing_upcoming(client, cache):
     # A known dock with no rows in the index returns an empty routes dict, not 404.
     cache["ferry"].update(data=FERRY_BOATS, fetched_at=1001.0, feed_timestamp=996.0, error=None)
-    app_module.app.state.ferry_stops = FERRY_STOPS
+    hold(
+        app_module.app.state,
+        ferry_stops=FERRY_STOPS,
+    )
     app_module.app.state.ferry_arrivals = {}
     res = await client.get("/api/ferry-arrivals/18")
     assert res.status_code == 200
@@ -2013,8 +2130,11 @@ async def test_ferry_refresh_empty_success_replaces_boats(client, cache, monkeyp
         return [], {}, 997.0
 
     monkeypatch.setattr(app_module, "fetch_ferry_data", empty)
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
     await app_module._refresh_ferry(app_module.app, client=None)
     assert cache["ferry"]["data"] == []  # replaced, not retained
     assert cache["ferry"]["error"] is None
@@ -2034,8 +2154,11 @@ async def test_ferry_refresh_failure_retains_last_known(client, cache, monkeypat
         raise httpx.ConnectError("ferry host down")
 
     monkeypatch.setattr(app_module, "fetch_ferry_data", boom)
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
     await app_module._refresh_ferry(app_module.app, client=None)
     assert cache["ferry"]["data"] == FERRY_BOATS  # last-known kept on failure
     assert cache["ferry"]["error"]["status"] == 502
@@ -2050,8 +2173,11 @@ async def test_ferry_refresh_replaces_arrivals_on_success(client, cache, monkeyp
         return FERRY_BOATS, FERRY_ARRIVALS_INDEX, 996.0
 
     monkeypatch.setattr(app_module, "fetch_ferry_data", ok)
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
     await app_module._refresh_ferry(app_module.app, client=None)
     assert cache["ferry"]["data"] == FERRY_BOATS
     assert app_module.app.state.ferry_arrivals == FERRY_ARRIVALS_INDEX  # fully replaced
@@ -2066,7 +2192,10 @@ async def test_ferry_refresh_warming_while_static_not_ready(client, cache, monke
         return [], {}, 1.0
 
     monkeypatch.setattr(app_module, "fetch_ferry_data", fake)
-    app_module.app.state.ferry_static_status = "loading"
+    hold(
+        app_module.app.state,
+        ferry_static_status="loading",
+    )
     await app_module._refresh_ferry(app_module.app, client=None)
     assert not called  # the trip -> route join needs the static, so no fetch yet
     assert cache["ferry"]["error"]["status"] == 503
@@ -2079,8 +2208,11 @@ async def test_ferry_refresh_undecodable_body_records_502(client, cache, monkeyp
         raise DecodeError("not a protobuf")
 
     monkeypatch.setattr(app_module, "fetch_ferry_data", undecodable)
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
     await app_module._refresh_ferry(app_module.app, client=None)
     assert cache["ferry"]["error"]["status"] == 502
     assert app_module.app.state.ferry_feed_health == {"total": 1, "ok": 0, "failed": ["ferry"]}
@@ -2163,13 +2295,24 @@ async def test_path_feed_never_filled_serves_recorded_error(client, cache):
 def path_rt_state(cache):
     """Prime the PATH static stops + arrivals index + 13d identity state
     without running the lifespan (which is what normally seeds them)."""
-    app_module.app.state.path_stops = {
-        "26733": {"id": "26733", "name": "Newark", "lat": 40.73454, "lon": -74.16375},
-        "26734": {"id": "26734", "name": "World Trade Center", "lat": 40.71271, "lon": -74.01193},
-    }
+    hold(
+        app_module.app.state,
+        path_stops={
+            "26733": {"id": "26733", "name": "Newark", "lat": 40.73454, "lon": -74.16375},
+            "26734": {
+                "id": "26734",
+                "name": "World Trade Center",
+                "lat": 40.71271,
+                "lon": -74.01193,
+            },
+        },
+    )
     app_module.app.state.path_arrivals = PATH_ARRIVALS
     app_module.app.state.path_identity = app_module.new_path_identity_state("t")
-    app_module.app.state.path_station_order = {}
+    hold(
+        app_module.app.state,
+        path_station_order={},
+    )
     return cache
 
 
@@ -2219,7 +2362,10 @@ async def test_path_refresh_warming_while_static_loading(client, cache, caplog):
     # The 13a static group is not ready: the refresher notes a quiet 503 (the
     # transition log belongs to _set_static_status, not the 20s poll loop) and
     # never calls the fetch.
-    app_module.app.state.path_stops = {}
+    hold(
+        app_module.app.state,
+        path_stops={},
+    )
     with caplog.at_level(logging.WARNING, logger=app_module.logger.name):
         await app_module._refresh_path(app_module.app, client=None)
     err = cache["path"]["error"]
@@ -2402,23 +2548,21 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
     async def fake_ensure_index():
         return None
 
-    monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
+    held_generations.fake_subway_stops(monkeypatch, fake_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
     # Patched so the lifespan warmup stays hermetic (the real loader parses the
     # committed 36 MB subway zip); the routes-per-station wiring is unit-tested above.
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda _archive: {})
     monkeypatch.setattr(app_module, "fetch_vehicle_positions", fake_fetch_buses)
     monkeypatch.setattr(app_module, "fetch_subway_trains", fake_fetch_subways)
     monkeypatch.setattr(app_module, "fetch_railroad_trains", fake_fetch_railroads)
     monkeypatch.setattr(app_module, "fetch_path_trains", fake_fetch_path)
     monkeypatch.setattr(app_module, "fetch_ferry_data", fake_fetch_ferry)
-    monkeypatch.setattr(
-        app_module.railroad_static, "load_railroad_static", fake_load_railroad_static
-    )
-    monkeypatch.setattr(app_module.path_static, "load_path_static", fake_load_path_static)
-    monkeypatch.setattr(app_module.ferry_static, "load_ferry_static", fake_load_ferry_static)
+    held_generations.fake_load(monkeypatch, app_module.railroad_static, fake_load_railroad_static)
+    held_generations.fake_load(monkeypatch, app_module.path_static, fake_load_path_static)
+    held_generations.fake_load(monkeypatch, app_module.ferry_static, fake_load_ferry_static)
     monkeypatch.setattr(bus_static, "ensure_index", fake_ensure_index)
 
     app = app_module.app
@@ -2430,8 +2574,8 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
         assert app.state.railroad_static_status == "loading"
         assert app.state.path_static_status == "loading"
         assert app.state.ferry_static_status == "loading"
-        assert app.state.subway_stops is None
-        assert app.state.path_stops == {}
+        assert held(app.state).subway_stops is None
+        assert held(app.state).path_stops == {}
         assert app.state.railroad_positions == {}
         assert app.state.subway_positions == {}
         transport = httpx.ASGITransport(app=app)
@@ -2450,19 +2594,21 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
             assert app.state.railroad_static_status == "ready"
             assert app.state.path_static_status == "ready"
             assert app.state.ferry_static_status == "ready"
-            assert app.state.ferry_stops == FERRY_STATIC_DATA["stops"]
+            assert held(app.state).ferry_stops == FERRY_STATIC_DATA["stops"]
             # The warmup filled the same fields the old synchronous load did.
-            assert app.state.subway_stops == {"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}}
-            assert app.state.railroad_static["LIRR"]["trips"] == {
+            assert held(app.state).subway_stops == {
+                "101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}
+            }
+            assert held(app.state).railroad_static["LIRR"]["trips"] == {
                 "t1": {"route_id": "5", "shape_id": "s1"}
             }
-            assert app.state.railroad_stops["LIRR"] == {
+            assert held(app.state).railroad_stops["LIRR"] == {
                 "1": {"name": "Aville", "lat": 40.7, "lon": -74.0}
             }
-            assert app.state.railroad_stops["MNR"] is None  # failed system -> None, GPS-only
+            assert held(app.state).railroad_stops["MNR"] is None  # failed system -> None, GPS-only
             # Route geometry built from the kept trips/shapes with the routes.txt
             # name; the failed MNR system gets an empty list, not a crash.
-            assert app.state.railroad_routes["LIRR"] == [
+            assert held(app.state).railroad_routes["LIRR"] == [
                 {
                     "route": "5",
                     "name": "Montauk Branch",
@@ -2473,17 +2619,17 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
                     "polylines": [[[40.7, -74.0], [40.71, -74.01]]],
                 }
             ]
-            assert app.state.railroad_routes["MNR"] == []
+            assert held(app.state).railroad_routes["MNR"] == []
             # PATH warmup filled its own namespaced fields (never merged into
             # the MTA stop tables), built the modal route geometry, and built
             # the 13d station order (child platform ids resolved to parents).
-            assert app.state.path_stops == PATH_STATIC_DATA["stops"]
-            assert app.state.path_static["child_to_parent"] == {
+            assert held(app.state).path_stops == PATH_STATIC_DATA["stops"]
+            assert held(app.state).path_static["child_to_parent"] == {
                 "781718": "26733",
                 "781750": "26734",
             }
-            assert app.state.path_station_order == {("862", "0"): ["26734", "26733"]}
-            assert app.state.path_routes == [
+            assert held(app.state).path_station_order == {("862", "0"): ["26734", "26733"]}
+            assert held(app.state).path_routes == [
                 {
                     "id": "862",
                     "name": "Newark - World Trade Center",
@@ -2576,9 +2722,12 @@ async def test_poll_cycle_deadline_bounds_a_wedged_refresh(monkeypatch, cache):
     monkeypatch.setattr(pollers, "POLL_INTERVAL_S", 0.01)
 
     app = app_module.app
-    app.state.subway_stops = {"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}}
-    app.state.path_stops = {}  # PATH takes its warming shortcut (no path_identity needed)
-    app.state.ferry_static_status = "loading"  # ferry takes its warming shortcut too
+    hold(
+        app.state,
+        subway_stops={"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}},
+        path_stops={},  # PATH takes its warming shortcut (no path_identity needed)
+        ferry_static_status="loading",  # ferry takes its warming shortcut too
+    )
 
     hang = asyncio.Event()  # never set: the bus fetch blocks on it forever
     calls = {"bus": 0}
@@ -2691,20 +2840,22 @@ async def test_subway_static_warmup_loading_to_ready(monkeypatch):
         return SUBWAY_STOPS
 
     routes = [{"route": "1", "polylines": []}]
-    monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: routes)
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
+    held_generations.fake_subway_stops(monkeypatch, fake_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: routes)
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
     # Patched to stay hermetic: the real loader parses the committed 36 MB zip.
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {"101": ["1"]})
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {"101": "101"})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {"101": ["1"]})
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {"101": "101"}
+    )
     app = _fake_app(subway_static_status="loading")
     await app_module._warm_subway_static(app)
     assert app.state.subway_static_status == "ready"
-    assert app.state.subway_stops == SUBWAY_STOPS
-    assert app.state.subway_routes == [{"route": "1", "polylines": []}]
-    assert app.state.subway_stations == SUBWAY_STOPS
-    assert app.state.subway_station_routes == {"101": ["1"]}  # routes-per-station wired (H5)
-    assert app.state.subway_station_complexes == {"101": "101"}  # complexes wired
+    assert held(app.state).subway_stops == SUBWAY_STOPS
+    assert held(app.state).subway_routes == [{"route": "1", "polylines": []}]
+    assert held(app.state).subway_stations == SUBWAY_STOPS
+    assert held(app.state).subway_station_routes == {"101": ["1"]}  # routes-per-station wired (H5)
+    assert held(app.state).subway_station_complexes == {"101": "101"}  # complexes wired
 
 
 async def test_the_subway_route_shapes_parse_runs_off_the_serving_loop(monkeypatch):
@@ -2721,15 +2872,17 @@ async def test_the_subway_route_shapes_parse_runs_off_the_serving_loop(monkeypat
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def slow_shapes():
+    def slow_shapes(_archive):
         time.sleep(block_s)  # the parse, as a coroutine waiting on the loop would feel it
         return routes
 
-    monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
+    held_generations.fake_subway_stops(monkeypatch, fake_stops)
     monkeypatch.setattr(app_module, "load_subway_route_shapes", slow_shapes)
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {"101": ["1"]})
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {"101": "101"})
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {"101": ["1"]})
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {"101": "101"}
+    )
     stamps: list[float] = []
     done = asyncio.Event()
 
@@ -2756,7 +2909,7 @@ async def test_the_subway_route_shapes_parse_runs_off_the_serving_loop(monkeypat
         await ticker
 
     assert app.state.subway_static_status == "ready"
-    assert app.state.subway_routes == routes
+    assert held(app.state).subway_routes == routes
     assert elapsed >= block_s, "the stand-in loader ran"
     longest = max(b - a for a, b in zip(stamps, stamps[1:], strict=False))
     assert longest < block_s / 2, f"the loop stalled {longest * 1000:.0f} ms during the attempt"
@@ -2779,18 +2932,20 @@ async def test_subway_static_failed_reload_keeps_the_previous_station_routes(mon
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def routes_raise():
+    def routes_raise(_archive):
         raise RuntimeError("stop_times.txt: Bad CRC-32")
 
-    monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
+    held_generations.fake_subway_stops(monkeypatch, fake_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
     monkeypatch.setattr(app_module, "load_subway_station_routes", routes_raise)
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda _archive: {})
 
     # A process that has already served riders: the group is ready and every field the
     # handlers read is populated.
-    app = _fake_app(
+    app = _fake_app()
+    hold(
+        app.state,
         subway_static_status="ready",
         subway_stops=SUBWAY_STOPS,
         subway_routes=[{"route": "1", "polylines": []}],
@@ -2806,11 +2961,11 @@ async def test_subway_static_failed_reload_keeps_the_previous_station_routes(mon
         assert app.state.subway_static_status == "failed"
         # THE CLAIM. The index a rider's transfer rings, hub labels and station alerts
         # are drawn from is exactly what it was.
-        assert app.state.subway_station_routes == previous
+        assert held(app.state).subway_station_routes == previous
         # And the same for its siblings, which is the rule this one is an instance of.
-        assert app.state.subway_stops == SUBWAY_STOPS
-        assert app.state.subway_stations == SUBWAY_STOPS
-        assert app.state.subway_routes == [{"route": "1", "polylines": []}]
+        assert held(app.state).subway_stops == SUBWAY_STOPS
+        assert held(app.state).subway_stations == SUBWAY_STOPS
+        assert held(app.state).subway_routes == [{"route": "1", "polylines": []}]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -2829,15 +2984,17 @@ async def test_subway_static_failed_complex_load_fails_and_keeps_the_previous_in
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def complexes_raise():
+    def complexes_raise(_archive):
         raise KeyError("There is no item named 'transfers.txt' in the archive")
 
-    monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {"101": ["1"]})
+    held_generations.fake_subway_stops(monkeypatch, fake_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {"101": ["1"]})
     monkeypatch.setattr(app_module, "load_subway_station_complexes", complexes_raise)
-    app = _fake_app(
+    app = _fake_app()
+    hold(
+        app.state,
         subway_static_status="ready",
         subway_stops=SUBWAY_STOPS,
         subway_routes=[],
@@ -2852,10 +3009,10 @@ async def test_subway_static_failed_complex_load_fails_and_keeps_the_previous_in
                 break
             await asyncio.sleep(0.005)
         assert app.state.subway_static_status == "failed"
-        assert app.state.subway_station_complexes == previous_complexes
+        assert held(app.state).subway_station_complexes == previous_complexes
         # The routes loader SUCCEEDED in this attempt and its answer is still not
         # promoted, which is the whole-attempt rule: nothing half-writes.
-        assert app.state.subway_station_routes == previous_routes
+        assert held(app.state).subway_station_routes == previous_routes
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -2871,14 +3028,14 @@ async def test_subway_static_warmup_fails_when_station_routes_raise(monkeypatch)
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def routes_raise():
+    def routes_raise(_archive):
         raise RuntimeError("stop_times.txt: Bad CRC-32")
 
-    monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
+    held_generations.fake_subway_stops(monkeypatch, fake_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
     monkeypatch.setattr(app_module, "load_subway_station_routes", routes_raise)
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda _archive: {})
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     try:
@@ -2888,7 +3045,7 @@ async def test_subway_static_warmup_fails_when_station_routes_raise(monkeypatch)
             await asyncio.sleep(0.005)
         assert app.state.subway_static_status == "failed"
         # It never reached ready, so nothing was promoted from the reduced archive.
-        assert getattr(app.state, "subway_station_routes", None) is None
+        assert getattr(held(app.state), "subway_station_routes", None) is None
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -2904,11 +3061,13 @@ async def test_subway_static_warmup_retries_after_failure(monkeypatch):
             raise RuntimeError("network blip")
         return SUBWAY_STOPS
 
-    monkeypatch.setattr(app_module, "load_subway_stops", gated_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})  # hermetic
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})  # hermetic
+    held_generations.fake_subway_stops(monkeypatch, gated_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})  # hermetic
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {}
+    )  # hermetic
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     try:
@@ -2923,7 +3082,7 @@ async def test_subway_static_warmup_retries_after_failure(monkeypatch):
                 break
             await asyncio.sleep(0.005)
         assert app.state.subway_static_status == "ready"
-        assert app.state.subway_stops == SUBWAY_STOPS
+        assert held(app.state).subway_stops == SUBWAY_STOPS
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -2941,9 +3100,9 @@ async def test_subway_static_warmup_cancels_cleanly_during_retry_sleep(monkeypat
     async def always_fails():
         raise RuntimeError("down")
 
-    monkeypatch.setattr(app_module, "load_subway_stops", always_fails)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
+    held_generations.fake_subway_stops(monkeypatch, always_fails)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     for _ in range(200):  # wait until it parks in the retry sleep
@@ -2975,11 +3134,13 @@ async def test_subway_static_warmup_attempt_deadline_then_recovers(monkeypatch):
             await hang.wait()  # exceeds STATIC_ATTEMPT_DEADLINE_S -> TimeoutError
         return SUBWAY_STOPS
 
-    monkeypatch.setattr(app_module, "load_subway_stops", gated_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})  # hermetic
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})  # hermetic
+    held_generations.fake_subway_stops(monkeypatch, gated_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})  # hermetic
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {}
+    )  # hermetic
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     try:
@@ -2994,7 +3155,7 @@ async def test_subway_static_warmup_attempt_deadline_then_recovers(monkeypatch):
                 break
             await asyncio.sleep(0.005)
         assert app.state.subway_static_status == "ready"
-        assert app.state.subway_stops == SUBWAY_STOPS
+        assert held(app.state).subway_stops == SUBWAY_STOPS
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -3004,7 +3165,10 @@ async def test_subway_refresh_warming_does_not_log_per_poll(client, cache, caplo
     # The stops-absent warming path sets the cache 503 but must NOT log a warning:
     # it recurs every poll, so the only log is the single _set_static_status
     # transition, not per-poll spam.
-    app_module.app.state.subway_stops = None
+    hold(
+        app_module.app.state,
+        subway_stops=None,
+    )
     with caplog.at_level(logging.WARNING, logger=app_module.logger.name):
         await app_module._refresh_subways(app_module.app, client=None)
     assert cache["subways"]["error"]["status"] == 503
@@ -3030,7 +3194,7 @@ async def test_railroad_static_warmup_loading_to_ready(monkeypatch):
             "MNR": None,  # failed system -> None, GPS-only
         }
 
-    monkeypatch.setattr(app_module.railroad_static, "load_railroad_static", fake_load)
+    held_generations.fake_load(monkeypatch, app_module.railroad_static, fake_load)
     app = _fake_app(railroad_static_status="loading")
     await app_module._warm_railroad_static(app)
     # A PARTIAL result still reaches ready, and R3 deliberately did not change that:
@@ -3038,10 +3202,12 @@ async def test_railroad_static_warmup_loading_to_ready(monkeypatch):
     # system's stops still place its trains. Only the ALL-systems-None case became a
     # failed attempt (see the test below); this pins the boundary between them.
     assert app.state.railroad_static_status == "ready"  # ready even with a None system
-    assert app.state.railroad_stops["LIRR"] == {"1": {"name": "Aville", "lat": 40.7, "lon": -74.0}}
-    assert app.state.railroad_stops["MNR"] is None
-    assert app.state.railroad_routes["LIRR"][0]["name"] == "Montauk Branch"
-    assert app.state.railroad_routes["MNR"] == []
+    assert held(app.state).railroad_stops["LIRR"] == {
+        "1": {"name": "Aville", "lat": 40.7, "lon": -74.0}
+    }
+    assert held(app.state).railroad_stops["MNR"] is None
+    assert held(app.state).railroad_routes["LIRR"][0]["name"] == "Montauk Branch"
+    assert held(app.state).railroad_routes["MNR"] == []
 
 
 async def test_railroad_static_warmup_all_systems_none_is_failed_then_recovers(monkeypatch, caplog):
@@ -3070,7 +3236,7 @@ async def test_railroad_static_warmup_all_systems_none_is_failed_then_recovers(m
     async def gated_load():
         return healthy if gate["ok"] else {"LIRR": None, "MNR": None}
 
-    monkeypatch.setattr(app_module.railroad_static, "load_railroad_static", gated_load)
+    held_generations.fake_load(monkeypatch, app_module.railroad_static, gated_load)
     app = _fake_app(railroad_static_status="loading")
     with caplog.at_level(logging.WARNING, logger=app_module.logger.name):
         task = asyncio.create_task(app_module._warm_railroad_static(app))
@@ -3082,14 +3248,14 @@ async def test_railroad_static_warmup_all_systems_none_is_failed_then_recovers(m
             assert app.state.railroad_static_status == "failed"
             # A total failure must not publish empty state: nothing was assigned, so
             # the handlers keep reporting the failed group rather than serving blanks.
-            assert getattr(app.state, "railroad_static", None) is None
+            assert getattr(held(app.state), "railroad_static", None) is None
             gate["ok"] = True  # the next retry loads
             for _ in range(200):
                 if app.state.railroad_static_status == "ready":
                     break
                 await asyncio.sleep(0.005)
             assert app.state.railroad_static_status == "ready"
-            assert app.state.railroad_stops["LIRR"] == {
+            assert held(app.state).railroad_stops["LIRR"] == {
                 "1": {"name": "Aville", "lat": 40.7, "lon": -74.0}
             }
         finally:
@@ -3115,7 +3281,7 @@ async def test_railroad_static_warmup_all_systems_parsed_but_empty_is_also_faile
             "MNR": None,
         }
 
-    monkeypatch.setattr(app_module.railroad_static, "load_railroad_static", parsed_but_empty)
+    held_generations.fake_load(monkeypatch, app_module.railroad_static, parsed_but_empty)
     app = _fake_app(railroad_static_status="loading")
     task = asyncio.create_task(app_module._warm_railroad_static(app))
     try:
@@ -3124,7 +3290,7 @@ async def test_railroad_static_warmup_all_systems_parsed_but_empty_is_also_faile
                 break
             await asyncio.sleep(0.005)
         assert app.state.railroad_static_status == "failed"  # never settles as ready
-        assert getattr(app.state, "railroad_static", None) is None
+        assert getattr(held(app.state), "railroad_static", None) is None
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -3244,19 +3410,19 @@ async def test_every_warmup_failure_path_advances_the_schedule(monkeypatch, warm
         return None
 
     if patch == "subway_raise":
-        monkeypatch.setattr(app_module, "load_subway_stops", raiser)
+        held_generations.fake_subway_stops(monkeypatch, raiser)
     elif patch == "railroad_raise":
-        monkeypatch.setattr(app_module.railroad_static, "load_railroad_static", raiser)
+        held_generations.fake_load(monkeypatch, app_module.railroad_static, raiser)
     elif patch == "railroad_empty":
-        monkeypatch.setattr(app_module.railroad_static, "load_railroad_static", railroad_empty)
+        held_generations.fake_load(monkeypatch, app_module.railroad_static, railroad_empty)
     elif patch == "path_raise":
-        monkeypatch.setattr(app_module.path_static, "load_path_static", raiser)
+        held_generations.fake_load(monkeypatch, app_module.path_static, raiser)
     elif patch == "path_empty":
-        monkeypatch.setattr(app_module.path_static, "load_path_static", empty_dict)
+        held_generations.fake_load(monkeypatch, app_module.path_static, empty_dict)
     elif patch == "ferry_raise":
-        monkeypatch.setattr(app_module.ferry_static, "load_ferry_static", raiser)
+        held_generations.fake_load(monkeypatch, app_module.ferry_static, raiser)
     elif patch == "ferry_empty":
-        monkeypatch.setattr(app_module.ferry_static, "load_ferry_static", empty_dict)
+        held_generations.fake_load(monkeypatch, app_module.ferry_static, empty_dict)
     elif patch.startswith("njt_"):
         # Credentials first, or the warmup takes its not-configured short circuit
         # and never reaches the retry loop this test is about. configure_njt is the
@@ -3360,11 +3526,13 @@ async def test_static_warmup_retries_land_inside_the_healthcheck_window(monkeypa
             raise RuntimeError("cold-start blip")
         return SUBWAY_STOPS
 
-    monkeypatch.setattr(app_module, "load_subway_stops", flaky_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})  # hermetic
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})  # hermetic
+    held_generations.fake_subway_stops(monkeypatch, flaky_stops)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})  # hermetic
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {}
+    )  # hermetic
     app = _fake_app(subway_static_status="loading")
     await app_module._warm_subway_static(app)  # terminates: the third attempt loads
 
@@ -3379,17 +3547,17 @@ async def test_path_static_warmup_loading_to_ready(monkeypatch):
     async def fake_load():
         return PATH_STATIC_DATA
 
-    monkeypatch.setattr(app_module.path_static, "load_path_static", fake_load)
+    held_generations.fake_load(monkeypatch, app_module.path_static, fake_load)
     app = _fake_app(path_static_status="loading")
     await app_module._warm_path_static(app)
     assert app.state.path_static_status == "ready"
-    assert app.state.path_stops == PATH_STATIC_DATA["stops"]
-    assert app.state.path_static["child_to_parent"] == {"781718": "26733", "781750": "26734"}
-    assert app.state.path_routes[0]["id"] == "862"
-    assert app.state.path_routes[0]["color"] == "d93a30"
+    assert held(app.state).path_stops == PATH_STATIC_DATA["stops"]
+    assert held(app.state).path_static["child_to_parent"] == {"781718": "26733", "781750": "26734"}
+    assert held(app.state).path_routes[0]["id"] == "862"
+    assert held(app.state).path_routes[0]["color"] == "d93a30"
     # The 13d successor relation, built from stop_times with the child ids
     # resolved to the parent stations the realtime bridge uses.
-    assert app.state.path_station_order == {("862", "0"): ["26734", "26733"]}
+    assert held(app.state).path_station_order == {("862", "0"): ["26734", "26733"]}
 
 
 async def test_path_static_warmup_empty_result_is_failed_then_recovers(monkeypatch):
@@ -3403,7 +3571,7 @@ async def test_path_static_warmup_empty_result_is_failed_then_recovers(monkeypat
     async def gated_load():
         return PATH_STATIC_DATA if gate["ok"] else {}
 
-    monkeypatch.setattr(app_module.path_static, "load_path_static", gated_load)
+    held_generations.fake_load(monkeypatch, app_module.path_static, gated_load)
     app = _fake_app(path_static_status="loading")
     task = asyncio.create_task(app_module._warm_path_static(app))
     try:
@@ -3418,7 +3586,7 @@ async def test_path_static_warmup_empty_result_is_failed_then_recovers(monkeypat
                 break
             await asyncio.sleep(0.005)
         assert app.state.path_static_status == "ready"
-        assert app.state.path_stops == PATH_STATIC_DATA["stops"]
+        assert held(app.state).path_stops == PATH_STATIC_DATA["stops"]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -3428,16 +3596,16 @@ async def test_ferry_static_warmup_loading_to_ready(monkeypatch):
     async def fake_load():
         return FERRY_STATIC_DATA
 
-    monkeypatch.setattr(app_module.ferry_static, "load_ferry_static", fake_load)
+    held_generations.fake_load(monkeypatch, app_module.ferry_static, fake_load)
     app = _fake_app(ferry_static_status="loading")
     await app_module._warm_ferry_static(app)
     assert app.state.ferry_static_status == "ready"
-    assert app.state.ferry_stops == FERRY_STATIC_DATA["stops"]
+    assert held(app.state).ferry_stops == FERRY_STATIC_DATA["stops"]
     # The full tables (including the trip -> route map 14b joins against) stay
     # on app.state for the later phase to consume without re-parsing.
-    assert app.state.ferry_static["trips"]["f1"]["route_id"] == "ER"
-    assert app.state.ferry_routes[0]["id"] == "ER"
-    assert app.state.ferry_routes[0]["color"] == "00839C"
+    assert held(app.state).ferry_static["trips"]["f1"]["route_id"] == "ER"
+    assert held(app.state).ferry_routes[0]["id"] == "ER"
+    assert held(app.state).ferry_routes[0]["color"] == "00839C"
 
 
 async def test_ferry_static_warmup_empty_result_is_failed_then_recovers(monkeypatch):
@@ -3449,7 +3617,7 @@ async def test_ferry_static_warmup_empty_result_is_failed_then_recovers(monkeypa
     async def gated_load():
         return FERRY_STATIC_DATA if gate["ok"] else {}
 
-    monkeypatch.setattr(app_module.ferry_static, "load_ferry_static", gated_load)
+    held_generations.fake_load(monkeypatch, app_module.ferry_static, gated_load)
     app = _fake_app(ferry_static_status="loading")
     task = asyncio.create_task(app_module._warm_ferry_static(app))
     try:
@@ -3464,7 +3632,7 @@ async def test_ferry_static_warmup_empty_result_is_failed_then_recovers(monkeypa
                 break
             await asyncio.sleep(0.005)
         assert app.state.ferry_static_status == "ready"
-        assert app.state.ferry_stops == FERRY_STATIC_DATA["stops"]
+        assert held(app.state).ferry_stops == FERRY_STATIC_DATA["stops"]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -3484,7 +3652,10 @@ def test_set_static_status_logs_once_per_transition(caplog):
 
 
 async def test_subway_stops_503_while_loading(client):
-    app_module.app.state.subway_static_status = "loading"
+    hold(
+        app_module.app.state,
+        subway_static_status="loading",
+    )
     res = await client.get("/api/subway-stops")
     assert res.status_code == 503
     assert "loading" in res.json()["detail"].lower()
@@ -3493,8 +3664,11 @@ async def test_subway_stops_503_while_loading(client):
 async def test_subway_stops_no_cache_empty_when_failed(client):
     # A failed load serves [] but with no-cache, so a browser does not pin the
     # empty for an hour and a later retry success is picked up.
-    app_module.app.state.subway_static_status = "failed"
-    app_module.app.state.subway_stations = {"A01": {"name": "Alpha", "lat": 40.7, "lon": -74.0}}
+    hold(
+        app_module.app.state,
+        subway_static_status="failed",
+        subway_stations={"A01": {"name": "Alpha", "lat": 40.7, "lon": -74.0}},
+    )
     res = await client.get("/api/subway-stops")
     assert res.status_code == 200
     assert res.json() == []
@@ -3502,15 +3676,21 @@ async def test_subway_stops_no_cache_empty_when_failed(client):
 
 
 async def test_railroad_routes_503_while_loading(client):
-    app_module.app.state.railroad_static_status = "loading"
+    hold(
+        app_module.app.state,
+        railroad_static_status="loading",
+    )
     res = await client.get("/api/railroad-routes")
     assert res.status_code == 503
     assert "loading" in res.json()["detail"].lower()
 
 
 async def test_railroad_routes_no_cache_empty_when_failed(client):
-    app_module.app.state.railroad_static_status = "failed"
-    app_module.app.state.railroad_routes = {}
+    hold(
+        app_module.app.state,
+        railroad_static_status="failed",
+        railroad_routes={},
+    )
     res = await client.get("/api/railroad-routes")
     assert res.status_code == 200
     assert res.json() == []
@@ -3523,7 +3703,10 @@ async def test_railroad_routes_no_cache_empty_when_failed(client):
 async def test_subway_refresh_notes_warming_503_while_static_loading(client, cache):
     # Static not ready: the poller notes a 503 whose detail no longer claims a
     # restart is needed (the warmup retries automatically).
-    app_module.app.state.subway_stops = None
+    hold(
+        app_module.app.state,
+        subway_stops=None,
+    )
     await app_module._refresh_subways(app_module.app, client=None)
     err = cache["subways"]["error"]
     assert err["status"] == 503
@@ -3533,19 +3716,28 @@ async def test_subway_refresh_notes_warming_503_while_static_loading(client, cac
 
 async def test_healthz_not_degraded_while_static_loading(client, healthz_env):
     _fresh(healthz_env["buses"])  # a fresh feed keeps it up
-    app_module.app.state.subway_static_status = "loading"  # cold-start warmup
+    hold(
+        app_module.app.state,
+        subway_static_status="loading",  # cold-start warmup
+    )
     res = await client.get("/healthz")
     assert res.status_code == 200  # loading is not a degraded reason
 
 
 async def test_healthz_degraded_on_failed_subway_static_and_recovers(client, healthz_env):
     _fresh(healthz_env["buses"])
-    app_module.app.state.subway_static_status = "failed"
+    hold(
+        app_module.app.state,
+        subway_static_status="failed",
+    )
     res = await client.get("/healthz")
     assert res.status_code == 503
     assert any("subway static" in r for r in res.json()["reasons"])
     # A retry succeeding clears the reason.
-    app_module.app.state.subway_static_status = "ready"
+    hold(
+        app_module.app.state,
+        subway_static_status="ready",
+    )
     res = await client.get("/healthz")
     assert res.status_code == 200
 
@@ -3553,7 +3745,10 @@ async def test_healthz_degraded_on_failed_subway_static_and_recovers(client, hea
 async def test_healthz_lenient_on_failed_railroad_static(client, healthz_env):
     # Railroad static failure degrades to GPS-only, NOT a healthz reason.
     _fresh(healthz_env["buses"])
-    app_module.app.state.railroad_static_status = "failed"
+    hold(
+        app_module.app.state,
+        railroad_static_status="failed",
+    )
     res = await client.get("/healthz")
     assert res.status_code == 200
 
@@ -4496,16 +4691,16 @@ C2_GROUPS = ("ACE", "NQRW")
 
 
 @pytest.fixture(autouse=True)
-def _c2_subway_stops(request):
+def _c2_subway_stops(request, _no_njt_generation):
     """The subway refresher early-returns a 503 without static stops, so every C2
-    subway test needs them seeded before it can reach the fetch at all."""
+    subway test needs them seeded before it can reach the fetch at all. After the fixture
+    below, which empties the map of generations this one adds to."""
     if request.node.name.startswith("test_c2_"):
-        app_module.app.state.subway_stops = {
-            "127N": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}
-        }
-        app_module.app.state.subway_stations = {
-            "127": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}
-        }
+        hold(
+            app_module.app.state,
+            subway_stops={"127N": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}},
+            subway_stations={"127": {"name": "Times Sq", "lat": 40.75, "lon": -73.98}},
+        )
     yield
 
 
@@ -4748,7 +4943,10 @@ async def test_c2_total_railroad_failure_also_reports_every_system_down(client, 
     # The same correction has to be wired into the OTHER refresher: the helper is
     # shared, the four early returns that call it are not, and missing one leaves
     # that feed claiming every system is fine during a total outage.
-    app_module.app.state.railroad_stops = {"MNR": {"1": {"name": "G", "lat": 40.7, "lon": -73.9}}}
+    hold(
+        app_module.app.state,
+        railroad_stops={"MNR": {"1": {"name": "G", "lat": 40.7, "lon": -73.9}}},
+    )
     mnr = {**RAILROADS[0], "system": "MNR", "trip_id": "m1"}
 
     async def healthy(client_arg, stops_arg):
@@ -4776,10 +4974,13 @@ async def test_c2_railroad_arrivals_carry_their_own_systems_frozen_timestamp(
     # THE AUDIT'S SHARPEST SUB-CLAIM: a retained MNR arrival used to be stamped
     # with the aggregate fetched_at, which a healthy LIRR keeps advancing, so the
     # popup presented frozen countdowns as current.
-    app_module.app.state.railroad_stops = {
-        "MNR": {"1": {"name": "Grand Central", "lat": 40.75, "lon": -73.97}},
-        "LIRR": {"2": {"name": "Jamaica", "lat": 40.70, "lon": -73.80}},
-    }
+    hold(
+        app_module.app.state,
+        railroad_stops={
+            "MNR": {"1": {"name": "Grand Central", "lat": 40.75, "lon": -73.97}},
+            "LIRR": {"2": {"name": "Jamaica", "lat": 40.70, "lon": -73.80}},
+        },
+    )
     mnr = {**RAILROADS[0], "system": "MNR", "trip_id": "mnr-1"}
     lirr = {**RAILROADS[0], "system": "LIRR", "trip_id": "lirr-1"}
 
@@ -4870,8 +5071,8 @@ def railroad_poll(client, healthz_env, monkeypatch):
     # railroad_arrivals is NOT patched here: healthz_env already patched it to {}, and a
     # second patch of one app.state name on one MonkeyPatch raises at the undo under
     # pytest 9.2 (PR #130).
-    for name in ("railroad_stops", "railroad_positions"):
-        monkeypatch.setattr(app_module.app.state, name, {}, raising=False)
+    hold(app_module.app.state, railroad_stops={})
+    monkeypatch.setattr(app_module.app.state, "railroad_positions", {}, raising=False)
 
     async def poll(at, lirr, mnr):
         clock[0] = at
@@ -5032,7 +5233,10 @@ async def test_c2_gate_off_publishes_survivors_only(client, cache, monkeypatch):
 
     assert pollers.FEED_RETENTION_ENABLED is True  # the shipped default as of PR2
     monkeypatch.setattr(pollers, "FEED_RETENTION_ENABLED", False)
-    app_module.app.state.subway_stops = {"127N": {"name": "T", "lat": 40.7, "lon": -73.9}}
+    hold(
+        app_module.app.state,
+        subway_stops={"127N": {"name": "T", "lat": 40.7, "lon": -73.9}},
+    )
     monkeypatch.setattr(app_module.time, "time", lambda: 1000.0)
     monkeypatch.setattr(
         app_module,
@@ -5065,7 +5269,10 @@ async def test_c2_retained_arrivals_never_evict_fresh_ones(client, cache, monkey
     import pollers
 
     monkeypatch.setattr(pollers, "FEED_RETENTION_ENABLED", True)
-    app_module.app.state.subway_stops = {"127N": {"name": "T", "lat": 40.7, "lon": -73.9}}
+    hold(
+        app_module.app.state,
+        subway_stops={"127N": {"name": "T", "lat": 40.7, "lon": -73.9}},
+    )
     now1, now2 = 1000.0, 1400.0
 
     async def poll1(stops_arg, client_arg):
@@ -5111,7 +5318,10 @@ async def test_c2_retention_clock_is_not_reset_by_the_systems_write(client, cach
     import pollers
 
     monkeypatch.setattr(pollers, "FEED_RETENTION_ENABLED", True)
-    app_module.app.state.railroad_stops = {"MNR": {"1": {"name": "GCT", "lat": 40.7, "lon": -73.9}}}
+    hold(
+        app_module.app.state,
+        railroad_stops={"MNR": {"1": {"name": "GCT", "lat": 40.7, "lon": -73.9}}},
+    )
     cap = float(pollers.FEED_RETENTION_MAX_S)
     mnr = {**RAILROADS[0], "system": "MNR", "trip_id": "m1"}
 
@@ -5154,7 +5364,10 @@ async def test_c2_retention_clock_survives_an_empty_carried_list(client, cache, 
     import pollers
 
     monkeypatch.setattr(pollers, "FEED_RETENTION_ENABLED", True)
-    app_module.app.state.subway_stops = {"127N": {"name": "T", "lat": 40.7, "lon": -73.9}}
+    hold(
+        app_module.app.state,
+        subway_stops={"127N": {"name": "T", "lat": 40.7, "lon": -73.9}},
+    )
 
     async def poll1(stops_arg, client_arg):
         # ACE decodes with NO trains but a populated arrivals index, which the
@@ -5239,7 +5452,10 @@ async def test_c2_route_coverage_is_derived_from_the_served_by_group_data(
     }
     # And the railroad envelope publishes null coverage: its trains carry `system`,
     # so there is nothing for the client to join on.
-    app_module.app.state.railroad_stops = {"MNR": {"1": {"name": "G", "lat": 40.7, "lon": -73.9}}}
+    hold(
+        app_module.app.state,
+        railroad_stops={"MNR": {"1": {"name": "G", "lat": 40.7, "lon": -73.9}}},
+    )
 
     async def railroads(client_arg, stops_arg):
         return (
@@ -5330,8 +5546,11 @@ async def test_c3_bus_valid_empty_200_is_a_successful_quiet_poll(client, cache, 
 
 
 async def test_c3_path_empty_200_records_the_error_and_keeps_last_known(client, cache):
-    app_module.app.state.path_stops = {"26734": {"name": "WTC", "lat": 40.7, "lon": -74.0}}
-    app_module.app.state.path_static_status = "ready"
+    hold(
+        app_module.app.state,
+        path_stops={"26734": {"name": "WTC", "lat": 40.7, "lon": -74.0}},
+        path_static_status="ready",
+    )
     cache["path"].update(data=PATH_TRAINS, fetched_at=500.0, feed_timestamp=499.0, error=None)
 
     await app_module._refresh_path(app_module.app, client=_BytesClient(b""))
@@ -5347,8 +5566,11 @@ async def test_c3_ferry_empty_BODY_fails_while_valid_empty_still_replaces(client
     # thing: both produced zero boats, so a silent upstream failure emptied the
     # harbour at noon exactly as a real night does. They are now opposites, and
     # the distinction is byte-exact.
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
 
     # 1. VALID EMPTY (header, no entities): the boats went home. Still a success,
     #    still REPLACES, exactly as 14b specified and C2 PR2 renders.
@@ -5375,8 +5597,11 @@ async def test_c3_ferry_empty_body_on_the_VEHICLE_endpoint_alone_fails_the_poll(
     # whole suite green while an empty 200 on .../vehicleposition replaced the
     # boats with nothing and recorded no error, which is the audited bug exactly.
     # fetch_ferry_data decodes vehicles FIRST, so this is the leg that must raise.
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
     cache["ferry"].update(data=FERRY_BOATS, fetched_at=1.0, feed_timestamp=1.0, error=None)
 
     from feeds.ferry import FERRY_VEHICLE_ENDPOINT
@@ -5396,8 +5621,11 @@ async def test_c3_ferry_one_poisoned_endpoint_fails_the_whole_poll(client, cache
     # empty body on EITHER leg fails the poll rather than serving half a picture:
     # boats with no arrivals, or arrivals with no boats, would both be a quieter
     # lie than an honest failed poll.
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = FERRY_STATIC_DATA
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static=FERRY_STATIC_DATA,
+    )
     cache["ferry"].update(data=FERRY_BOATS, fetched_at=1.0, feed_timestamp=1.0, error=None)
 
     from feeds.ferry import FERRY_TRIPUPDATE_ENDPOINT
@@ -6067,8 +6295,11 @@ async def test_acceptance_other_healthy_contributors_remain_distinguishable(
     now = 5_000_000.0
     monkeypatch.setattr(app_module.time, "time", lambda: now)
     stops = json.loads((_FIXTURES / "subway_1_7_s_stops.json").read_text())
-    app_module.app.state.subway_stops = stops
-    app_module.app.state.subway_static_status = "ready"
+    hold(
+        app_module.app.state,
+        subway_stops=stops,
+        subway_static_status="ready",
+    )
     raw = (_FIXTURES / "subway_1_7_s.pb").read_bytes()
     stale_bytes = _shift_capture(raw, now, _STALE_LAG_S)
     fresh_bytes = _shift_capture(raw, now, 5.0)
@@ -6154,10 +6385,13 @@ async def test_acceptance_other_healthy_contributors_remain_distinguishable(
     ace_station = sorted(ace_rows)[0]
     healthy_station = sorted(healthy_rows)[0]
     assert ace_station not in healthy_rows, "the split leaked: no station may have both"
-    app_module.app.state.subway_stations = {
-        sid: {"name": "Under test", "lat": 40.7, "lon": -74.0}
-        for sid in (ace_station, healthy_station)
-    }
+    hold(
+        app_module.app.state,
+        subway_stations={
+            sid: {"name": "Under test", "lat": 40.7, "lon": -74.0}
+            for sid in (ace_station, healthy_station)
+        },
+    )
 
     stale_board = (await client.get(f"/api/subway-arrivals/{ace_station}")).json()
     fresh_board = (await client.get(f"/api/subway-arrivals/{healthy_station}")).json()
@@ -6268,8 +6502,11 @@ async def test_retained_rows_are_stamped_retained_and_flip_back_on_the_next_deco
     fresh rows retained on the very next poll that decodes.
     """
     monkeypatch.setattr(app_module.time, "time", lambda: 1000.0)
-    app_module.app.state.subway_stops = {"127": {"name": "Times Sq", "lat": 40.7, "lon": -74.0}}
-    app_module.app.state.subway_static_status = "ready"
+    hold(
+        app_module.app.state,
+        subway_stops={"127": {"name": "Times Sq", "lat": 40.7, "lon": -74.0}},
+        subway_static_status="ready",
+    )
     healthy = _subway_fetch({"ACE": [_train("ACE", "ace-1")], "NQRW": [_train("NQRW", "n-1")]}, [])
     monkeypatch.setattr(app_module, "fetch_subway_trains", healthy)
     await app_module._refresh_subways(app_module.app, client=None)

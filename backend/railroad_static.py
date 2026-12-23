@@ -3,10 +3,10 @@
 The Phase-2 data foundation: each system's stops, trips, shapes, and routes
 loaded into memory. Railroad GTFS diverges from the subway schema (opaque plain
 stop_ids with no N/S suffix, different shape_id formats), so the subway helpers in
-static_data are intentionally NOT reused. main.py's lifespan loads this at startup
-and stores the per-system stops on app.state.railroad_stops, which
-feeds._decode_railroad_placements uses to place the position-less trains at their
-next station. The trips and shapes tables feed the route-geometry builder, and the
+static_data are intentionally NOT reused. main.py's lifespan warms this in the
+background, and each system's tables become one RailroadGeneration (the design's 3.1),
+whose stops feeds._decode_railroad_placements uses to place the position-less trains at
+their next station. The trips and shapes tables feed the route-geometry builder, and the
 routes table supplies the rider-facing route names on /api/railroad-routes.
 """
 
@@ -16,15 +16,23 @@ import asyncio
 import csv
 import io
 import logging
+import time
 import zipfile
 from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import overload
 
 import env_seams
 import route_geometry
 from static_routes import fold_stop_routes
 from static_shared import (
     UNREADABLE_AT_LOAD,
+    ArchiveIdentity,
+    GenerationBuildError,
+    build_generation,
+    build_off_the_loop,
     cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
@@ -443,8 +451,8 @@ def build_railroad_route_shapes(
     table); `color` and `text_color` are that table's route_color and
     route_text_color, carried verbatim (see _parse_routes). Pass the table to fill
     all three, omit it for a geometry-only build, which leaves all three null. A pure
-    transform over the already-parsed tables (no zip read, no network), so the
-    lifespan builds it from app.state.railroad_static[system] without re-parsing.
+    transform over the already-parsed tables (no zip read, no network), which
+    generation_from_parse calls inside the build (build_railroad_generation).
     A route dropped here for having no usable geometry (below) also loses its
     name: it has no line to draw and no trains to place, so it is invisible either
     way (documented on the /api/railroad-routes endpoint).
@@ -486,8 +494,86 @@ def build_railroad_route_shapes(
     return routes
 
 
-async def _load_one(system: str) -> dict | None:
-    """Ensure/refresh one system's zip and parse it, or None when its archive fails.
+# ---------------------------------------------------------------------------
+# The generation (Release 2, Step 4a; the design's 3.1)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RailroadGeneration:
+    """Everything one railroad system's readers read, built from one publication and
+    assigned in one statement (static_generations.assign). LIRR and Metro-North are two
+    archives, so each has its own.
+
+    `stops` place the trains, name the boards and are the markers; `routes` are the drawn
+    lines; `station_routes` are the routes calling at each stop. The parse they were built
+    from is not kept (Q14). Frozen at the top and by convention below it, as NjtGeneration
+    is: the tables are plain dicts and lists that readers serve and nothing writes into."""
+
+    identity: ArchiveIdentity
+    stops: dict[str, dict]
+    routes: list[dict]
+    station_routes: dict[str, list[str]]
+
+
+def generation_from_parse(data: dict, *, identity: ArchiveIdentity) -> RailroadGeneration:
+    """One system's generation from its parsed tables (_parse_system's dict). Pure.
+
+    .get("stop_times"): the member is decorative (validate_railroad_stop_times), so without
+    it the index comes up empty and station popups omit their routes."""
+    return RailroadGeneration(
+        identity=identity,
+        stops=data["stops"],
+        routes=build_railroad_route_shapes(data["trips"], data["shapes"], data["routes"]),
+        station_routes=derive_railroad_stop_routes(data["trips"], data.get("stop_times") or {}),
+    )
+
+
+def build_railroad_generation(
+    system: str, path: Path, *, clock: Callable[[], float] = time.time
+) -> RailroadGeneration:
+    """THE PURE BUILDER for one system: its generation from the archive at `path`, read once
+    (static_shared.build_generation says what pure means here). Raises what the parse
+    raises for bytes it cannot read, and GenerationBuildError for a derivation's fault."""
+
+    def read(raw: bytes) -> dict:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            data = _parse_open(zf, path.stem)
+        _log_loaded(system, data)
+        return data
+
+    return build_generation(
+        f"railroad_{system}",
+        path,
+        read=read,
+        derive=lambda data, identity: generation_from_parse(data, identity=identity),
+        decorative_gate=validate_railroad_stop_times,
+        # An index that names a route is the one validate_railroad_stop_times builds and asks
+        # to be there, from the same two readers.
+        decorated=lambda generation: bool(generation.station_routes),
+        clock=clock,
+    )
+
+
+def _log_loaded(system: str, data: dict) -> None:
+    logger.info(
+        "Loaded %s static GTFS: %d stops, %d trips, %d shapes, %d routes",
+        system,
+        len(data["stops"]),
+        len(data["trips"]),
+        len(data["shapes"]),
+        len(data["routes"]),
+    )
+
+
+# What load_railroad_static is handed to build a system's generation with.
+Build = Callable[[str, Path], RailroadGeneration]
+
+
+async def _load_one(system: str, build: Build | None = None) -> dict | RailroadGeneration | None:
+    """Ensure/refresh one system's zip and read it, or None when its archive fails: its
+    parsed tables, or, handed a `build`, the generation it makes of the file in a worker
+    thread. Both take the same downloads, gates and failures; the warmup hands one.
 
     Lenient by design: a failed download, or a cached archive this system cannot read,
     logs and returns None rather than raising, so one system's archive can never take
@@ -503,6 +589,8 @@ async def _load_one(system: str) -> dict | None:
     systems, and the warmup's next rung reads both caches again. Returning None for it
     would be worse, not kinder: a partial result reaches ready and the missing system is
     never retried (F06, A05), so one EMFILE would drop a system until the next deploy.
+    A BUILD THAT RAISES is raised for the same reason: it says nothing about the archive
+    (static_shared.GenerationBuildError), and None for it would be never retried too.
     """
     zip_path = RAILROAD_STATIC_ZIPS[system]
     # FRESH NOW MEANS VALID AND RECENT (C5). R3's invalidate-on-empty-parse lived
@@ -543,6 +631,8 @@ async def _load_one(system: str) -> dict | None:
                 "%s static GTFS re-download failed (%s); using the cached copy", system, exc
             )
     try:
+        if build is not None:
+            return await build_off_the_loop(build, system, zip_path)
         data = _parse_system(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same
@@ -555,29 +645,37 @@ async def _load_one(system: str) -> dict | None:
         logger.warning("Cached %s static GTFS is unparseable (%s); discarding", system, exc)
         zip_path.unlink(missing_ok=True)
         return None
-    logger.info(
-        "Loaded %s static GTFS: %d stops, %d trips, %d shapes, %d routes",
-        system,
-        len(data["stops"]),
-        len(data["trips"]),
-        len(data["shapes"]),
-        len(data["routes"]),
-    )
+    _log_loaded(system, data)
     return data
 
 
-async def load_railroad_static() -> dict[str, dict | None]:
+@overload
+async def load_railroad_static() -> dict[str, dict | None]: ...
+@overload
+async def load_railroad_static(build: Build) -> dict[str, RailroadGeneration | None]: ...
+async def load_railroad_static(build: Build | None = None) -> dict:
     """Load per-system static GTFS for the railroads.
 
-    Returns {"LIRR": {stops, trips, shapes} | None, "MNR": {...} | None}. Each
+    Returns {"LIRR": {stops, trips, shapes} | None, "MNR": {...} | None}, or with a
+    `build` (build_railroad_generation, the warmup's) each system's generation in place
+    of its tables. Each
     system is ensured/refreshed and parsed independently and leniently: a failure
     for one leaves it None without raising or affecting the other, so this never
     raises on a single-system failure even though placement consumes it. The
     systems load concurrently to keep cold-start under the healthcheck window;
     _load_one turns its own archive's failures into None, so a plain gather (no
-    return_exceptions) preserves the per-system None semantics. What it raises is an
-    environment fault, which fails the attempt for both systems on purpose (see
-    _load_one): the warmup retries it with both caches kept.
+    return_exceptions) preserves the per-system None semantics. What it raises fails the
+    attempt for both systems on purpose (see _load_one): the warmup retries it with both
+    caches kept.
+
+    A DERIVATION'S RAISE (GenerationBuildError), OR A CANCELLATION (the attempt's deadline, a
+    shutdown), IS RAISED ONCE THE OTHER SYSTEM'S LOAD HAS ENDED TOO: the derivations ran after
+    both loads until they moved into the builds, and a load left running here would have the
+    retry's build of the same archive beside its own ("Open at the build", item 45). ANY OTHER
+    FAULT IS RAISED AT ONCE (the environment's OSError, a MemoryError, no thread to be had)
+    and leaves the other's load to end by itself, as before Step 4a. Whichever is met first
+    decides. A derivation's raise is logged before that wait, and after it what the other's
+    load raised, unless a deadline has ended the wait.
 
     NOTE the caller now reads the AGGREGATE (warmups._warm_railroad_static, R3): a
     result where EVERY system came back unusable (None, or parsed but carrying no
@@ -590,5 +688,25 @@ async def load_railroad_static() -> dict[str, dict | None]:
     moved, from "ready, fully degraded, never retried" to "failed, retry".
     """
     systems = list(RAILROAD_STATIC_URLS)
-    results = await asyncio.gather(*(_load_one(system) for system in systems))
+    loads = [asyncio.ensure_future(_load_one(system, build)) for system in systems]
+    try:
+        results = await asyncio.gather(*loads)
+    except (GenerationBuildError, asyncio.CancelledError) as first:
+        if isinstance(first, GenerationBuildError):
+            # Said here, because a deadline that ends the wait is what the attempt then raises.
+            logger.warning("Railroad static build failed (%s); the attempt fails with it", first)
+        else:
+            # A cancellation met just as a load failed finds the gather over, and reaches
+            # neither load. ONCE EACH: a second would end build_off_the_loop's own wait.
+            for load in loads:
+                if not load.cancelling():
+                    load.cancel()
+        # Cancelled while it waits, this gather cancels whatever load is still running.
+        ends = await asyncio.gather(*loads, return_exceptions=True)
+        for system, end in zip(systems, ends):
+            if isinstance(end, Exception) and end is not first:
+                logger.warning(
+                    "%s static GTFS load failed too (%s: %s)", system, type(end).__name__, end
+                )
+        raise
     return dict(zip(systems, results))

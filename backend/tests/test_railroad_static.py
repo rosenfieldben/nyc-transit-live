@@ -25,6 +25,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+from held_generations import held
 
 import main
 import railroad_static
@@ -634,16 +635,18 @@ async def test_an_environment_fault_in_one_system_fails_the_attempt_for_both(
         downloads.append(system)
 
     monkeypatch.setattr(railroad_static, "_download_zip", no_download)
-    real = railroad_static._parse_system
+    # Where the attempt reads each archive's tables: the parse inside its build, which names
+    # the file by its stem (Release 2, Step 4a; it was _parse_system, handed the path).
+    real = railroad_static._parse_open
     faults = {"left": 1}
 
-    def emfile_once_for_lirr(zip_path):
-        if zip_path == rail_paths["LIRR"] and faults["left"]:
+    def emfile_once_for_lirr(zf, name):
+        if name == rail_paths["LIRR"].stem and faults["left"]:
             faults["left"] -= 1
             raise OSError(errno.EMFILE, "Too many open files")
-        return real(zip_path)
+        return real(zf, name)
 
-    monkeypatch.setattr(railroad_static, "_parse_system", emfile_once_for_lirr)
+    monkeypatch.setattr(railroad_static, "_parse_open", emfile_once_for_lirr)
     app = types.SimpleNamespace(state=types.SimpleNamespace(railroad_static_status="loading"))
     task = asyncio.create_task(warmups._warm_railroad_static(app))
     seen: list[str] = []
@@ -662,7 +665,7 @@ async def test_an_environment_fault_in_one_system_fails_the_attempt_for_both(
     assert seen == ["loading", "failed", "ready"]
     assert faults["left"] == 0
     for system in ("LIRR", "MNR"):
-        assert "8" in app.state.railroad_static[system]["stops"], f"{system} serves"
+        assert "8" in held(app.state).railroad_static[system]["stops"], f"{system} serves"
         assert rail_paths[system].read_bytes() == cached[system], f"{system}'s cache is kept"
     assert downloads == []
 

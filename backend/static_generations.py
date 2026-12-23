@@ -1,0 +1,225 @@
+"""The generations readers hold for the subway, each railroad, PATH and the ferry: where
+they are read, where they are assigned, and the statuses derived from them (Release 2, Step
+4a; the design's 3.1).
+
+app.state.static maps an archive's key, the one static_archives and static_shared's records
+use, to ONE frozen object built from one publication: "subway", "railroad_LIRR",
+"railroad_MNR", "path" and "ferry" here, beside NJ Transit's "njt", whose reader, status and
+assignment are static_refresh's. Nothing else on app.state holds a table of theirs.
+
+THE READER RULE: a poll takes its generation once, before its first await, and a request
+once, at its top; each then reads only that object. Whoever awaits across a swap therefore
+finishes on the publication they started with.
+
+THE LIVE-STATE RULE: the rows a poll writes carry the generation it decoded them under
+(app.state.rows_generations, by archive, as njt_rows_generation is NJ Transit's), and a
+board names them from that one, never from the newest. At its first decoded poll under
+another generation a system's older live state is not carried in (pollers' refreshers say
+what each drops).
+
+THE STATUSES ARE DERIVED, so none can read `ready` beside tables that are not there. The
+strings the warmups store beside them (app.state.<group>_static_status) are the warmups'
+own record of their last attempt: the transition log reads them, and here only a stored
+"failed" is read, for a group that holds nothing.
+
+Nothing in this module checks, downloads or replaces an archive. Step 4b's refresh does, and
+assigns through `assign`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import Any
+
+from fastapi import FastAPI
+
+from ferry_static import FerryGeneration
+from path_static import PathGeneration
+from railroad_static import RailroadGeneration
+from static_data import SubwayGeneration
+
+Generation = SubwayGeneration | RailroadGeneration | PathGeneration | FerryGeneration
+
+SUBWAY = "subway"
+PATH = "path"
+FERRY = "ferry"
+# Each railroad system's archive, in the order the two are served in.
+RAILROADS = {"LIRR": "railroad_LIRR", "MNR": "railroad_MNR"}
+ARCHIVES = (SUBWAY, *RAILROADS.values(), PATH, FERRY)
+
+# Each warmup group: its stored string's name on app.state, and the archives whose
+# generations make it ready. The railroads are one group of two archives, ready when either
+# system's is held, since one system down is a degraded state worth serving.
+GROUPS = {
+    "subway_static_status": (SUBWAY,),
+    "railroad_static_status": tuple(RAILROADS.values()),
+    "path_static_status": (PATH,),
+    "ferry_static_status": (FERRY,),
+}
+
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+
+
+def _held(state: object) -> Mapping[str, Any]:
+    """app.state.static, empty where a state has none (a test's bare namespace)."""
+    return getattr(state, "static", None) or {}
+
+
+def subway(state: object) -> SubwayGeneration | None:
+    """The subway's generation, or None before the first is assigned."""
+    return _held(state).get(SUBWAY)
+
+
+def railroads(state: object) -> dict[str, RailroadGeneration]:
+    """Each railroad system's generation, by system, for the systems that hold one: BOTH
+    TAKEN IN THIS ONE CALL, so a poll or a request that reads the two reads one moment."""
+    held = _held(state)
+    return {
+        system: held[archive]
+        for system, archive in RAILROADS.items()
+        if held.get(archive) is not None
+    }
+
+
+def path(state: object) -> PathGeneration | None:
+    """PATH's generation, or None before the first is assigned."""
+    return _held(state).get(PATH)
+
+
+def ferry(state: object) -> FerryGeneration | None:
+    """The ferry's generation, or None before the first is assigned."""
+    return _held(state).get(FERRY)
+
+
+# ---------------------------------------------------------------------------
+# The live rows' generations
+# ---------------------------------------------------------------------------
+
+
+def _rows(state: object) -> Mapping[str, Any]:
+    """app.state.rows_generations, empty where a state has none."""
+    return getattr(state, "rows_generations", None) or {}
+
+
+def rows_are_of_another(state: object, archive: str, generation: Generation | None) -> bool:
+    """Whether the live rows of `archive` were decoded under a generation other than
+    `generation`, the one a poll has just decoded under: by the assigned OBJECT, as
+    _refresh_njt judges NJ Transit's, so one publication built twice is two. No rows held is
+    not another generation, so nothing is dropped where no swap happened."""
+    rows = _rows(state).get(archive)
+    return rows is not None and rows is not generation
+
+
+def note_rows(app: FastAPI, archive: str, generation: Generation | None) -> None:
+    """Record the generation `archive`'s live rows were decoded under, None where it now
+    holds none. Called in the block that writes the rows and the arrivals, with no await
+    between, so no request can find the two apart."""
+    rows = dict(_rows(app.state))
+    if generation is None:
+        rows.pop(archive, None)
+    else:
+        rows[archive] = generation
+    app.state.rows_generations = rows
+
+
+def subway_board(state: object) -> SubwayGeneration | None:
+    """What a station board names the subway's rows from: the generation they were decoded
+    under, or the live one while no rows are held."""
+    return _rows(state).get(SUBWAY) or subway(state)
+
+
+def railroad_board(state: object, system: str) -> RailroadGeneration | None:
+    """The same for one railroad system's rows."""
+    archive = RAILROADS[system]
+    return _rows(state).get(archive) or _held(state).get(archive)
+
+
+def path_board(state: object) -> PathGeneration | None:
+    """The same for PATH's rows."""
+    return _rows(state).get(PATH) or path(state)
+
+
+def ferry_board(state: object) -> FerryGeneration | None:
+    """The same for the ferry's rows, whose buckets are keyed by its routes' long names."""
+    return _rows(state).get(FERRY) or ferry(state)
+
+
+# ---------------------------------------------------------------------------
+# The derived statuses
+# ---------------------------------------------------------------------------
+
+
+def static_status(state: object, group: str) -> str:
+    """A warmup group's state, by its stored string's name (GROUPS): `ready` exactly when a
+    generation of the group is held, else `failed` where the cold start's last attempt
+    failed, else `loading`."""
+    held = _held(state)
+    if any(held.get(archive) is not None for archive in GROUPS[group]):
+        return "ready"
+    return "failed" if getattr(state, group, None) == "failed" else "loading"
+
+
+# ---------------------------------------------------------------------------
+# The one assignment
+# ---------------------------------------------------------------------------
+
+
+def assign(app: FastAPI, *generations: Generation, now: float) -> None:
+    """Make each of `generations` the one readers hold for its archive: ONE statement, with
+    promoted_at the wall-clock instant of it and nothing assigned beside it. The two
+    railroads of one load are handed in together, so no reader can find one without the
+    other.
+
+    A REPLACEMENT ENDS THE POLL LOOP'S SLEEP (3.1), so the next cycle decodes under the new
+    generation at once. A FIRST ASSIGNMENT DOES NOT: these systems' first rows arrive on the
+    next cycle, as they always have (NJ Transit's first does end it, static_refresh.assign_njt,
+    whose cold start is an archive's first check)."""
+    static = getattr(app.state, "static", None)
+    if static is None:
+        static = {}
+        app.state.static = static
+    promoted = {
+        generation.identity.archive: replace(
+            generation, identity=replace(generation.identity, promoted_at=now)
+        )
+        for generation in generations
+    }
+    replaces = any(static.get(archive) is not None for archive in promoted)
+    static.update(promoted)
+    wake = getattr(app.state, "poll_wake", None)
+    if replaces and wake is not None:
+        wake.set()
+
+
+# ---------------------------------------------------------------------------
+# What /api/status says of them
+# ---------------------------------------------------------------------------
+
+
+def archive_entries(state: object, recorded: Mapping[str, dict]) -> dict[str, dict]:
+    """static_archives with these five as /api/status serves them: the download fields
+    static_shared recorded, with the generation readers hold (3.5, as NJ Transit's entry has
+    since Step 1). `generation` is that generation's identity, `last_promoted_at` the instant
+    of its assignment, not of the file's rename, and `degraded_members` its own; both of the
+    first two are null while none is held. An archive held from a warm cache has an entry
+    though nothing was downloaded (4.8), and one neither held nor downloaded has none.
+
+    The refresh's fields are absent here, and null on the wire, until Step 4b refreshes
+    these archives."""
+    entries = dict(recorded)
+    for archive in ARCHIVES:
+        generation: Generation | None = _held(state).get(archive)
+        record = recorded.get(archive)
+        if generation is None and record is None:
+            continue
+        entry = dict(record or {"last_download_error": None, "failed_downloads": 0})
+        entry["last_promoted_at"] = generation.identity.promoted_at if generation else None
+        entry["generation"] = generation.identity.published() if generation else None
+        if generation is not None:
+            entry["degraded_members"] = dict(generation.identity.degraded_members)
+        entries[archive] = entry
+    return entries

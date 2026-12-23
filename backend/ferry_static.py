@@ -6,10 +6,10 @@ location_type and no parent_station (no child/parent split exists or is
 needed), so _parse_stops returns a single stops table. Modeled on
 path_static otherwise (opaque short-numeric stop ids, modal shape selection
 per route and direction). main.py's lifespan warms this in the background and
-stores the results on their own app.state fields (ferry_stops, ferry_routes):
-ferry stop ids are short numerics (e.g. 18) that collide with MTA and PATH
-numeric ids, so they are never merged into any shared namespace (the same
-system-scoped discipline as the alerts join).
+the tables become one FerryGeneration (the design's 3.1) under its own key: ferry
+stop ids are short numerics (e.g. 18) that collide with MTA and PATH numeric ids,
+so they are never merged into any shared namespace (the same system-scoped
+discipline as the alerts join).
 
 The static feed is published by Connexionz on behalf of NYC Ferry
 (agency_name "NYC Ferry", agency_url ferry.nyc).
@@ -27,15 +27,21 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import time
 import zipfile
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import IO, overload
 
 import env_seams
 from static_routes import fold_stop_routes
 from static_shared import (
     UNREADABLE_AT_LOAD,
+    ArchiveIdentity,
+    build_generation,
+    build_off_the_loop,
     cache_is_fresh,
     cached_archive_is_usable,
     parse_member,
@@ -283,8 +289,8 @@ def derive_ferry_stop_routes(
     """Pure: stop_id -> sorted [route_id] serving it. Ferry stops are flat (no
     parent/child fold), so the stop_times stop ids join directly. Delegates the
     join to static_routes.fold_stop_routes after pulling route_id out of each
-    trip record. No zip read, so the warmup builds it from app.state.ferry_static
-    without re-parsing, like build_ferry_route_shapes."""
+    trip record. No zip read: generation_from_parse calls it on the parsed tables, like
+    build_ferry_route_shapes."""
     trip_routes = {trip_id: t.get("route_id") for trip_id, t in trips.items()}
     return fold_stop_routes(trip_routes, stop_times)
 
@@ -347,9 +353,9 @@ def build_ferry_route_shapes(
     Returns [{"id": route_id, "name", "color", "text_color", "shape"}, ...]
     sorted by route id, where "shape" is the kept polylines ([[lat, lon], ...]
     lists). A pure transform over the already-parsed tables (no zip read, no
-    network), so the lifespan builds it from app.state.ferry_static without
-    re-parsing. name/color/text_color come from the routes table (null when
-    absent).
+    network), which generation_from_parse calls inside the build
+    (build_ferry_generation). name/color/text_color come from the routes table (null
+    when absent).
 
     Identical modal-shape discipline to build_path_route_shapes: pick the MOST
     COMMON shape_id per (route_id, direction_id) by trip count (five NYC Ferry
@@ -409,8 +415,93 @@ def build_ferry_route_shapes(
     return out
 
 
-async def load_ferry_static() -> dict:
-    """Ensure/refresh the NYC Ferry GTFS zip and parse it.
+# ---------------------------------------------------------------------------
+# The generation (Release 2, Step 4a; the design's 3.1)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FerryGeneration:
+    """Everything the ferry's readers read, built from one publication and assigned in one
+    statement (static_generations.assign).
+
+    `stops` are the docks (the markers and the boards' names), `routes` the drawn lines and
+    `station_routes` the routes calling at each dock. `trips` and `route_records` are the
+    parsed trips.txt and routes.txt, kept because the decode joins every boat and every
+    departure against them, a realtime trip descriptor carrying no route of its own
+    (feeds.ferry, 14b); nothing else of the parse is kept (Q14). Frozen at the top and by
+    convention below it, as NjtGeneration is."""
+
+    identity: ArchiveIdentity
+    stops: dict[str, dict]
+    routes: list[dict]
+    station_routes: dict[str, list[str]]
+    trips: dict[str, dict]
+    route_records: dict[str, dict]
+
+
+def generation_from_parse(data: dict, *, identity: ArchiveIdentity) -> FerryGeneration:
+    """The ferry's generation from its parsed tables (_parse_open's dict). Pure.
+
+    .get("stop_times"): the committed trim carries no such table, and without it the index
+    comes up empty and dock popups omit their routes."""
+    return FerryGeneration(
+        identity=identity,
+        stops=data["stops"],
+        routes=build_ferry_route_shapes(data["trips"], data["shapes"], data["routes"]),
+        station_routes=derive_ferry_stop_routes(data["trips"], data.get("stop_times") or {}),
+        trips=data["trips"],
+        route_records=data["routes"],
+    )
+
+
+def build_ferry_generation(
+    path: Path, *, clock: Callable[[], float] = time.time
+) -> FerryGeneration:
+    """THE PURE BUILDER: the ferry's generation from the archive at `path`, read once
+    (static_shared.build_generation says what pure means here). The ferry has no
+    decorative member, so its identity names none degraded."""
+
+    def read(raw: bytes) -> dict:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            data = _parse_open(zf)
+        _log_loaded(data)
+        return data
+
+    return build_generation(
+        "ferry",
+        path,
+        read=read,
+        derive=lambda data, identity: generation_from_parse(data, identity=identity),
+        clock=clock,
+    )
+
+
+def _log_loaded(data: dict) -> None:
+    logger.info(
+        "Loaded NYC Ferry static GTFS: %d stops, %d routes, %d shapes, %d trips",
+        len(data["stops"]),
+        len(data["routes"]),
+        len(data["shapes"]),
+        len(data["trips"]),
+    )
+
+
+# What load_ferry_static is handed to build the generation with.
+Build = Callable[[Path], FerryGeneration]
+
+
+@overload
+async def load_ferry_static() -> dict: ...
+@overload
+async def load_ferry_static(build: Build) -> FerryGeneration | None: ...
+async def load_ferry_static(build: Build | None = None) -> dict | FerryGeneration | None:
+    """Ensure/refresh the NYC Ferry GTFS zip and read it.
+
+    HANDED A `build` (build_ferry_generation, the warmup's), it returns the generation the
+    build makes of the file, in a worker thread, or None on the failures below. With none
+    it returns the parsed tables, for the tests and the fixture tooling. Both take the
+    same downloads, gates and failures; a derivation that raises is raised.
 
     Returns {stops, trips, shapes, routes} on success, or {} on any failure.
     Lenient by design, matching load_path_static: a download or parse failure
@@ -438,7 +529,7 @@ async def load_ferry_static() -> dict:
         except Exception as exc:
             if not usable:
                 logger.warning("NYC Ferry static GTFS download failed (%s); no cached copy", exc)
-                return {}
+                return {} if build is None else None
             # Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age
             # policy exists to pick up upstream's corrections, so it yields to
             # validity rather than dropping a working system. staged_fetch
@@ -447,6 +538,8 @@ async def load_ferry_static() -> dict:
                 "NYC Ferry static GTFS re-download failed (%s); using the cached copy", exc
             )
     try:
+        if build is not None:
+            return await build_off_the_loop(build, zip_path)
         data = _parse_zip(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same
@@ -458,12 +551,6 @@ async def load_ferry_static() -> dict:
         # (static_shared.UNREADABLE_AT_LOAD, which says why OSError is not one).
         logger.warning("Cached NYC Ferry static GTFS is unparseable (%s); discarding", exc)
         zip_path.unlink(missing_ok=True)
-        return {}
-    logger.info(
-        "Loaded NYC Ferry static GTFS: %d stops, %d routes, %d shapes, %d trips",
-        len(data["stops"]),
-        len(data["routes"]),
-        len(data["shapes"]),
-        len(data["trips"]),
-    )
+        return {} if build is None else None
+    _log_loaded(data)
     return data

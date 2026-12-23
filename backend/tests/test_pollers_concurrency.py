@@ -21,6 +21,7 @@ import httpx
 import njt_generations
 import pytest
 from google.protobuf.message import DecodeError
+from held_generations import hold
 
 import feeds
 import main as app_module
@@ -351,8 +352,11 @@ async def test_c4_ferry_pair_records_exactly_one_sanitized_failure(cache, monkey
     # a repr listing the endpoints.
     from feeds.ferry import FERRY_TRIPUPDATE_ENDPOINT, FERRY_VEHICLE_ENDPOINT
 
-    app_module.app.state.ferry_static_status = "ready"
-    app_module.app.state.ferry_static = {"trips": {}, "routes": {}}
+    hold(
+        app_module.app.state,
+        ferry_static_status="ready",
+        ferry_static={"trips": {}, "routes": {}},
+    )
     cache["ferry"].update(data=[{"id": "H1"}], fetched_at=1.0, error=None)
 
     client = _PairClient(failing=FERRY_TRIPUPDATE_ENDPOINT, hanging=FERRY_VEHICLE_ENDPOINT)

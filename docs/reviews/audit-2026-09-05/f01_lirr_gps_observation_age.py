@@ -112,6 +112,7 @@ _hermetic.contain()
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "tests"))
 
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import test_f01_positions as world  # noqa: E402  (the acceptance world, not a copy)
 from google.transit import gtfs_realtime_pb2 as pb  # noqa: E402
 
@@ -271,8 +272,11 @@ def prime_app() -> None:
     state = app_module.app.state
     state.feed_cache = {"railroads": app_module._fresh_entry()}
     state.railroad_feed_health = None
-    state.railroad_static_status = "ready"
-    state.railroad_stops = {system: world._stops(system) for system in feeds.RAILROAD_FEED_URLS}
+    held_generations.hold(
+        state,
+        railroad_static_status="ready",
+        railroad_stops={system: world._stops(system) for system in feeds.RAILROAD_FEED_URLS},
+    )
     state.railroad_arrivals = {}
     state.railroad_positions = {}
 

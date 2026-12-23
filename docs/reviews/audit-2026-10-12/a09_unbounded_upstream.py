@@ -437,8 +437,10 @@ import _hermetic  # noqa: E402
 
 _hermetic.contain()
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 from fastapi import FastAPI  # noqa: E402
 
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
 import static_data  # noqa: E402
 import static_shared  # noqa: E402
@@ -865,7 +867,7 @@ async def run_warmup_attempt(pub: Publication, deadline_s: float) -> dict:
                 "max_gap_ms": longest_gap_ms(stamps),
                 "route_lines": sum(
                     len(route["polylines"])
-                    for route in getattr(app.state, "subway_routes", None) or []
+                    for route in held_generations.held(app.state).subway_routes or []
                 ),
                 "transfer_done": transfer_done,
                 "log": [line for line in tap.lines if "subway_static_status" in line],
@@ -1060,7 +1062,8 @@ async def arm1() -> dict:
     lines_standalone = 0
     for _ in range(3):
         t0 = time.perf_counter()
-        lines_standalone = sum(len(r["polylines"]) for r in static_data.load_subway_route_shapes())
+        drawn = static_data.load_subway_route_shapes(CACHE)
+        lines_standalone = sum(len(r["polylines"]) for r in drawn)
         yardstick.append((time.perf_counter() - t0) * 1000)
     s_ms = min(yardstick)
     d = {

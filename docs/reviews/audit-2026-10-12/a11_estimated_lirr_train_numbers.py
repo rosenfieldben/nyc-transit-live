@@ -137,12 +137,14 @@ import _hermetic  # noqa: E402
 _hermetic.contain()
 
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 import httpx  # noqa: E402
 from google.transit import gtfs_realtime_pb2 as pb  # noqa: E402
 
 import cache  # noqa: E402
 import feeds  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main as app_module  # noqa: E402  (the real FastAPI app)
 import pollers  # noqa: E402
 
@@ -303,8 +305,11 @@ def prime() -> None:
     state = APP.state
     state.feed_cache = {"railroads": cache._fresh_entry()}
     state.railroad_feed_health = None
-    state.railroad_static_status = "ready"
-    state.railroad_stops = {"LIRR": LIRR_STOPS, "MNR": MNR_STOPS}
+    held_generations.hold(
+        state,
+        railroad_static_status="ready",
+        railroad_stops={"LIRR": LIRR_STOPS, "MNR": MNR_STOPS},
+    )
     state.railroad_arrivals = {}
     state.railroad_positions = {}
 

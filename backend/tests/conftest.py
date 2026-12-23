@@ -5,6 +5,7 @@ import from here directly (`from conftest import golden_fixture_guard`).
 """
 
 import os
+import sys
 
 import pytest
 
@@ -39,6 +40,48 @@ def pytest_runtest_setup(item):
     marker = item.get_closest_marker("missing_golden")
     if marker is not None:
         pytest.fail(marker.args[0], pytrace=False)
+
+
+# ---------------------------------------------------------------------------
+# The shared app's static state: what one test holds, no later test finds
+# ---------------------------------------------------------------------------
+
+# What main.app holds of the static archives (Release 2, Step 4a): the generations, the
+# generations its live rows were decoded under, and the four warmups' own records.
+STATIC_STATE = (
+    "static",
+    "rows_generations",
+    "subway_static_status",
+    "railroad_static_status",
+    "path_static_status",
+    "ferry_static_status",
+)
+
+
+@pytest.fixture(autouse=True)
+def static_state_ends_with_its_test():
+    """Put main.app's static state back as each test found it.
+
+    A test that boots the real lifespan (the pin of Step 4a, test_api's cold start) leaves
+    whatever it loaded on the one app every module shares. Until Step 4a that was eighteen
+    separate fields, and a test that set the few it read never met the rest. Now each group's
+    status is derived from what is held, so a leftover generation is a loaded archive, and a
+    leftover "ready" with none is one still loading, which NJ Transit's first check waits on
+    (Q25): a later test would pass or hang by the order the files ran in."""
+
+    def found() -> dict:
+        main = sys.modules.get("main")
+        state = getattr(getattr(main, "app", None), "state", None)
+        return {name: getattr(state, name) for name in STATIC_STATE if hasattr(state, name)}
+
+    before = found()
+    yield
+    for name in found():
+        state = sys.modules["main"].app.state
+        if name in before:
+            setattr(state, name, before[name])
+        else:
+            delattr(state, name)
 
 
 # ---------------------------------------------------------------------------

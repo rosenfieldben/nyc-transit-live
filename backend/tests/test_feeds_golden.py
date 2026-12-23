@@ -20,7 +20,7 @@ static GTFS present:
                     follow_redirects=True).content
     feed = pb.FeedMessage(); feed.ParseFromString(raw)
     now = float(feed.header.timestamp)
-    allstops = static_data._parse_stops()
+    allstops = static_data._parse_stops(static_data.SUBWAY_GTFS_ZIP)
     ref = {s.stop_id for e in feed.entity if e.HasField("trip_update")
            for s in e.trip_update.stop_time_update if s.stop_id}
     stops = {k: allstops[k] for k in sorted(ref) if k in allstops}

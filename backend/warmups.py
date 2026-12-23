@@ -1,5 +1,11 @@
-"""Background static-GTFS warmup tasks: load each static group off the startup
-critical path, retrying on failure, and flip its app.state status field.
+"""Background static-GTFS warmup tasks: build each static group's first generation off the
+startup critical path, retrying on failure, assign it, and return.
+
+ONE BUILD, ONE ASSIGNMENT (Release 2, Steps 1 and 4a; the design's 3.1). Each attempt makes
+whole, immutable generations inside its own `try`, and static_generations.assign hands them
+to the readers in one statement, so a build that raises assigns nothing and is retried on
+the rungs. The status strings written here are the warmups' record of their last attempt,
+for the transition log; readers derive a group's state from what is held.
 
 Depends on main for the subway loaders and the retry constants (STATIC_RETRY_S,
 STATIC_RETRY_SCHEDULE_S, STATIC_ATTEMPT_DEADLINE_S): those are the names the tests
@@ -35,6 +41,8 @@ import njt_auth
 import njt_static
 import path_static
 import railroad_static
+import static_data
+import static_generations
 import static_refresh
 
 # Log through the "main" logger (not __name__) so the transition logs and the
@@ -157,52 +165,38 @@ async def _fail_and_wait(app: FastAPI, field: str, exc: BaseException, attempt: 
 
 
 async def _warm_subway_static(app: FastAPI) -> None:
-    """Load the subway static GTFS (stops, route lines, station markers) in the
-    background, retrying on the STATIC_RETRY_SCHEDULE_S backoff until it succeeds.
-    Fills the same app.state fields the handlers read, then flips the group to
-    ready. A failed attempt leaves stops None, so the poller keeps noting a
-    warming 503 and /healthz reports the failure until a retry succeeds."""
+    """Build the subway's first generation (stops, route lines, station markers, the
+    routes and complex indexes) in the background, retrying on the
+    STATIC_RETRY_SCHEDULE_S backoff until it succeeds, then assign it. A failed attempt
+    assigns nothing, so the poller keeps noting a warming 503 and /healthz reports the
+    failure until a retry succeeds."""
     attempt = 0
     while True:
         try:
-            # Whole-attempt deadline (see main.STATIC_ATTEMPT_DEADLINE_S). It bounds
-            # the download and the inline parses; the to_thread parses below can outlive
-            # it (a Python thread cannot be force-cancelled), which is fine because a
-            # CPU-bound parse finishes on its own, unlike a network transfer that can
-            # trickle forever. A timeout raises TimeoutError, caught by `except
-            # Exception` below and driven down the same failed-then-retry path.
+            # Whole-attempt deadline (see main.STATIC_ATTEMPT_DEADLINE_S). It bounds the
+            # download; the build after it runs in a thread, which cannot be stopped, so
+            # an expiry there is delivered once the build has ended
+            # (static_shared.build_off_the_loop). A timeout raises TimeoutError, caught by
+            # `except Exception` below and driven down the same failed-then-retry path.
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
-                stops = await main.load_subway_stops()
-                # Off the event loop as well (claude/static-rule-siblings, D5). shapes.txt
-                # is 150,744 rows on the live publication, and once validation moved off
-                # the loop this parse was the longest stall left on it, about half a
-                # second at every start (A09's next arm, measured by
-                # backend/scripts/measure_subway_validation.py). It reuses the zip the
-                # stops load ensured.
-                routes = await asyncio.to_thread(main.load_subway_route_shapes)
-                stations = main.load_subway_stations()
-                # Off the event loop: this one parses the full stop_times.txt (~36 MB,
-                # millions of rows), so running it inline would block every other warmup,
-                # the pollers, and /healthz for the length of the parse. The lighter
-                # sibling loaders (stations, complexes) stay inline as before.
-                station_routes = await asyncio.to_thread(main.load_subway_station_routes)
-                # Inline: transfers.txt is about 8 KB and 613 rows, so this is one of the
-                # light loaders, and it raises on a problem like the index above.
-                station_complexes = main.load_subway_station_complexes()
+                # The download and its gates, which ensure the archive the build reads.
+                await main.load_subway_stops()
+                # EVERY TABLE FROM ONE READ, and all of it off the event loop. The heavy
+                # two were threaded already: shapes.txt (150,744 rows on the live
+                # publication, about half a second; claude/static-rule-siblings, D5, A09's
+                # next arm) and stop_times.txt (~36 MB, millions of rows). The loaders are
+                # looked up on main, as this module's docstring says.
+                generation = await static_data.load_subway_generation(loaders=main)
         except Exception as exc:
             attempt = await _fail_and_wait(app, "subway_static_status", exc, attempt)
             continue
-        app.state.subway_stops = stops
-        app.state.subway_routes = routes
-        app.state.subway_stations = stations
-        app.state.subway_station_routes = station_routes
-        app.state.subway_station_complexes = station_complexes
+        static_generations.assign(app, generation, now=time.time())
         _set_static_status(app, "subway_static_status", "ready")
         return
 
 
 async def _warm_railroad_static(app: FastAPI) -> None:
-    """Load the railroad static GTFS in the background, retrying on the
+    """Build each railroad system's first generation in the background, retrying on the
     STATIC_RETRY_SCHEDULE_S backoff. load_railroad_static is lenient per system (a
     download or parse failure for one system yields None for it, GPS-only, without
     raising), and that PARTIAL result still reaches ready: one system down is a
@@ -211,8 +205,8 @@ async def _warm_railroad_static(app: FastAPI) -> None:
     empty (below), whether that is None or a parse that yielded no stops: that is a
     total failure wearing a success's clothes, and it used to be marked ready and
     never retried, so a boot-time outage that cleared a minute later stayed broken
-    until the next deploy. Fills the derived stops and
-    route geometry the handlers read."""
+    until the next deploy. A BUILD THAT RAISES fails the whole attempt, both systems of
+    it, and the rungs retry it ("Open at the build", item 49)."""
     attempt = 0
     while True:
         try:
@@ -221,11 +215,14 @@ async def _warm_railroad_static(app: FastAPI) -> None:
             # wedged attempt cannot stall this retry loop forever. A timeout raises
             # TimeoutError, caught below and retried like any other load failure.
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
-                data = await railroad_static.load_railroad_static()
+                loaded = await railroad_static.load_railroad_static(
+                    railroad_static.build_railroad_generation
+                )
         except Exception as exc:
             attempt = await _fail_and_wait(app, "railroad_static_status", exc, attempt)
             continue
-        if not any(d and d.get("stops") for d in data.values()):
+        built = [generation for generation in loaded.values() if generation is not None]
+        if not any(generation.stops for generation in built):
             # EVERY system failed. The loader is deliberately lenient per system and
             # never raises for this (its per-system None contract is load-bearing for
             # the single-failure case), so the AGGREGATE judgment lives here, in the
@@ -239,8 +236,7 @@ async def _warm_railroad_static(app: FastAPI) -> None:
             # siblings: a system that downloaded and parsed but yielded zero stops is
             # just as unusable as one that returned None (it places no trains and its
             # endpoint would serve [] under a one-hour cache header), so it must not
-            # be the thing that rescues the group from retrying. `d and d.get("stops")`
-            # covers both shapes at once.
+            # be the thing that rescues the group from retrying.
             attempt = await _fail_and_wait(
                 app,
                 "railroad_static_status",
@@ -248,39 +244,18 @@ async def _warm_railroad_static(app: FastAPI) -> None:
                 attempt,
             )
             continue
-        app.state.railroad_static = data
-        # Derived so the placement path (_refresh_railroads) reads stops unchanged;
-        # a None system stays None (GPS-only), never a crash.
-        app.state.railroad_stops = {
-            system: (d["stops"] if d else None) for system, d in data.items()
-        }
-        app.state.railroad_routes = {
-            system: (
-                railroad_static.build_railroad_route_shapes(d["trips"], d["shapes"], d["routes"])
-                if d
-                else []
-            )
-            for system, d in data.items()
-        }
-        # Routes-per-station index per system (H5). .get("stop_times"): a cached
-        # zip from before H5 parses without the table, so the derive comes up
-        # empty and station popups just omit routes, rather than the load failing.
-        app.state.railroad_station_routes = {
-            system: (
-                railroad_static.derive_railroad_stop_routes(d["trips"], d.get("stop_times") or {})
-                if d
-                else {}
-            )
-            for system, d in data.items()
-        }
+        # BOTH SYSTEMS IN ONE STATEMENT. A system the loader gave no tables for holds no
+        # generation (GPS-only, never a crash), and is not retried while the other holds one
+        # (F06), until Step 4b.
+        static_generations.assign(app, *built, now=time.time())
         _set_static_status(app, "railroad_static_status", "ready")
         return
 
 
 async def _warm_path_static(app: FastAPI) -> None:
-    """Load the PATH static GTFS in the background, retrying on the
+    """Build PATH's first generation in the background, retrying on the
     STATIC_RETRY_SCHEDULE_S backoff. load_path_static is lenient (a download or
-    parse failure yields {} without raising), and PATH is a SINGLE system: unlike
+    parse failure yields None without raising), and PATH is a SINGLE system: unlike
     the railroad group, which reaches ready with one system None because the other
     still deserves serving, an empty PATH result means the only system failed,
     so the group stays failed and retries. That keeps the endpoint contract
@@ -295,11 +270,11 @@ async def _warm_path_static(app: FastAPI) -> None:
             # just the download, this bounds the whole attempt. A timeout raises
             # TimeoutError, caught below and retried like any other load failure.
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
-                data = await path_static.load_path_static()
+                generation = await path_static.load_path_static(path_static.build_path_generation)
         except Exception as exc:
             attempt = await _fail_and_wait(app, "path_static_status", exc, attempt)
             continue
-        if not data.get("stops"):
+        if generation is None or not generation.stops:
             attempt = await _fail_and_wait(
                 app,
                 "path_static_status",
@@ -307,38 +282,18 @@ async def _warm_path_static(app: FastAPI) -> None:
                 attempt,
             )
             continue
-        app.state.path_static = data
-        app.state.path_stops = data["stops"]
-        app.state.path_routes = path_static.build_path_route_shapes(
-            data["trips"], data["shapes"], data["routes"]
-        )
-        # The advance matcher's successor relation. .get(): a cached zip from
-        # before 13d parses without a stop_times table, and the group must
-        # still reach ready (matching degrades to same-stop only, which
-        # load_path_static already warned about).
-        app.state.path_station_order = path_static.build_path_station_order(
-            data["trips"], data.get("stop_times") or {}, data["child_to_parent"], data["stops"]
-        )
-        # Routes-per-station index (H5). Same .get("stop_times") leniency as the
-        # station order: a pre-13d cached zip has no stop_times, so the index
-        # comes up empty and station popups omit routes, rather than failing.
-        app.state.path_station_routes = path_static.derive_path_station_routes(
-            data["trips"], data.get("stop_times") or {}, data["child_to_parent"]
-        )
+        static_generations.assign(app, generation, now=time.time())
         _set_static_status(app, "path_static_status", "ready")
         return
 
 
 async def _warm_ferry_static(app: FastAPI) -> None:
-    """Load the NYC Ferry static GTFS in the background, retrying on the
+    """Build the ferry's first generation in the background, retrying on the
     STATIC_RETRY_SCHEDULE_S backoff. Exactly the PATH single-system pattern: load_ferry_static
     is lenient (None on any failure, no raise), and an empty result means the
     only system failed, so the group stays failed and retries. That keeps the
     endpoint contract honest: while failed they serve [] under no-cache ("ask
-    again later"), and ready-with-cache-headers is only reached with real data.
-    ferry_static (the full parsed tables, including the trip -> route map 14b
-    needs) is kept on app.state for that later phase to consume without
-    re-parsing."""
+    again later"), and ready-with-cache-headers is only reached with real data."""
     attempt = 0
     while True:
         try:
@@ -347,11 +302,13 @@ async def _warm_ferry_static(app: FastAPI) -> None:
             # cannot stall this retry loop forever. A timeout raises TimeoutError,
             # caught below and retried like any other load failure.
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
-                data = await ferry_static.load_ferry_static()
+                generation = await ferry_static.load_ferry_static(
+                    ferry_static.build_ferry_generation
+                )
         except Exception as exc:
             attempt = await _fail_and_wait(app, "ferry_static_status", exc, attempt)
             continue
-        if not data.get("stops"):
+        if generation is None or not generation.stops:
             attempt = await _fail_and_wait(
                 app,
                 "ferry_static_status",
@@ -359,18 +316,7 @@ async def _warm_ferry_static(app: FastAPI) -> None:
                 attempt,
             )
             continue
-        app.state.ferry_static = data
-        app.state.ferry_stops = data["stops"]
-        app.state.ferry_routes = ferry_static.build_ferry_route_shapes(
-            data["trips"], data["shapes"], data["routes"]
-        )
-        # Routes-per-station index (H5). .get("stop_times"): a cached zip parsed
-        # before H5 (or the committed trim, which carries no stop_times) yields
-        # an empty index, so dock popups just omit the served routes rather than
-        # the load failing.
-        app.state.ferry_station_routes = ferry_static.derive_ferry_stop_routes(
-            data["trips"], data.get("stop_times") or {}
-        )
+        static_generations.assign(app, generation, now=time.time())
         _set_static_status(app, "ferry_static_status", "ready")
         return
 

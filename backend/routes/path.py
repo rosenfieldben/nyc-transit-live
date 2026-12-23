@@ -7,6 +7,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import static_generations
 from cache import (
     _oldest_row_observed_at,
     _require_filled_cache,
@@ -21,7 +22,7 @@ router = APIRouter()
 
 # PATH parent station ids are 5-digit numerics (26733 Newark, 26734 WTC);
 # allow up to 6 digits for headroom. Like the other station-id regexes this is
-# only a cheap malformed-input pre-filter: membership in app.state.path_stops
+# only a cheap malformed-input pre-filter: membership in the generation's stops
 # is the real gate. PATH ids live in their own namespace (they collide
 # numerically with MTA ids), so this never mixes with the MTA regexes.
 _PATH_STATION_ID_RE = re.compile(r"^[0-9]{1,6}$")
@@ -36,15 +37,20 @@ async def get_path_stops(request: Request, response: Response) -> list[dict]:
     loading; a failed (retrying) load serves [] under no-cache, so an empty
     200 means "ask again later", never success."""
     app = request.app
-    status = getattr(app.state, "path_static_status", "loading")
-    if not _static_endpoint_ready(status, response, "Static PATH GTFS is still loading."):
+    generation = static_generations.path(app.state)
+    status = static_generations.static_status(app.state, "path_static_status")
+    if (
+        not _static_endpoint_ready(status, response, "Static PATH GTFS is still loading.")
+        or generation is None
+    ):
         return []
-    stops = getattr(app.state, "path_stops", None) or {}
-    station_routes = getattr(app.state, "path_station_routes", None) or {}
     # Merge the routes-per-station index (H5) onto each parent-station dict
-    # without mutating the cached app.state stops. Empty when the derive found
+    # without mutating the generation's stops. Empty when the derive found
     # none (or a pre-H5 cached zip lacked stop_times).
-    return [{**s, "routes": station_routes.get(sid, [])} for sid, s in stops.items()]
+    return [
+        {**s, "routes": generation.station_routes.get(sid, [])}
+        for sid, s in generation.stops.items()
+    ]
 
 
 @router.get("/api/path-routes", response_model=list[PathRoute])
@@ -64,13 +70,16 @@ async def get_path_routes(request: Request, response: Response) -> list[dict]:
     an hour. path-stops needs no such guard: an empty-stops load marks the group
     failed instead of ready, so a ready path-stops response is never empty."""
     app = request.app
-    status = getattr(app.state, "path_static_status", "loading")
-    if not _static_endpoint_ready(status, response, "Static PATH GTFS is still loading."):
+    generation = static_generations.path(app.state)
+    status = static_generations.static_status(app.state, "path_static_status")
+    if (
+        not _static_endpoint_ready(status, response, "Static PATH GTFS is still loading.")
+        or generation is None
+    ):
         return []
-    routes = getattr(app.state, "path_routes", None) or []
-    if not routes:
+    if not generation.routes:
         response.headers["Cache-Control"] = "no-cache"
-    return routes
+    return generation.routes
 
 
 @router.get("/api/path", response_model=PathFeed)
@@ -111,7 +120,9 @@ async def get_path_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["path"]
     _require_filled_cache(entry)
-    stops = getattr(app.state, "path_stops", None) or {}
+    # The rows' own generation names them, never the newest (3.1's live-state rule).
+    generation = static_generations.path_board(app.state)
+    stops = generation.stops if generation is not None else {}
     if not _PATH_STATION_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown PATH station {stop_id}.")
     rows = (getattr(app.state, "path_arrivals", None) or {}).get(stop_id, {})

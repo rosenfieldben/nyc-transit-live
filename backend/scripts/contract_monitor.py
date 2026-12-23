@@ -1790,11 +1790,9 @@ def _parse_zip_bytes(parse_zip: Callable[[Path], dict], raw: bytes, filename: st
 
 def _parse_subway_bytes(raw: bytes) -> dict:
     """Parse subway stops/stations/route-shapes from fetched zip bytes by reusing
-    static_data's parsers. Those read a fixed module path and take no bytes
-    argument, so the monitor writes a temp copy and points the module constant at
-    it for the parse, restoring it after. WHY not fork the parse: static_data
-    exposes no bytes-level entry point, and reimplementing its stops.txt /
-    shapes.txt parse is exactly the divergence this monitor exists to catch.
+    static_data's parsers, handed the temp copy the gate below reads too. WHY not
+    fork the parse: reimplementing its stops.txt / shapes.txt parse is exactly the
+    divergence this monitor exists to catch.
     load_subway_stations / load_subway_route_shapes swallow their own errors and
     return empty, so stops (which raises on a bad zip) is the parse-validity
     signal.
@@ -1807,19 +1805,14 @@ def _parse_subway_bytes(raw: bytes) -> dict:
     with tempfile.TemporaryDirectory() as td:
         zpath = Path(td) / "gtfs_subway.zip"
         zpath.write_bytes(raw)
-        original = static_data.SUBWAY_GTFS_ZIP
-        static_data.SUBWAY_GTFS_ZIP = zpath
+        stops = static_data._parse_stops(zpath)
+        stations = static_data.load_subway_stations(zpath)
+        shapes = static_data.load_subway_route_shapes(zpath)
         try:
-            stops = static_data._parse_stops()
-            stations = static_data.load_subway_stations()
-            shapes = static_data.load_subway_route_shapes()
-            try:
-                static_shared.validate_archive(zpath, DECORATIVE_GATES["subway-static"])
-                geometry = None
-            except static_shared.StaticValidationError as exc:
-                geometry = str(exc)
-        finally:
-            static_data.SUBWAY_GTFS_ZIP = original
+            static_shared.validate_archive(zpath, DECORATIVE_GATES["subway-static"])
+            geometry = None
+        except static_shared.StaticValidationError as exc:
+            geometry = str(exc)
     return {"stops": stops, "stations": stations, "shapes": shapes, "geometry": geometry}
 
 

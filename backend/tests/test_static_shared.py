@@ -30,6 +30,7 @@ from pathlib import Path
 import httpx
 import njt_generations
 import pytest
+from held_generations import held
 
 import ferry_static
 import main as app_module
@@ -861,7 +862,7 @@ LOADERS = [
         railroad_static._REQUIRED_MEMBERS,
         warm=warmups._warm_railroad_static,
         status="railroad_static_status",
-        fault="_parse_system",
+        fault="_parse_open",
     ),
     Loader(
         "path",
@@ -874,7 +875,7 @@ LOADERS = [
         path_static._REQUIRED_MEMBERS,
         warm=warmups._warm_path_static,
         status="path_static_status",
-        fault="_parse_zip",
+        fault="build_path_generation",
     ),
     Loader(
         "ferry",
@@ -887,7 +888,7 @@ LOADERS = [
         ferry_static._REQUIRED_MEMBERS,
         warm=warmups._warm_ferry_static,
         status="ferry_static_status",
-        fault="_parse_zip",
+        fault="build_ferry_generation",
     ),
 ]
 LOADER_IDS = [loader.name for loader in LOADERS]
@@ -1451,7 +1452,7 @@ async def test_finding_4_headers_only_stops_never_reaches_ready(tmp_path, monkey
                 break
             await asyncio.sleep(0.005)
         assert app.state.subway_static_status == "ready"
-        assert "101" in app.state.subway_stops
+        assert "101" in held(app.state).subway_stops
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

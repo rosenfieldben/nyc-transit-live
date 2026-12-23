@@ -133,9 +133,11 @@ import _hermetic  # noqa: E402
 _hermetic.contain(keep_credentials=True)
 
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 import bus_static  # noqa: E402
 import ferry_static  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import httpx  # noqa: E402
 import main  # noqa: E402
 import njt_auth  # noqa: E402
@@ -277,20 +279,30 @@ def install_stubs(counts: Counter, *, stub_njt: bool) -> list[tuple[object, str,
         counts["bus_index"] += 1
 
     swap(main, "load_subway_stops", subway_stops)
+    # What the real one leaves for the build to read (Release 2, Step 4a): an archive of
+    # those stops on the cache path. The other three stubs' parses go through each module's
+    # own derivation, for the same reason.
+    swap(static_data, "SUBWAY_GTFS_ZIP", held_generations.SubwayArchive(SUBWAY_STOPS))
     # One drawable line, not none: since the A02 branch /healthz reads the subway's
     # served lines (subway-lines-degraded), and a stub that drew nothing would make the
     # probe report a geometry fault this record is not about.
     swap(
         main,
         "load_subway_route_shapes",
-        lambda: [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}],
+        lambda _archive: [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}],
     )
-    swap(main, "load_subway_stations", lambda: {})
-    swap(main, "load_subway_station_routes", lambda: {})
-    swap(main, "load_subway_station_complexes", lambda: {})
-    swap(railroad_static, "load_railroad_static", railroad_load)
-    swap(path_static, "load_path_static", path_load)
-    swap(ferry_static, "load_ferry_static", ferry_load)
+    swap(main, "load_subway_stations", lambda _archive: {})
+    swap(main, "load_subway_station_routes", lambda _archive: {})
+    swap(main, "load_subway_station_complexes", lambda _archive: {})
+    swap(
+        railroad_static,
+        "load_railroad_static",
+        held_generations.canned_load(railroad_static, railroad_load),
+    )
+    swap(path_static, "load_path_static", held_generations.canned_load(path_static, path_load))
+    swap(
+        ferry_static, "load_ferry_static", held_generations.canned_load(ferry_static, ferry_load)
+    )
     swap(bus_static, "ensure_index", bus_index)
     if stub_njt:
         swap(njt_static, "load_njt_static", njt_load)

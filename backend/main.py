@@ -188,13 +188,13 @@ STATIC_RETRY_SCHEDULE_S = env_seams.seconds_tuple(
 # inner 120s, a healthy-but-slow attempt whose individual transfers each finished
 # within their own 120s could still be aborted by the outer timeout mid-second-download
 # and sent into a spurious retry. 300s clears two sequential 120s transfers plus the
-# parse between them, so only a genuinely wedged attempt is cut off. NOTE the subway
-# limit: load_subway_station_routes parses ~36 MB of stop_times in a THREAD
-# (asyncio.to_thread), and a Python thread cannot be force-cancelled, so this deadline
-# effectively bounds the DOWNLOAD and the inline parses (the parts that can trickle or
-# await), not that thread parse, whose await may be abandoned while the thread runs to
-# completion in the background. That is acceptable: a CPU-bound parse finishes on its
-# own; it is the network transfer that can hang indefinitely, and that is bounded.
+# parse between them, so only a genuinely wedged attempt is cut off. NOTE what it cannot
+# stop: each archive's generation is built in a worker THREAD, which cannot be
+# force-cancelled, so this deadline effectively bounds the DOWNLOAD, and one that expires
+# during a build is delivered once that build has ended (static_shared.build_off_the_loop):
+# the retry then starts with no other build beside it. That is acceptable: a CPU-bound
+# build finishes on its own; it is the network transfer that can hang indefinitely, and
+# that is bounded.
 # Kept here (the composition root) alongside STATIC_RETRY_S for the same reason: it is
 # the name tests shorten (monkeypatch.setattr(main, "STATIC_ATTEMPT_DEADLINE_S", ...)),
 # and the warmups read main.STATIC_ATTEMPT_DEADLINE_S so that patch stays effective.
@@ -205,43 +205,26 @@ STATIC_ATTEMPT_DEADLINE_S = 300
 async def lifespan(app: FastAPI):
     # Static GTFS loads in the BACKGROUND (see _warm_subway_static /
     # _warm_railroad_static), so startup returns immediately and never spends
-    # Railway's healthcheck window on a download. State starts empty and each
-    # group starts "loading"; the warmup tasks fill these fields and flip to
-    # "ready" (or "failed" and retry). Until subway static is ready the poller
-    # notes a warming 503 and the static endpoints report loading; railroad
-    # serves GPS-only trains until its stops arrive.
-    app.state.subway_stops = None
-    app.state.subway_routes = []
-    app.state.subway_stations = {}
-    # Routes-per-station index (H5): parent station_id -> [route_id] serving it,
-    # so a station popup can surface a route-scoped alert even with no imminent
-    # train there. Enrichment only, so an empty index (a failed derive) just
-    # omits the routes; it never gates the markers.
-    app.state.subway_station_routes = {}
-    # Station complex index (transfers.txt): parent station_id -> complex_id. Empty
-    # until the warmup loads it, and the endpoint serves complex_id None meanwhile,
-    # which the frontend reads as "no complex named" and answers with F9's per-stop
-    # rule, rather than claiming each stop is a complex of one.
-    app.state.subway_station_complexes = {}
+    # Railway's healthcheck window on a download. Each group starts "loading"; its warmup
+    # builds the group's first generation and assigns it, or records "failed" and retries.
+    # Until the subway's is held the poller notes a warming 503 and the static endpoints
+    # report loading; the railroads serve GPS-only trains until their stops arrive.
+    #
+    # THE GENERATIONS (Release 2, Steps 1 and 4a; the design's 3.1): one immutable object
+    # per archive, keyed as static_archives is ("subway", "railroad_LIRR", "railroad_MNR",
+    # "path", "ferry", "njt"), each replaced by one assignment. The systems' tables live
+    # there and nowhere else, so a reader that takes a generation once reads one
+    # publication, and one archive's numeric stop ids never share a namespace with
+    # another's (PATH's, the ferry's and the MTA's collide). Empty until the first
+    # assignment; a reader finds no entry and answers as `loading` does.
+    app.state.static = {}
+    # THE WARMUPS' RECORDS of their last attempt, "loading" | "ready" | "failed", which their
+    # transition log reads. A group's STATE is derived from the generation held
+    # (static_generations.static_status), and no reader reads a stored "ready".
     app.state.subway_static_status = "loading"
-    app.state.railroad_static = {}  # {system: {stops, trips, shapes, routes} | None}
-    app.state.railroad_stops = {}
-    app.state.railroad_routes = {}
-    app.state.railroad_station_routes = {}  # {system: {stop_id: [route_id]}} (H5)
     app.state.railroad_static_status = "loading"
-    # PATH static (13a) feeding the realtime decode and identity matcher (13b,
-    # 13d). Own app.state fields, never merged into a shared namespace: numeric
-    # PATH stop ids collide with MTA numeric ids across systems, the same
-    # reason the alerts join is system-scoped.
-    app.state.path_static = {}  # {stops, child_to_parent, trips, shapes, routes, stop_times} or {}
-    app.state.path_stops = {}
-    app.state.path_routes = []
-    app.state.path_station_routes = {}  # {stop_id: [route_id]} (H5)
-    # Ordered parent stations per (route_id, direction_id), the advance
-    # matcher's successor relation; empty until the warmup builds it (the
-    # matcher just never advance-matches meanwhile).
-    app.state.path_station_order = {}
     app.state.path_static_status = "loading"
+    app.state.ferry_static_status = "loading"
     # 13d synthetic identity state, carried across polls by _refresh_path. The
     # epoch is minted per process so ids can never collide across restarts (a
     # browser holding markers keyed on the old process's ids must not see them
@@ -249,23 +232,6 @@ async def lifespan(app: FastAPI):
     # untouched: failures are not generations, so they neither expire
     # identities nor advance anchors.
     app.state.path_identity = new_path_identity_state(secrets.token_hex(3))
-    # NYC Ferry static (14a; realtime is a later phase). Own app.state fields,
-    # never merged into a shared namespace: ferry stop ids are short numerics
-    # that collide with MTA and PATH ids. ferry_static holds the full parsed
-    # tables (including the trip -> route map 14b joins against, since ferry
-    # realtime trip descriptors carry an empty route_id).
-    app.state.ferry_static = {}  # {stops, trips, shapes, routes} or {}
-    app.state.ferry_stops = {}
-    app.state.ferry_routes = []
-    app.state.ferry_station_routes = {}  # {stop_id: [route_id]} (H5)
-    app.state.ferry_static_status = "loading"
-    # THE GENERATIONS (Release 2, Step 1; the design's 3.1): one immutable object per
-    # archive, keyed as static_archives is, replaced by one assignment. NJ Transit's
-    # tables live in app.state.static["njt"] (njt_static.NjtGeneration) and nowhere else,
-    # so a reader that takes it once reads one publication. Empty until the cold start's
-    # first assignment; a reader finds no entry and answers as `loading` does. The other
-    # archives keep their own fields until Step 4.
-    app.state.static = {}
     # FOUR states, not three: "loading" | "ready" | "failed" | "not-configured".
     # A deployment with no NJT credentials reaches the fourth without touching the
     # network at all, and that is a configuration choice rather than an outage, so
@@ -296,6 +262,10 @@ async def lifespan(app: FastAPI):
     # all written with it in one block of the trains poll. A board names its rows from
     # this generation and never the newest, and a behind run under another is no run.
     app.state.njt_rows_generation = None
+    # The same for the subway, each railroad, PATH and the ferry, by archive: the generation
+    # each one's live rows were decoded under, absent while it holds none
+    # (static_generations.note_rows).
+    app.state.rows_generations = {}
     # The trains poll's latest trip-update body and when it decoded it
     # (feeds.njt.TripUpdateBody), kept for the refresh's interlock (Q21, 4.3).
     app.state.njt_trip_update_body = None

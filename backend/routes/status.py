@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 import bus_static
 import njt_auth
 import static_data
+import static_generations
 import static_refresh
 import static_shared
 from cache import (
@@ -194,18 +195,18 @@ async def get_status(request: Request, response: Response) -> dict:
             "partial": bus_static.is_partial(),
         },
         "static_subway_gtfs": static_gtfs,
-        "subway_static": getattr(app.state, "subway_static_status", None),
-        "railroad_static": getattr(app.state, "railroad_static_status", None),
+        "subway_static": static_generations.static_status(app.state, "subway_static_status"),
+        "railroad_static": static_generations.static_status(app.state, "railroad_static_status"),
         # PATH stays "failed" until a retry succeeds (single system, so an empty
         # load is a full failure, not a lenient GPS-only degradation), so its
         # warmup state must be visible in the operational snapshot the way every
         # other group's is. Railroad reaches that same failed-and-retrying state
         # only when EVERY system came back empty (R3); a partial load still
         # settles as ready, which is the lenient degradation described above.
-        "path_static": getattr(app.state, "path_static_status", None),
+        "path_static": static_generations.static_status(app.state, "path_static_status"),
         # Same single-system rationale as PATH: an empty ferry load is a full
         # failure, so the warmup state must be visible in the snapshot.
-        "ferry_static": getattr(app.state, "ferry_static_status", None),
+        "ferry_static": static_generations.static_status(app.state, "ferry_static_status"),
         # NJ Transit (15a), the only group with a FOURTH state. Besides loading /
         # ready / failed it can be "not-configured", which is what a deployment
         # without NJT_USERNAME and NJT_PASSWORD reports: no credentials means no
@@ -237,8 +238,9 @@ async def get_status(request: Request, response: Response) -> dict:
         "njt_mint_allowance": njt_auth.TOKEN_CACHE.allowance(),
         # Per-ARCHIVE download honesty (C5), beside the group states above rather
         # than inside them: a group state answers "can I serve this system", these
-        # answer "how old is the archive I am serving it from, and why". Read
-        # together they make the deliberate ready-but-stale state legible, the one
+        # answer "which schedule am I serving it from, since when, and, where a download
+        # was tried and failed, why no newer one". Read together they make the
+        # deliberate ready-but-stale state legible, the one
         # a loader enters when a fresh download fails validation and the cached
         # archive keeps serving past MAX_AGE_DAYS. The contract monitor needs none
         # of this: it watches the same publications from the upstream side, so the
@@ -292,16 +294,17 @@ def _railroad_positions(app) -> dict[str, dict]:
 
 
 def _static_archives(state: object, now: float) -> dict[str, dict]:
-    """static_archives: each archive's download record (static_shared.archive_status), and
-    NJ Transit's as Step 1 publishes it, with its generation and its refresh's fields
-    (static_refresh.njt_archive_entry, the design's 3.5). The other archives gain theirs
-    in Step 4; their entries carry the new fields as null.
+    """static_archives: each archive's download record (static_shared.archive_status), the
+    subway's, the railroads', PATH's and the ferry's with the generation readers hold
+    (static_generations.archive_entries, Step 4a), and NJ Transit's with its generation and
+    its refresh's fields (static_refresh.njt_archive_entry, the design's 3.5). The refresh's
+    fields are null on every other entry until Step 4b.
 
     And, from Step 2, NJ Transit's `refresh_failing`: which of static-refresh-failing's arms
     hold at this read, by the rule and the clock /healthz uses (the review round's F5: the
     code named nothing that said which arm, and the age arm's start, last_good_at, was on no
     surface). Null with no refresh to judge, as before the cold start's first check."""
-    archives = static_shared.archive_status()
+    archives = static_generations.archive_entries(state, static_shared.archive_status())
     njt = static_refresh.njt_archive_entry(state, archives.get(static_refresh.NJT))
     if njt is not None:
         checked = njt.get("last_check") is not None
@@ -547,16 +550,15 @@ def _unmapped_subway_routes(state: object) -> dict[str, list[str]]:
     expects nothing at the stations it serves, and a group failing there drops out of their
     boards unnamed: A03's shape, at those stations. The feed side alone missed that (this
     branch's adversarial round, its F2): such a route may never reach a feed under that id.
-    The index is fixed for the process until Release 2's Step 4 refreshes the subway's
-    archive in process (Steps 1 and 2 refresh only NJ Transit's), so it is read here rather
-    than latched. Sorted, for
+    The index is the held generation's, so it is read here rather than latched. Sorted, for
     a stable payload; typed defensively, because this reads app.state.
     """
     found: dict[str, set[str]] = {
         route: set(groups)
         for route, groups in (getattr(state, "subway_unmapped_routes", None) or {}).items()
     }
-    for routes in (getattr(state, "subway_station_routes", None) or {}).values():
+    generation = static_generations.subway(state)
+    for routes in generation.station_routes.values() if generation is not None else ():
         for route in routes or []:
             if route not in SUBWAY_ROUTE_GROUPS:
                 found.setdefault(route, set()).add(UNMAPPED_IN_STATIC_INDEX)
@@ -897,10 +899,11 @@ async def healthz(request: Request) -> JSONResponse:
     rather than a single row."""
     app = request.app
     now = time.time()
+    subway = static_generations.subway(app.state)
     codes = _health_codes(
         cache=getattr(app.state, "feed_cache", {}),
         bus_index_status=bus_static.status(),
-        subway_static_status=getattr(app.state, "subway_static_status", None),
+        subway_static_status=static_generations.static_status(app.state, "subway_static_status"),
         subway_feed_health=getattr(app.state, "subway_feed_health", None),
         njt_mint_quota=njt_auth.TOKEN_CACHE.mint_quota_refused,
         now=now,
@@ -908,10 +911,7 @@ async def healthz(request: Request) -> JSONResponse:
             _systems_serving_nothing_current(_served_arrival_systems(app.state), now)
         ),
         njt_mint_allowance=njt_auth.TOKEN_CACHE.mint_allowance_spent,
-        subway_lines_degraded=(
-            getattr(app.state, "subway_static_status", None) == "ready"
-            and not _draws_a_line(getattr(app.state, "subway_routes", None) or [])
-        ),
+        subway_lines_degraded=subway is not None and not _draws_a_line(subway.routes),
         subway_route_unmapped=bool(_unmapped_subway_routes(app.state)),
         # Any of the three witnesses' runs held past its hold, under the generation held
         # (Q8, Q9; static_refresh.read_evidence reads them as /api/status njt_evidence does).

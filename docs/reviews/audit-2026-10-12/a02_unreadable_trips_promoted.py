@@ -90,7 +90,9 @@ WHAT IS PRODUCTION CODE HERE, unmodified and called directly:
     "subway_static", "static_archives" and "static_subway_gtfs"), GET
     /api/subway-stops (the stations and the routes the index gives each one) and GET
     /api/subway-routes (route lines). Every state read in this script goes through
-    those three endpoints, never through app.state.
+    those three endpoints, never through app.state, but for what the download did
+    (last_promoted_at, last_download_error, failed_downloads), read off its record at
+    static_shared.archive_status() since Release 2, Step 4a (served() says why).
     static_shared.validate_archive and cached_archive_is_valid are also called
     standalone on each probe archive, because the spec asks what they answer. Those
     calls hand them the staged validator themselves, so they report what that
@@ -501,8 +503,10 @@ import _hermetic  # noqa: E402
 
 _hermetic.contain()
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 import env_seams  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
 import static_data  # noqa: E402
 import static_shared  # noqa: E402
@@ -759,11 +763,19 @@ API: httpx.AsyncClient | None = None
 
 
 async def served(full: bool = True) -> dict:
-    """What the app serves right now, read only through its public endpoints."""
+    """What the app serves right now, read through its public endpoints, and what the
+    download did, read off its record. Until Release 2, Step 4a /api/status's
+    static_archives.subway WAS that record; since then its last_promoted_at is the instant
+    the held generation was assigned, as NJ Transit's has been since Step 1 (a02b), and the
+    checks here ask whether a DOWNLOAD was promoted, which is still what the record says.
+    degraded_members is the entry's own, because M5g asks what /api/status names, and since
+    Step 4a the entry takes it from the generation held and not from the record."""
     status = (await API.get("/api/status")).json()
+    entry = (status.get("static_archives") or {}).get("subway") or {}
+    record = static_shared.archive_status().get("subway") or {}
     seen = {
         "group": status.get("subway_static"),
-        "archive": dict((status.get("static_archives") or {}).get("subway") or {}),
+        "archive": {**record, "degraded_members": entry.get("degraded_members")},
         "gtfs_age_s": (status.get("static_subway_gtfs") or {}).get("age_s"),
     }
     if full:
@@ -789,13 +801,7 @@ def cache_is_valid() -> bool | None:
 
 def reset_app() -> None:
     """main.app's subway fields as main.lifespan sets them, and a clear archive record."""
-    state = main.app.state
-    state.subway_stops = None
-    state.subway_routes = []
-    state.subway_stations = {}
-    state.subway_station_routes = {}
-    state.subway_station_complexes = {}
-    state.subway_static_status = "loading"
+    held_generations.hold(main.app.state, subway_static_status="loading")  # nothing held
     static_shared.reset_archive_status()
 
 
@@ -903,7 +909,7 @@ def show_pause(p: dict) -> None:
         f"{'null' if age is None else f'{age:.0f}'} (MAX_AGE_DAYS is {MAX_AGE_S} s)"
     )
     print(
-        f"      /api/status static_archives.subway: last_promoted_at="
+        f"      static_shared.archive_status() subway: last_promoted_at="
         f"{'set' if arch.get('last_promoted_at') else None} "
         f"last_download_error={arch.get('last_download_error')!r} "
         f"failed_downloads={arch.get('failed_downloads')}"
@@ -1181,7 +1187,7 @@ async def arm1(member: str, bad: Path, label: str) -> dict:
     # next attempt would download rather than accept the same bytes for a month.
     place_cache(bad)
     try:
-        static_data.load_subway_station_routes()
+        static_data.load_subway_station_routes(CACHE)
         index_step = "returned"
     except Exception as exc:
         index_step = f"raised {type(exc).__name__}"

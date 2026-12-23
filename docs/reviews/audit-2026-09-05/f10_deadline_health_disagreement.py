@@ -101,6 +101,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND = REPO_ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 # HARD CONSTRAINT: no NJ Transit mint may be spent. This script always scrubbed before
 # the import and again after, which is the correct order and was the model for the
@@ -113,6 +114,7 @@ _hermetic.contain()
 
 import httpx  # noqa: E402
 
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main as app_module  # noqa: E402
 import njt_auth  # noqa: E402
 import pollers  # noqa: E402
@@ -305,15 +307,18 @@ def seed_state() -> None:
         name: app_module._fresh_entry()
         for name in ("buses", "subways", "railroads", "path", "ferry", "njt")
     }
-    APP.state.subway_stops = {"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}}
     APP.state.subway_positions = {}
     APP.state.subway_arrivals = {}
     APP.state.subway_arrivals_by_system = {}
-    APP.state.subway_static_status = "ready"
     # A ready subway draws its lines: /healthz reads them since the A02 branch
     # (subway-lines-degraded), and this record is about a subway serving, not one
     # whose geometry failed.
-    APP.state.subway_routes = [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}]
+    held_generations.hold(
+        APP.state,
+        subway_static_status="ready",
+        subway_stops={"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}},
+        subway_routes=[{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}],
+    )
     APP.state.subway_feed_health = None
     APP.state.subway_unmapped_routes = {}
     APP.state.railroad_feed_health = None

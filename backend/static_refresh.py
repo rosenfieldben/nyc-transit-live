@@ -85,6 +85,7 @@ import cache
 import env_seams
 import njt_auth
 import njt_static
+import static_generations
 import static_shared
 from feeds import njt as njt_feed
 from feeds.shared import NYC_TZ
@@ -859,15 +860,15 @@ def _identify(raw: bytes) -> tuple[str | None, str]:
 
 def cold_start_settled(state: object) -> bool:
     """Whether every cold-start warmup has ended its first attempt and the bus build has
-    returned (Q25): no group still reads `loading`, and the bus task is done. A group a
-    state does not carry has no warmup to wait for."""
-    for name in (
-        "subway_static_status",
-        "railroad_static_status",
-        "path_static_status",
-        "ferry_static_status",
-    ):
-        if getattr(state, name, None) == "loading":
+    returned (Q25): no group still reads `loading`, and the bus task is done. The derived
+    states (static_generations.static_status), so a group is settled by the generation it
+    holds or by its first attempt's failure. A group a state carries no string for has no
+    warmup to wait for."""
+    for group in static_generations.GROUPS:
+        if (
+            getattr(state, group, None) is not None
+            and static_generations.static_status(state, group) == "loading"
+        ):
             return False
     if njt_static_status(state) == "loading":
         return False

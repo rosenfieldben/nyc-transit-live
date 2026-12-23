@@ -96,11 +96,13 @@ import _hermetic  # noqa: E402
 _hermetic.contain()
 
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 import httpx  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 
 import bus_static  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
 import railroad_static  # noqa: E402
 import warmups  # noqa: E402
@@ -246,11 +248,13 @@ async def part_a(tmp: Path) -> dict:
     download_calls: dict[str, int] = {"LIRR": 0, "MNR": 0}
     aggregate_calls = {"n": 0}
 
-    async def counting_load_one(system: str):
+    async def counting_load_one(system: str, *build: object):
+        """`build` is the loader's own (Release 2, Step 4a: what each system's archive is
+        built into) and is not this counter's business: it goes to the real one as it came."""
         load_calls[system] += 1
         if system == "LIRR":
             aggregate_calls["n"] += 1  # one per load_railroad_static gather
-        return await real_load_one(system)
+        return await real_load_one(system, *build)
 
     async def fake_download(system: str, **_kwargs: object) -> None:
         """The injected fault, and only here. Metro-North's FIRST download raises;
@@ -287,8 +291,9 @@ async def part_a(tmp: Path) -> dict:
         after_wait = dict(load_calls)
         new_logs = CAP.messages()[before:]
 
-        stops = app.state.railroad_stops
-        routes = app.state.railroad_routes
+        tables = held_generations.held(app.state)
+        stops = tables.railroad_stops
+        routes = tables.railroad_routes
         status = app.state.railroad_static_status
 
         print(f"  retry ceiling main.STATIC_RETRY_S      : {main.STATIC_RETRY_S}s")
@@ -310,7 +315,7 @@ async def part_a(tmp: Path) -> dict:
               f"{len(stops['LIRR'])} stops {sorted(stops['LIRR'])}")
         print(f"  railroad_stops['MNR']                  : {stops['MNR']!r}")
         print(f"  railroad_routes['MNR']                 : {routes['MNR']!r}")
-        print(f"  railroad_station_routes['MNR']         : {app.state.railroad_station_routes['MNR']!r}")
+        print(f"  railroad_station_routes['MNR']         : {tables.railroad_station_routes['MNR']!r}")
         print(f"  warmup task done()                     : {task.done()}")
         print()
         print("  log records emitted by the warmup:")

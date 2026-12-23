@@ -70,6 +70,7 @@ from pathlib import Path
 import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
+from held_generations import hold
 
 import cache
 import feeds
@@ -230,13 +231,18 @@ def f01_world(monkeypatch):
     primed = {
         "feed_cache": {"railroads": app_module._fresh_entry()},
         "railroad_feed_health": None,
+        "static": {},
         "railroad_static_status": "ready",
-        "railroad_stops": {system: _stops(system) for system in feeds.RAILROAD_FEED_URLS},
         "railroad_arrivals": {},
         "railroad_positions": {},
     }
     for name, value in primed.items():
         monkeypatch.setattr(app_module.app.state, name, value, raising=False)
+    hold(
+        app_module.app.state,
+        railroad_static_status="ready",
+        railroad_stops={system: _stops(system) for system in feeds.RAILROAD_FEED_URLS},
+    )
     clock = [NOW]
     monkeypatch.setattr(app_module.time, "time", lambda: clock[0])
     return clock

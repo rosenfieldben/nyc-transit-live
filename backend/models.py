@@ -1152,12 +1152,14 @@ class BuildMemory(BaseModel):
 
 
 class StaticArchiveStatus(BaseModel):
-    """One GTFS static archive's download honesty (C5).
+    """One GTFS static archive's honesty: the schedule held from it, and its downloads (C5).
 
-    Answers "is what I am serving current, and if not why". last_promoted_at is
-    when a download last passed validation and replaced the cache; a null with a
-    nonzero failed_downloads means every publication seen this process has been
-    rejected and the cache predates them all. last_download_error is sanitized at
+    Answers "is what I am serving current, and if not why". generation names the
+    publication readers hold and last_promoted_at is when it was assigned, both null
+    while none is held; it may come from a cache older than this process.
+    failed_downloads counts the downloads that have failed or been refused since one
+    last replaced the cache (since the process started, where none has), and
+    last_download_error is the last one's reason. It is sanitized at
     the source (static_shared.describe_failure): a validation failure names the
     file shape we rejected, anything else is a type name only, never raw upstream
     text that could carry a URL or a key.
@@ -1177,11 +1179,13 @@ class StaticArchiveStatus(BaseModel):
     # reads it as absent.
     degraded_members: dict[str, str] = {}
     # ------------------------------------------------------------------------------
-    # THE REFRESH'S FIELDS (Release 2, Step 1; the design's 3.5 and 4.5), published for
-    # NJ Transit from the cold start's first assignment on, and null on every other archive
-    # until Step 4 builds its refresh. ADDITIVE, as degraded_members is. For NJ Transit,
-    # last_promoted_at is REDEFINED as the instant the generation readers hold was assigned
-    # (generation.promoted_at), and degraded_members is that generation's own.
+    # THE GENERATION AND THE REFRESH'S FIELDS (Release 2, Step 1; the design's 3.5 and 4.5).
+    # ADDITIVE, as degraded_members is. For NJ Transit since Step 1, and for the subway,
+    # each railroad, PATH and the ferry since Step 4a, `generation` is published from the
+    # cold start's first assignment on, last_promoted_at is REDEFINED as the instant the
+    # generation readers hold was assigned (generation.promoted_at), and degraded_members is
+    # that generation's own. The rest are NJ Transit's alone, and null on every other archive
+    # until Step 4b builds its refresh.
     # The identity of the generation readers hold: F07's version (content, sha256), loaded
     # time (promoted_at) and valid-through date (service_through).
     generation: ArchiveIdentityStatus | None = None
@@ -1379,11 +1383,11 @@ class StatusResponse(BaseModel):
     # plain strings the contract monitor reads by name, and a group is not an
     # archive anyway (the railroad group covers two). Read together they answer
     # "ready, serving an archive from Tuesday, three failed publications since".
-    # A key appears once its archive has been downloaded in this process, or once a
-    # cached check found the cache without its decorative member (its degraded_members
-    # say which), and NJ Transit's ("njt") whenever a generation is held, so on a boot
-    # with a warm cache the map holds only those (Release 2, Step 1; the other archives
-    # publish their generations from Step 4).
+    # A key appears whenever a generation of its archive is held (NJ Transit's, "njt",
+    # since Release 2, Step 1, and the five above since Step 4a), so a boot with a warm
+    # cache has them all and has downloaded none. With none held it appears once its
+    # archive has been downloaded in this process, or once a cached check found the cache
+    # without its decorative member (its degraded_members say which).
     static_archives: dict[str, StaticArchiveStatus] = {}
     # The interpreter serving this (sys.version), so the day-one read records production's
     # patch release, which decides how far zipfile looks for an archive's end (the design's

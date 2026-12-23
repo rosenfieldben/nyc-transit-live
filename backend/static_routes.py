@@ -32,8 +32,8 @@ def fold_stop_routes(
     101, PATH platforms -> station); an id with no mapping is kept as-is (already
     a parent, or a flat system like ferry/railroad).
 
-    Pure: no zip read, no network, so a caller can build it from already-parsed
-    app.state tables without re-parsing, exactly like build_*_route_shapes.
+    Pure: no zip read, no network, so an archive's build can call it on the tables it
+    has just parsed, exactly like build_*_route_shapes.
     """
     by_stop: dict[str, set[str]] = defaultdict(set)
     for trip_id, stop_ids in stop_times.items():

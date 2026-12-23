@@ -37,6 +37,7 @@ from pathlib import Path
 import httpx
 import njt_generations
 import pytest
+from held_generations import hold
 from test_feeds_alerts import _alert_feed
 from test_static_generation import TU, TU_NOW, archive, build
 
@@ -167,22 +168,9 @@ def seed_twelve(setattr_) -> None:
     state = app_module.app.state
     for name, value in (
         ("subway_static_status", "ready"),
-        ("subway_routes", SUBWAY_ROUTES),
-        ("subway_stations", SUBWAY_STATIONS),
-        ("subway_station_routes", {"A27": ["A"]}),
-        ("subway_station_complexes", {"A27": "611"}),
         ("railroad_static_status", "ready"),
-        ("railroad_routes", RAILROAD_ROUTES),
-        ("railroad_stops", RAILROAD_STOPS),
-        ("railroad_station_routes", {"LIRR": {"237": ["1"]}}),
         ("path_static_status", "ready"),
-        ("path_stops", PATH_STOPS),
-        ("path_station_routes", {"26733": ["859"]}),
-        ("path_routes", PATH_ROUTES),
         ("ferry_static_status", "ready"),
-        ("ferry_stops", FERRY_STOPS),
-        ("ferry_station_routes", {"4": ["ER"]}),
-        ("ferry_routes", FERRY_ROUTES),
         ("njt_rows_generation", None),
     ):
         setattr_(state, name, value, raising=False)
@@ -190,6 +178,26 @@ def seed_twelve(setattr_) -> None:
         stops=NJT_STOPS, station_routes={"105": ["9"]}, routes=NJT_ROUTES, content=CONTENT_A
     )
     setattr_(state, "static", {"njt": generation}, raising=False)
+    hold(
+        state,
+        subway_static_status="ready",
+        subway_routes=SUBWAY_ROUTES,
+        subway_stations=SUBWAY_STATIONS,
+        subway_station_routes={"A27": ["A"]},
+        subway_station_complexes={"A27": "611"},
+        railroad_static_status="ready",
+        railroad_routes=RAILROAD_ROUTES,
+        railroad_stops=RAILROAD_STOPS,
+        railroad_station_routes={"LIRR": {"237": ["1"]}},
+        path_static_status="ready",
+        path_stops=PATH_STOPS,
+        path_station_routes={"26733": ["859"]},
+        path_routes=PATH_ROUTES,
+        ferry_static_status="ready",
+        ferry_stops=FERRY_STOPS,
+        ferry_station_routes={"4": ["ER"]},
+        ferry_routes=FERRY_ROUTES,
+    )
     payload = airtrain_static.load_airtrain()
     setattr_(state, "airtrain", payload, raising=False)
     sha256 = hashlib.sha256(AIRTRAIN_FILE.read_bytes()).hexdigest()

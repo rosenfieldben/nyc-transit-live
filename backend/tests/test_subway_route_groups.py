@@ -21,6 +21,7 @@ import httpx
 import pytest
 import test_f03_boards
 from google.transit import gtfs_realtime_pb2 as pb
+from held_generations import held
 from test_f03_boards import NOW, _quiet_feed, _Upstream
 
 import cache
@@ -220,7 +221,7 @@ async def test_a_static_route_outside_the_table_is_named_and_expects_nothing(wor
     raises subway-route-unmapped, /api/status names X9 as listed in the static index, and
     219's board still expects 1-7+S through 2 and 5 and answers 200, X9 expecting nothing.
     When a feed serves X9 as well, both sources are named."""
-    app_module.app.state.subway_station_routes["219"] = ["2", "5", "X9"]
+    held(app_module.app.state).subway_station_routes["219"] = ["2", "5", "X9"]
     await pollers._refresh_subways(app_module.app, _upstream(NOW, {}))
     health, status = await _probe()
     assert health.status_code == 200

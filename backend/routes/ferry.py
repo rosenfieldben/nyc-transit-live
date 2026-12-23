@@ -8,6 +8,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import static_generations
 from cache import (
     _oldest_row_observed_at,
     _require_filled_cache,
@@ -22,7 +23,7 @@ router = APIRouter()
 
 # NYC Ferry stop ids are short numerics (e.g. "18"); allow up to 6 digits for
 # headroom. Like the other station-id regexes this is only a cheap malformed-input
-# pre-filter: membership in app.state.ferry_stops is the real gate. Ferry ids live
+# pre-filter: membership in the generation's stops is the real gate. Ferry ids live
 # in their own namespace (they collide numerically with MTA and PATH ids), so this
 # never mixes with those regexes.
 _FERRY_STOP_ID_RE = re.compile(r"^[0-9]{1,6}$")
@@ -36,16 +37,21 @@ async def get_ferry_stops(request: Request, response: Response) -> list[dict]:
     GTFS is still loading; a failed (retrying) load serves [] under no-cache,
     so an empty 200 means "ask again later", never success."""
     app = request.app
-    status = getattr(app.state, "ferry_static_status", "loading")
-    if not _static_endpoint_ready(status, response, "Static NYC Ferry GTFS is still loading."):
+    generation = static_generations.ferry(app.state)
+    status = static_generations.static_status(app.state, "ferry_static_status")
+    if (
+        not _static_endpoint_ready(status, response, "Static NYC Ferry GTFS is still loading.")
+        or generation is None
+    ):
         return []
-    stops = getattr(app.state, "ferry_stops", None) or {}
-    station_routes = getattr(app.state, "ferry_station_routes", None) or {}
     # Merge the routes-per-station index (H5) onto each stop dict without
-    # mutating the cached app.state stops. Empty from the committed trim (no
+    # mutating the generation's stops. Empty from the committed trim (no
     # stop_times.txt); the live feed populates it. A route-scoped ferry alert
     # now reaches the DOCK via these routes, not only the boats on that route.
-    return [{**s, "routes": station_routes.get(sid, [])} for sid, s in stops.items()]
+    return [
+        {**s, "routes": generation.station_routes.get(sid, [])}
+        for sid, s in generation.stops.items()
+    ]
 
 
 @router.get("/api/ferry-routes", response_model=list[FerryRoute])
@@ -64,13 +70,16 @@ async def get_ferry_routes(request: Request, response: Response) -> list[dict]:
     "empty 200 means ask again later" contract so a browser does not pin empty
     geometry for an hour."""
     app = request.app
-    status = getattr(app.state, "ferry_static_status", "loading")
-    if not _static_endpoint_ready(status, response, "Static NYC Ferry GTFS is still loading."):
+    generation = static_generations.ferry(app.state)
+    status = static_generations.static_status(app.state, "ferry_static_status")
+    if (
+        not _static_endpoint_ready(status, response, "Static NYC Ferry GTFS is still loading.")
+        or generation is None
+    ):
         return []
-    routes = getattr(app.state, "ferry_routes", None) or []
-    if not routes:
+    if not generation.routes:
         response.headers["Cache-Control"] = "no-cache"
-    return routes
+    return generation.routes
 
 
 @router.get("/api/ferry", response_model=FerryFeed)
@@ -106,7 +115,9 @@ async def get_ferry_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["ferry"]
     _require_filled_cache(entry)
-    stops = getattr(app.state, "ferry_stops", None) or {}
+    # The rows' own generation names them, never the newest (3.1's live-state rule).
+    generation = static_generations.ferry_board(app.state)
+    stops = generation.stops if generation is not None else {}
     if not _FERRY_STOP_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown NYC Ferry stop {stop_id}.")
     rows = (getattr(app.state, "ferry_arrivals", None) or {}).get(stop_id, {})

@@ -19,6 +19,7 @@ from __future__ import annotations
 import httpx
 import njt_generations
 import pytest
+from held_generations import hold
 
 import main as app_module
 import njt_auth
@@ -44,14 +45,10 @@ def world(monkeypatch):
             name: app_module._fresh_entry()
             for name in ("buses", "subways", "railroads", "path", "ferry", "njt")
         },
-        "path_stops": {"26733": {"id": "26733", "name": "Newark", "lat": 40.73, "lon": -74.16}},
         "path_arrivals": {},
         "path_identity": app_module.new_path_identity_state("t"),
-        "path_station_order": {},
         "path_feed_health": None,
         "ferry_static_status": "ready",
-        "ferry_static": {},
-        "ferry_stops": {"18": {"id": "18", "name": "East 34th Street", "lat": 40.7, "lon": -73.9}},
         "ferry_arrivals": {},
         "ferry_feed_health": None,
         # NJ Transit ready to poll: a held generation (Release 2, Step 1), from which the
@@ -66,10 +63,6 @@ def world(monkeypatch):
         "njt_arrivals": {},
         "njt_feed_health": None,
         "njt_behind_run": None,
-        "railroad_stops": {
-            "LIRR": {"12": {"name": "Jamaica", "lat": 40.7, "lon": -73.8}},
-            "MNR": {"1": {"name": "Grand Central", "lat": 40.75, "lon": -73.97}},
-        },
         "railroad_arrivals": {},
         "railroad_positions": {},
         "railroad_feed_health": None,
@@ -78,10 +71,22 @@ def world(monkeypatch):
         "subway_positions": {},
         "subway_feed_health": None,
         "subway_unmapped_routes": {},
-        "subway_stops": None,
     }
     for name, value in primed.items():
         monkeypatch.setattr(state, name, value, raising=False)
+    hold(
+        state,
+        path_stops={"26733": {"id": "26733", "name": "Newark", "lat": 40.73, "lon": -74.16}},
+        path_station_order={},
+        ferry_static_status="ready",
+        ferry_static={},
+        ferry_stops={"18": {"id": "18", "name": "East 34th Street", "lat": 40.7, "lon": -73.9}},
+        railroad_stops={
+            "LIRR": {"12": {"name": "Jamaica", "lat": 40.7, "lon": -73.8}},
+            "MNR": {"1": {"name": "Grand Central", "lat": 40.75, "lon": -73.97}},
+        },
+        subway_stops=None,
+    )
     clock = [T]
     monkeypatch.setattr(app_module.time, "time", lambda: clock[0])
     return clock
@@ -285,9 +290,10 @@ async def test_the_subways_total_failure_prunes_both_its_indexes(world, monkeypa
     board = {"Northbound": [departed, later]}
     app_module.app.state.subway_arrivals = {"101": board}
     app_module.app.state.subway_arrivals_by_system = {"1-7+S": {"101": board}, "SIR": {}}
-    app_module.app.state.subway_stops = {
-        "101N": {"name": "Van Cortlandt", "lat": 40.9, "lon": -73.9}
-    }
+    hold(
+        app_module.app.state,
+        subway_stops={"101N": {"name": "Van Cortlandt", "lat": 40.9, "lon": -73.9}},
+    )
     app_module.app.state.feed_cache["subways"].update(data=[], fetched_at=T - 60)
 
     async def all_down(stops, client):

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import secrets
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import NamedTuple
@@ -29,6 +30,7 @@ from google.protobuf.message import DecodeError
 import env_seams
 import main
 import njt_auth
+import static_generations
 import static_refresh
 from cache import (
     FEED_RETENTION_ENABLED,
@@ -58,6 +60,7 @@ from feeds import (
     match_path_identities,
     merge_alert_generations,
     merge_system_generations,
+    new_path_identity_state,
     routes_outside_the_table,
 )
 from feeds import njt as njt_feed
@@ -587,8 +590,11 @@ def _system_freshness(
 
 async def _refresh_subways(app: FastAPI, client: httpx.AsyncClient) -> None:
     entry = app.state.feed_cache["subways"]
-    stops = app.state.subway_stops
-    if not stops:
+    # THE GENERATION IS TAKEN ONCE, HERE, BEFORE THE AWAIT (the design's reader rule, 3.1),
+    # as in every poll below and as _refresh_njt says why: a swap while this poll awaits its
+    # feeds leaves it decoding under the generation it took.
+    generation = static_generations.subway(app.state)
+    if generation is None or not generation.stops:
         # Static GTFS not ready yet (still loading, or a failed attempt retrying in
         # the background). No restart needed: the warmup retries automatically.
         # log=False: this recurs every poll during warmup, so the only log is the
@@ -611,7 +617,7 @@ async def _refresh_subways(app: FastAPI, client: httpx.AsyncClient) -> None:
             trains_by_group,
             arrivals_by_group,
             feed_ts_by_group,
-        ) = await main.fetch_subway_trains(stops, client)
+        ) = await main.fetch_subway_trains(generation.stops, client)
     except RuntimeError as exc:
         # Every subway feed failed this poll. A block for each group, never decoded where it
         # has none yet, and the departed kept rows pruned: the httpx arm below says why.
@@ -666,12 +672,24 @@ async def _refresh_subways(app: FastAPI, client: httpx.AsyncClient) -> None:
     # rebuilds its anchor memory from exactly the list it is handed, so a retained
     # train left out of that list would lose its anchor and re-enter as a first
     # sighting the moment the group recovered.
+    #
+    # NOTHING OF ANOTHER GENERATION IS CARRIED IN (3.1's live-state rule, Q22). At the first
+    # decoded poll after a swap a failed group's trains and rows are the old publication's,
+    # and the envelope is one archive's, so they are dropped, not merged, and that group
+    # leaves the map until it decodes; and every anchor holds an old stop's coordinates, so
+    # each train starts without one. The retention clock is the group's and keeps running.
+    swapped = static_generations.rows_are_of_another(
+        app.state, static_generations.SUBWAY, generation
+    )
+    held_trains = {} if swapped else entry.get("trains_by_system") or {}
+    held_arrivals = {} if swapped else getattr(app.state, "subway_arrivals_by_system", None) or {}
+    anchors = {} if swapped else getattr(app.state, "subway_positions", {})
     merged_trains_by_group, retained_since = _merge_feed_systems(
-        entry, entry.get("trains_by_system") or {}, trains_by_group, failed_feeds, now
+        entry, held_trains, trains_by_group, failed_feeds, now
     )
     merged_arrivals_by_group, _ = _merge_feed_systems(
         entry,
-        getattr(app.state, "subway_arrivals_by_system", None) or {},
+        held_arrivals,
         arrivals_by_group,
         failed_feeds,
         now,
@@ -707,17 +725,21 @@ async def _refresh_subways(app: FastAPI, client: httpx.AsyncClient) -> None:
     # Carry each trip's previous-poll stop forward as its prev interpolation anchor
     # when the feed pruned the departed stop (mutates trains in place), then remember
     # this poll's positions for the next one.
-    app.state.subway_positions = carry_forward_prev(
-        trains, getattr(app.state, "subway_positions", {})
-    )
+    app.state.subway_positions = carry_forward_prev(trains, anchors)
     entry.update(data=trains, fetched_at=now, feed_timestamp=feed_timestamp, error=None)
     # Replace the arrivals index only on success, so a failed poll keeps the
     # last-known arrivals on the same fetched_at, consistent with the cache.
     app.state.subway_arrivals = arrivals
+    # THE GENERATION THE ROWS ABOVE WERE DECODED UNDER, in the same block, no await between:
+    # a board names them from it (routes/subway.py).
+    static_generations.note_rows(app, static_generations.SUBWAY, generation)
 
 
 async def _refresh_railroads(app: FastAPI, client: httpx.AsyncClient) -> None:
     entry = app.state.feed_cache["railroads"]
+    # BOTH SYSTEMS' GENERATIONS, TAKEN TOGETHER BEFORE THE AWAIT (3.1). A system that holds
+    # none is absent, and the decode serves it GPS-only.
+    generations = static_generations.railroads(app.state)
     total_feeds = len(RAILROAD_FEED_URLS)
     _note_first_attempt(entry)
     try:
@@ -728,7 +750,9 @@ async def _refresh_railroads(app: FastAPI, client: httpx.AsyncClient) -> None:
             failed_feeds,
             feed_ts_by_system,
             position_steps,
-        ) = await main.fetch_railroad_trains(client, getattr(app.state, "railroad_stops", {}))
+        ) = await main.fetch_railroad_trains(
+            client, {system: generation.stops for system, generation in generations.items()}
+        )
     except RuntimeError as exc:
         # Every railroad feed failed this poll.
         app.state.railroad_feed_health = {
@@ -824,11 +848,36 @@ async def _refresh_railroads(app: FastAPI, client: httpx.AsyncClient) -> None:
     # forward-bracket guard skips them and they never synthesize a prev. Keyed by
     # (system, trip_id) since LIRR and MNR trip_ids are independent; mutates the
     # placed trains in place, then the memory is remembered for the next poll.
+    #
+    # EACH SYSTEM IS AN ARCHIVE OF ITS OWN (3.1's live-state rule). One that decoded under
+    # another generation than its held rows' loses its anchors here, which hold the old
+    # stops' coordinates. One that FAILED keeps its rows, its anchors and the generation
+    # they were decoded under, whatever the other did, until it decodes or the cap takes
+    # the rows, which leaves nothing to name.
+    decoded = [system for system in RAILROAD_FEED_URLS if system not in failed_feeds]
+    swapped = {
+        system
+        for system in decoded
+        if static_generations.rows_are_of_another(
+            app.state, static_generations.RAILROADS[system], generations.get(system)
+        )
+    }
     app.state.railroad_positions = carry_forward_prev(
         trains,
-        getattr(app.state, "railroad_positions", {}),
+        {
+            (system, trip): anchor
+            for (system, trip), anchor in getattr(app.state, "railroad_positions", {}).items()
+            if system not in swapped
+        },
         key=lambda t: (t["system"], t["trip_id"]),
     )
+    for system in RAILROAD_FEED_URLS:
+        if system in decoded:
+            static_generations.note_rows(
+                app, static_generations.RAILROADS[system], generations.get(system)
+            )
+        elif system not in merged_by_system and system not in merged_arrivals:
+            static_generations.note_rows(app, static_generations.RAILROADS[system], None)
     # feed_timestamp comes from LIRR's header only (MNR's lagging shared clock is
     # excluded; see feeds.RAILROAD_FRESHNESS_SYSTEMS). A TOTAL failure returns above
     # and keeps the last-known timestamp. Below, THE LAST CLOCK IS KEPT EXACTLY WHEN A
@@ -859,6 +908,14 @@ async def _refresh_railroads(app: FastAPI, client: httpx.AsyncClient) -> None:
     )
 
 
+def _new_path_epoch(old: str) -> str:
+    """An epoch no id of `old`'s can carry. Drawn as the lifespan draws the first, and drawn
+    again on the one draw in 16,777,216 that repeats the epoch it replaces."""
+    while (epoch := secrets.token_hex(3)) == old:
+        pass
+    return epoch
+
+
 async def _refresh_path(app: FastAPI, client: httpx.AsyncClient) -> None:
     """Refresh the PATH trains + arrivals from the community bridge feed.
 
@@ -874,8 +931,11 @@ async def _refresh_path(app: FastAPI, client: httpx.AsyncClient) -> None:
     failure is not a generation and must not expire identities.
     """
     entry = app.state.feed_cache["path"]
-    stops = getattr(app.state, "path_stops", None)
-    if not stops:
+    # ONE GENERATION FOR THE DECODE AND THE IDENTITY MATCHER, taken before the await (3.1):
+    # the station order the matcher advances along is the order of the stops the trains were
+    # placed at, whatever is assigned while the bridge answers.
+    generation = static_generations.path(app.state)
+    if generation is None or not generation.stops:
         # The 13a static group is not ready yet: neither placement nor
         # arrivals can resolve parent station ids. Same quiet warming path as
         # the subway refresher: log=False because this recurs every poll
@@ -890,7 +950,9 @@ async def _refresh_path(app: FastAPI, client: httpx.AsyncClient) -> None:
         return
     _note_first_attempt(entry)
     try:
-        trains, arrivals, feed_timestamp, unresolved = await main.fetch_path_trains(client, stops)
+        trains, arrivals, feed_timestamp, unresolved = await main.fetch_path_trains(
+            client, generation.stops
+        )
     except httpx.HTTPError as exc:
         app.state.path_feed_health = {"total": 1, "ok": 0, "failed": [PATH_SYSTEM]}
         _mark_all_systems_failed(entry, (PATH_SYSTEM,))
@@ -931,10 +993,17 @@ async def _refresh_path(app: FastAPI, client: httpx.AsyncClient) -> None:
     # Thread the decode through the synthetic identity matcher: the served
     # trains carry a stable `id` (and anchors on an advance) instead of the
     # bridge's unstable trip hash, which never leaves the backend.
+    #
+    # A NEW EPOCH AT THE FIRST DECODE UNDER ANOTHER GENERATION (3.1's live-state rule): an
+    # identity sits at a stop id of the old tables, and an advance would carry it along the
+    # new station order, so each train starts again, its id one no train has worn.
+    identities = app.state.path_identity
+    if static_generations.rows_are_of_another(app.state, static_generations.PATH, generation):
+        identities = new_path_identity_state(_new_path_epoch(identities["epoch"]))
     served, app.state.path_identity = match_path_identities(
-        app.state.path_identity,
+        identities,
         trains,
-        getattr(app.state, "path_station_order", None) or {},
+        generation.station_order,
     )
     now = time.time()
     entry.update(
@@ -958,6 +1027,8 @@ async def _refresh_path(app: FastAPI, client: httpx.AsyncClient) -> None:
     # last-known arrivals on the same fetched_at, consistent with the cache, less
     # any whose time has passed (_drop_departed_kept_rows, Amendment 1's Q9).
     app.state.path_arrivals = arrivals
+    # The generation these rows were decoded under, in the same block (routes/path.py).
+    static_generations.note_rows(app, static_generations.PATH, generation)
 
 
 async def _refresh_ferry(app: FastAPI, client: httpx.AsyncClient) -> None:
@@ -974,12 +1045,14 @@ async def _refresh_ferry(app: FastAPI, client: httpx.AsyncClient) -> None:
     an empty feed would be unusual: for ferries an empty feed is the nightly norm
     and must never linger as stale daytime boats.
 
-    ferry_static is a hard dependency: the decode joins each realtime trip_id
-    through 14a's static trip -> route map, so the poll waits for that warmup, the
+    The ferry's generation is a hard dependency: the decode joins each realtime trip_id
+    through its trip -> route map (14a), so the poll waits for that warmup, the
     same quiet warming path the PATH refresher takes while its static loads.
     """
     entry = app.state.feed_cache["ferry"]
-    if getattr(app.state, "ferry_static_status", None) != "ready":
+    # Taken once, before the await (3.1): the decode joins through this one's two tables.
+    generation = static_generations.ferry(app.state)
+    if generation is None:
         # 14a static not ready: the trip -> route join cannot run. Same log=False
         # warming path as the PATH/subway refreshers (the single transition log
         # belongs to _set_static_status, not the 20s poll loop).
@@ -994,7 +1067,7 @@ async def _refresh_ferry(app: FastAPI, client: httpx.AsyncClient) -> None:
     _note_first_attempt(entry)
     try:
         boats, arrivals, feed_timestamp = await main.fetch_ferry_data(
-            client, getattr(app.state, "ferry_static", {})
+            client, {"trips": generation.trips, "routes": generation.route_records}
         )
     except httpx.HTTPError as exc:
         app.state.ferry_feed_health = {"total": 1, "ok": 0, "failed": [FERRY_SYSTEM]}
@@ -1031,6 +1104,10 @@ async def _refresh_ferry(app: FastAPI, client: httpx.AsyncClient) -> None:
     # last-known arrivals on the same fetched_at, consistent with the cache, less
     # any whose time has passed (_drop_departed_kept_rows, Amendment 1's Q9).
     app.state.ferry_arrivals = arrivals
+    # The generation these rows were decoded under, in the same block (routes/ferry.py):
+    # their buckets are keyed by its routes' long names, and a successful poll replaces the
+    # boats and the rows whole, so nothing of another generation is ever carried in.
+    static_generations.note_rows(app, static_generations.FERRY, generation)
 
 
 async def _refresh_njt(app: FastAPI, client: httpx.AsyncClient) -> None:

@@ -198,6 +198,33 @@ states, recorded here so a script's history tells the two apart (the form of the
     without `railway.app` exits 0, VERIFIED, which is the escape that marker closes;
   - the narrowed witness over this branch's tree: exit 0, VERIFIED.
 
+- **F01, F02, F03, F06, F07, F08, F09, F10 and F13, on `claude/release2-step4a-generations`, 2026-12-22.** The
+  facts these record are unchanged. Release 2, Step 4a holds the subway's, each railroad's,
+  PATH's and the ferry's tables in one generation per archive, `app.state.static[...]`,
+  derives each group's state from what is held, and drops the eighteen fields the warmups
+  assigned. What each script set or read under an old name it now sets or reads through one
+  helper (`backend/tests/held_generations.py`: `hold` makes a generation of the same tables,
+  `held` reads them back), and **no check, count or `DISPOSITION` line changed** in any:
+  - F01, F02, F03 and F10 seeded a world's stops, stations or lines and "ready"; they hold
+    the same tables (FIXED, each).
+  - F06 reads Metro-North's empty tables and its missing index off what is held, and its
+    counter over `_load_one` passes on the argument the loader gained (VERIFIED: one failed
+    railroad download at boot still leaves that system out for the process's life).
+  - F07's and F13's stand-ins for the subway's download leave an archive of their stops at
+    the cache path, because the build reads the file the download left and not the download's
+    return; their stand-ins for the other subway loaders take the archive each is now
+    handed; and F07's for the railroads, PATH and the ferry put their tables through each
+    module's own derivation. F13's for those three take the builder the loaders are now
+    given, and the last two return None, which is what a real load of nothing returns, where
+    they returned an empty dict. F07 is PARTLY as before, its five other arms reproducing,
+    and F13 VERIFIED.
+  - F08 passes the subway's two decorative loaders the cache it means (ruling 52: a loader
+    has no path of its own to fall back on) (FIXED).
+  - F09 holds its hostile stations the same way, and holds the subway again before (b3)'s
+    refresh, whose settle (Q25) now reads what is held: (b1) had emptied the whole map while
+    the stored "ready" stayed, and the check waited for a cold start with no warmup behind
+    it (PARTLY, as before).
+
 ## The scripts
 
 | Script | Finding | What it drives |

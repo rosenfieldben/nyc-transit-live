@@ -134,13 +134,18 @@ history tells the two apart (the 2026-09-05 directory's precedent, PR #117).
   - A09 counts the lines served off the generation held, and times the route-shapes loader
     over the cache it names. Arm 1 closed, arms 2 and 3 standing, as before.
   - A02 resets the subway by holding nothing, and names the cache to the loader it calls.
-    One reading moved, as A02b's did in Step 1: its checks on what a DOWNLOAD promoted read
-    `last_promoted_at` from the module record (`static_shared.archive_status()`), because
-    `/api/status`'s is now the held generation's assignment (the design's "Open at the
-    build", item 42), null while nothing is held; the claim is unchanged, and the printed
-    label names the new source (FIXED). Claude confirmed the change by ruling (that list's
-    item 55): fork point against tip, the script's output
+    Three readings moved to the module record (`static_shared.archive_status()`), which says
+    what a DOWNLOAD did: `last_promoted_at`, as A02b's did in Step 1, because `/api/status`'s
+    is now the held generation's assignment (the design's "Open at the build", item 42), null
+    while nothing is held; and with it `last_download_error` and `failed_downloads`, which
+    `/api/status` still takes from that record, where A02b reads them. The claims are
+    unchanged, and the printed label names the new source (FIXED). Claude confirmed the
+    change by ruling (that list's item 55): fork point against tip, the script's output
     differs in that label, on seven lines, and otherwise only in one clock reading.
+    `degraded_members` is read from `/api/status`, because check M5g says what `/api/status`
+    names. **Amended 2026-12-23:** the first repair had moved it to the record with the other
+    three, so M5g passed whatever degraded members `/api/status` named. Claude's pass on
+    `bad194d` found it; no check's text, condition or count changed.
 
 ## The scripts
 

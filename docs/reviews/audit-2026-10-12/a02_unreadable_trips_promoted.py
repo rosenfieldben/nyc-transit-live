@@ -90,7 +90,8 @@ WHAT IS PRODUCTION CODE HERE, unmodified and called directly:
     "subway_static", "static_archives" and "static_subway_gtfs"), GET
     /api/subway-stops (the stations and the routes the index gives each one) and GET
     /api/subway-routes (route lines). Every state read in this script goes through
-    those three endpoints, never through app.state, but for the download record, read at
+    those three endpoints, never through app.state, but for what the download did
+    (last_promoted_at, last_download_error, failed_downloads), read off its record at
     static_shared.archive_status() since Release 2, Step 4a (served() says why).
     static_shared.validate_archive and cached_archive_is_valid are also called
     standalone on each probe archive, because the spec asks what they answer. Those
@@ -762,15 +763,19 @@ API: httpx.AsyncClient | None = None
 
 
 async def served(full: bool = True) -> dict:
-    """What the app serves right now, read through its public endpoints, and the download
-    record /api/status's static_archives.subway is built on. Until Release 2, Step 4a the
-    entry WAS that record; since then its last_promoted_at is the instant the held generation
-    was assigned, as NJ Transit's has been since Step 1 (a02b), and the checks here ask
-    whether a DOWNLOAD was promoted, which is still what the record says."""
+    """What the app serves right now, read through its public endpoints, and what the
+    download did, read off its record. Until Release 2, Step 4a /api/status's
+    static_archives.subway WAS that record; since then its last_promoted_at is the instant
+    the held generation was assigned, as NJ Transit's has been since Step 1 (a02b), and the
+    checks here ask whether a DOWNLOAD was promoted, which is still what the record says.
+    degraded_members is the entry's own, because M5g asks what /api/status names, and since
+    Step 4a the entry takes it from the generation held and not from the record."""
     status = (await API.get("/api/status")).json()
+    entry = (status.get("static_archives") or {}).get("subway") or {}
+    record = static_shared.archive_status().get("subway") or {}
     seen = {
         "group": status.get("subway_static"),
-        "archive": dict(static_shared.archive_status().get("subway") or {}),
+        "archive": {**record, "degraded_members": entry.get("degraded_members")},
         "gtfs_age_s": (status.get("static_subway_gtfs") or {}).get("age_s"),
     }
     if full:

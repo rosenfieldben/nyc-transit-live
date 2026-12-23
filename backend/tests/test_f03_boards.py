@@ -84,6 +84,7 @@ from pathlib import Path
 import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
+from held_generations import hold
 
 import main as app_module
 import models
@@ -223,10 +224,8 @@ def f03_world(monkeypatch):
         "feed_cache": {"subways": app_module._fresh_entry()},
         "subway_feed_health": None,
         "subway_unmapped_routes": {},
+        "static": {},
         "subway_static_status": "ready",
-        "subway_stops": stops,
-        "subway_stations": stations,
-        "subway_station_routes": dict(STATION_ROUTES),
         "subway_arrivals": {},
         "subway_arrivals_by_system": {},
         "subway_positions": {},
@@ -237,6 +236,13 @@ def f03_world(monkeypatch):
     }
     for name, value in primed.items():
         monkeypatch.setattr(app_module.app.state, name, value, raising=False)
+    hold(
+        app_module.app.state,
+        subway_static_status="ready",
+        subway_stops=stops,
+        subway_stations=stations,
+        subway_station_routes=dict(STATION_ROUTES),
+    )
     clock = [NOW]
     monkeypatch.setattr(app_module.time, "time", lambda: clock[0])
     return clock

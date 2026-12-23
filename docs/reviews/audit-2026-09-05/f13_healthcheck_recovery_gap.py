@@ -128,6 +128,7 @@ import _hermetic  # noqa: E402
 _hermetic.contain()
 
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 # Hermetic by construction: run as an UNCONFIGURED deployment whatever the machine
 # holds, so the NJT warmup and the NJT refresher both short-circuit before any
@@ -701,11 +702,13 @@ async def part3_dead_task(cadence: dict) -> dict:
 
     import bus_static
     import ferry_static
+    import held_generations
     import main as app_module
     import models
     import path_static
     import pollers
     import railroad_static
+    import static_data
 
     kill = {"armed": False, "cycles": 0}
 
@@ -730,8 +733,10 @@ async def part3_dead_task(cadence: dict) -> dict:
     async def fake_fetch_ferry(client, ferry_static_tables):
         return [], {}, time.time() - 5.0
 
+    alpha = {"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}}
+
     async def fake_stops():
-        return {"101N": {"name": "Alpha", "lat": 40.7, "lon": -74.0}}
+        return dict(alpha)
 
     # These three return nothing loadable, so their warmups log "failed" and schedule
     # a retry. That is deliberate and costs the measurement nothing: railroad, PATH and
@@ -758,6 +763,8 @@ async def part3_dead_task(cadence: dict) -> dict:
 
     patches = [
         (app_module, "load_subway_stops", fake_stops),
+        # What the real one leaves for the build to read (Release 2, Step 4a).
+        (static_data, "SUBWAY_GTFS_ZIP", held_generations.SubwayArchive(alpha)),
         (app_module, "load_subway_route_shapes", lambda _archive: []),
         (app_module, "load_subway_stations", lambda _archive: {}),
         (app_module, "load_subway_station_routes", lambda _archive: {}),

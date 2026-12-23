@@ -7,6 +7,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import static_generations
 from cache import (
     _contributing_freshness,
     _oldest_contributing_content_at,
@@ -39,10 +40,14 @@ async def get_subway_routes(request: Request, response: Response) -> list[dict]:
     cache it between page loads once ready; 503 while the static GTFS is still
     loading (do not cache a warming empty)."""
     app = request.app
-    status = getattr(app.state, "subway_static_status", "loading")
-    if not _static_endpoint_ready(status, response, "Static subway GTFS is still loading."):
+    generation = static_generations.subway(app.state)
+    status = static_generations.static_status(app.state, "subway_static_status")
+    if (
+        not _static_endpoint_ready(status, response, "Static subway GTFS is still loading.")
+        or generation is None
+    ):
         return []
-    return getattr(app.state, "subway_routes", None) or []
+    return generation.routes
 
 
 @router.get("/api/subway-stops", response_model=list[SubwayStop])
@@ -51,12 +56,13 @@ async def get_subway_stops(request: Request, response: Response) -> list[dict]:
     Cacheable for the session once ready; 503 while the static GTFS is still
     loading (do not cache a warming empty)."""
     app = request.app
-    status = getattr(app.state, "subway_static_status", "loading")
-    if not _static_endpoint_ready(status, response, "Static subway GTFS is still loading."):
+    generation = static_generations.subway(app.state)
+    status = static_generations.static_status(app.state, "subway_static_status")
+    if (
+        not _static_endpoint_ready(status, response, "Static subway GTFS is still loading.")
+        or generation is None
+    ):
         return []
-    stations = getattr(app.state, "subway_stations", None) or {}
-    station_routes = getattr(app.state, "subway_station_routes", None) or {}
-    station_complexes = getattr(app.state, "subway_station_complexes", None) or {}
     return [
         {
             "id": sid,
@@ -66,13 +72,13 @@ async def get_subway_stops(request: Request, response: Response) -> list[dict]:
             # Routes serving this station (H5), so a station popup can join
             # route-scoped alerts for every route here, not only routes with an
             # imminent train. Empty when the derive found none or was skipped.
-            "routes": station_routes.get(sid, []),
+            "routes": generation.station_routes.get(sid, []),
             # The station complex (transfers.txt), which the hub predicate, the
             # ring and the kicker read. None only when no index is loaded: a loaded
             # index names every station, alone ones by their own id.
-            "complex_id": station_complexes.get(sid),
+            "complex_id": generation.station_complexes.get(sid),
         }
-        for sid, s in stations.items()
+        for sid, s in generation.stations.items()
     ]
 
 
@@ -85,8 +91,9 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["subways"]
     _require_filled_cache(entry)
-    stations = getattr(app.state, "subway_stations", None) or {}
-    if not _STATION_ID_RE.match(station_id) or station_id not in stations:
+    generation = static_generations.subway(app.state)
+    stations = generation.stations if generation is not None else {}
+    if generation is None or not _STATION_ID_RE.match(station_id) or station_id not in stations:
         raise HTTPException(status_code=404, detail=f"Unknown station {station_id}.")
     station_arrivals = (getattr(app.state, "subway_arrivals", None) or {}).get(station_id, {})
     by_system = getattr(app.state, "subway_arrivals_by_system", None) or {}
@@ -94,7 +101,7 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     # three selectors below read the expected groups united with the ones that have rows
     # here, so a group whose last row at this station has expired, or that has never
     # decoded, is still named (cache._contributing_systems).
-    routes_here = (getattr(app.state, "subway_station_routes", None) or {}).get(station_id, [])
+    routes_here = generation.station_routes.get(station_id, [])
     return {
         # THE OLDEST CONTRIBUTING GROUP'S poll time, not the aggregate's (C2). A
         # railroad station belongs to exactly one system, but a subway station is

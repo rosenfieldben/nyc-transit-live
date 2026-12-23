@@ -139,6 +139,7 @@ import _hermetic  # noqa: E402
 _hermetic.contain()
 
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 import httpx  # noqa: E402
 from google.transit import gtfs_realtime_pb2 as pb  # noqa: E402
@@ -146,6 +147,7 @@ from google.transit import gtfs_realtime_pb2 as pb  # noqa: E402
 import cache  # noqa: E402
 import feeds  # noqa: E402
 import feeds.railroad as railroad_mod  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
 import models  # noqa: E402
 from feeds.shared import _DROP_TRIP_RELATIONSHIPS, NYC_TZ  # noqa: E402
@@ -560,7 +562,7 @@ async def poll_and_serve(lirr_bytes: bytes) -> tuple[dict, dict, dict]:
         for name in ("buses", "subways", "railroads", "path", "ferry", "njt")
     }
     app.state.railroad_feed_health = None
-    app.state.railroad_stops = {"LIRR": LIRR_STOPS, "MNR": MNR_STOPS}
+    held_generations.hold(app.state, railroad_stops={"LIRR": LIRR_STOPS, "MNR": MNR_STOPS})
     app.state.railroad_arrivals = {}
     app.state.railroad_positions = {}
     async with httpx.AsyncClient(transport=mock_transport(lirr_bytes)) as upstream:

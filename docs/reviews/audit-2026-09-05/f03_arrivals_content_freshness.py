@@ -117,6 +117,7 @@ _hermetic.contain()
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "tests"))
 
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
 import models  # noqa: E402
 import test_f03_boards as world  # noqa: E402  (the acceptance test's world, not a copy)
@@ -161,10 +162,13 @@ def prime_app() -> None:
     state = main.app.state
     state.feed_cache = {"subways": main._fresh_entry()}
     state.subway_feed_health = None
-    state.subway_static_status = "ready"
-    state.subway_stops = stops
-    state.subway_stations = stations
-    state.subway_station_routes = dict(world.STATION_ROUTES)
+    held_generations.hold(
+        state,
+        subway_static_status="ready",
+        subway_stops=stops,
+        subway_stations=stations,
+        subway_station_routes=dict(world.STATION_ROUTES),
+    )
     state.subway_arrivals = {}
     state.subway_arrivals_by_system = {}
     state.subway_positions = {}

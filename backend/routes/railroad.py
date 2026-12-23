@@ -8,6 +8,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import static_generations
 from cache import (
     _require_filled_cache,
     _serve_cached,
@@ -75,10 +76,10 @@ async def get_railroad_routes(request: Request, response: Response) -> list[dict
     503 while the railroad static GTFS is still loading; once ready, cacheable
     (even if a system's static failed and its entries are absent, GPS-only)."""
     app = request.app
-    status = getattr(app.state, "railroad_static_status", "loading")
+    generations = static_generations.railroads(app.state)
+    status = static_generations.static_status(app.state, "railroad_static_status")
     if not _static_endpoint_ready(status, response, "Static railroad GTFS is still loading."):
         return []
-    by_system = getattr(app.state, "railroad_routes", None) or {}
     return [
         {
             "system": system,
@@ -88,8 +89,8 @@ async def get_railroad_routes(request: Request, response: Response) -> list[dict
             "text_color": entry["text_color"],
             "polylines": entry["polylines"],
         }
-        for system, entries in by_system.items()
-        for entry in entries
+        for system, generation in generations.items()
+        for entry in generation.routes
     ]
 
 
@@ -98,14 +99,13 @@ async def get_railroad_stops(request: Request, response: Response) -> list[dict]
     """LIRR + Metro-North station markers ({system, id, name, lat, lon}) from the
     static GTFS, keyed by system because the two stop_id namespaces are
     independent. Cacheable for the session once ready; 503 while the railroad
-    static GTFS is still loading. A system whose static failed to load (None
-    stops) contributes nothing, GPS-only."""
+    static GTFS is still loading. A system whose static failed to load holds no
+    generation and contributes nothing, GPS-only."""
     app = request.app
-    status = getattr(app.state, "railroad_static_status", "loading")
+    generations = static_generations.railroads(app.state)
+    status = static_generations.static_status(app.state, "railroad_static_status")
     if not _static_endpoint_ready(status, response, "Static railroad GTFS is still loading."):
         return []
-    by_system = getattr(app.state, "railroad_stops", None) or {}
-    routes_by_system = getattr(app.state, "railroad_station_routes", None) or {}
     return [
         {
             "system": system,
@@ -115,11 +115,10 @@ async def get_railroad_stops(request: Request, response: Response) -> list[dict]
             "lon": s["lon"],
             # Routes serving this stop (H5), scoped to the system (LIRR/MNR ids
             # are independent namespaces). Empty when the derive found none.
-            "routes": (routes_by_system.get(system) or {}).get(sid, []),
+            "routes": generation.station_routes.get(sid, []),
         }
-        for system, stops in by_system.items()
-        if stops
-        for sid, s in stops.items()
+        for system, generation in generations.items()
+        for sid, s in generation.stops.items()
     ]
 
 
@@ -148,7 +147,8 @@ async def get_railroad_arrivals(request: Request, system: str, stop_id: str) -> 
         raise HTTPException(status_code=404, detail=f"Unknown system {system}.")
     entry = app.state.feed_cache["railroads"]
     _require_filled_cache(entry)
-    stops = (getattr(app.state, "railroad_stops", None) or {}).get(system) or {}
+    generation = static_generations.railroads(app.state).get(system)
+    stops = generation.stops if generation is not None else {}
     if not _RAILROAD_STATION_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown {system} station {stop_id}.")
     station_arrivals = (

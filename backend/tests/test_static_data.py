@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from held_generations import held
 
 import static_data
 import static_shared
@@ -1505,7 +1506,7 @@ async def test_an_archive_that_passes_validation_and_fails_the_load_is_discarded
         await asyncio.gather(task, return_exceptions=True)
     # Exactly one download, made after the failed attempt discarded the cache.
     assert seen_at_download == [(False, "failed")]
-    assert app.state.subway_station_routes == {"101": ["1"]}
+    assert held(app.state).subway_station_routes == {"101": ["1"]}
 
 
 RESIDUAL_SITES = {

@@ -4,10 +4,9 @@ The phase-13a data foundation: PATH's stops, routes, shapes, and trips loaded
 into memory. PATH's schema is close to the railroads (opaque plain stop ids
 with no N/S suffix), so this module is modeled on railroad_static, not on the
 subway helpers in static_data. main.py's lifespan warms this in the background
-and stores the results on their own app.state fields (path_stops, path_routes):
-PATH stop ids are numeric and collide with MTA numeric ids, so they are never
-merged into any shared namespace (the same system-scoped discipline as the
-alerts join).
+and the tables become one PathGeneration (the design's 3.1) under its own key: PATH stop
+ids are numeric and collide with MTA numeric ids, so they are never merged into any
+shared namespace (the same system-scoped discipline as the alerts join).
 
 The static feed is published by Trillium on behalf of the Port Authority of
 New York and New Jersey (PANYNJ) and is subject to PANYNJ license terms.
@@ -32,7 +31,6 @@ because stop_times.txt speaks in platform ids and build_path_station_order
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import logging
@@ -50,6 +48,7 @@ from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
     build_generation,
+    build_off_the_loop,
     cache_is_fresh,
     cached_archive_is_usable,
     parse_member,
@@ -312,8 +311,8 @@ def build_path_station_order(
 
     Orders shorter than 2 stations are dropped: a successor relation needs at
     least one edge. A pure transform (no zip read, no network), like
-    build_path_route_shapes, so the lifespan builds it from app.state
-    without re-parsing.
+    build_path_route_shapes, so the builder derives it from the tables it
+    has already parsed.
     """
     best: dict[tuple[str, str | None], tuple[int, str]] = {}
     for trip_id, seq in stop_times.items():
@@ -634,7 +633,7 @@ async def load_path_static(build: Build | None = None) -> dict | PathGeneration 
             logger.warning("PATH static GTFS re-download failed (%s); using the cached copy", exc)
     try:
         if build is not None:
-            return await asyncio.to_thread(build, zip_path)
+            return await build_off_the_loop(build, zip_path)
         data = _parse_zip(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same

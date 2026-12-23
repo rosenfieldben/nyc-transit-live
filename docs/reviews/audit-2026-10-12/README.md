@@ -120,6 +120,26 @@ history tells the two apart (the 2026-09-05 directory's precedent, PR #117).
   repaired script's output under pytest 9.2.0 is byte-identical to the original's under
   9.1.1, `DISPOSITION` line included.
 
+- **A02, A03, A06's evidence script, A09, A10 and A11, on `claude/release2-step4a-generations`, 2026-12-22.**
+  Release 2, Step 4a holds the subway's, each railroad's, PATH's and the ferry's tables in
+  one generation per archive, derives each group's state from what is held, and gives the
+  subway's loaders the archive to read. What these scripts set or read under the fields it
+  dropped goes through `backend/tests/held_generations.py`, as the 2026-09-05 directory's
+  entry of the same date says, and **no check, count or `DISPOSITION` line changed**:
+  - A03, A10 and A11 seeded stops or a routes index; they hold the same tables (FIXED,
+    FIXED and VERIFIED).
+  - A06's evidence script stands in for the five systems' loaders as F07 does: an archive of
+    its stops at the subway's cache path, the argument the subway's other loaders take, and
+    the other three's tables put through their modules' own derivations (FIXED, its arm).
+  - A09 counts the lines served off the generation held, and times the route-shapes loader
+    over the cache it names. Arm 1 closed, arms 2 and 3 standing, as before.
+  - A02 resets the subway by holding nothing, and names the cache to the loader it calls.
+    One reading moved, as A02b's did in Step 1: its checks on what a DOWNLOAD promoted read
+    `last_promoted_at` from the module record (`static_shared.archive_status()`), because
+    `/api/status`'s is now the held generation's assignment (the design's "Open at the
+    build", item 42), null while nothing is held; the claim is unchanged, and the printed
+    label names the new source (FIXED).
+
 ## The scripts
 
 | Script | Finding | What it drives | Killed by (change made in a scratch copy, exit observed) |

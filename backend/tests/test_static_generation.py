@@ -44,11 +44,13 @@ from pathlib import Path
 import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
+from held_generations import hold
 
 import main as app_module
 import njt_auth
 import njt_static
 import pollers
+import static_generations
 import static_refresh
 import static_shared
 from conftest import configure_njt
@@ -215,14 +217,13 @@ def world(live: njt_static.NjtGeneration, **state) -> types.SimpleNamespace:
     values = {
         "static": {"njt": live},
         "njt_static_status": "ready",
-        "subway_static_status": "ready",
-        "railroad_static_status": "ready",
-        "path_static_status": "ready",
-        "ferry_static_status": "ready",
         "njt_trip_update_body": None,
         **state,
     }
-    return types.SimpleNamespace(state=types.SimpleNamespace(**values))
+    app = types.SimpleNamespace(state=types.SimpleNamespace(**values))
+    # The other five archives held, or the group `state` names in the state it names.
+    hold(app.state, **{group: state.get(group, "ready") for group in static_generations.GROUPS})
+    return app
 
 
 def io_for(
@@ -3902,7 +3903,7 @@ async def test_no_build_starts_while_any_warmup_is_in_its_first_attempt(live, mo
     )
     assert await _settles_again(settles), "the check waits in Q25's settle loop"
     assert events == []
-    setattr(app.state, warmup, "ready")
+    hold(app.state, **{warmup: "ready"})
     events.append("the warmup's first attempt ended")
     assert await asyncio.wait_for(check, 10) == "promoted"
     assert events == ["the warmup's first attempt ended", "build"]
@@ -4467,7 +4468,7 @@ async def test_arm_c_runs_after_q25s_settle_and_only_where_a_and_b_fail(
     )
     assert await _settles_again(settles), "the check waits in Q25's settle loop"
     assert gates == [], "no gate before the settle"
-    app.state.subway_static_status = "ready"
+    hold(app.state, subway_static_status="ready")
     assert await asyncio.wait_for(check, 10) == "unchanged"
     assert len(gates) == 1
 

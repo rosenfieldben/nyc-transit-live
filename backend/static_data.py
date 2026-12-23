@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import logging
@@ -24,6 +23,7 @@ from static_shared import (
     ArchiveIdentity,
     StaticValidationError,
     build_generation,
+    build_off_the_loop,
     cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
@@ -842,6 +842,12 @@ def generation_from_parse(data: dict, *, identity: ArchiveIdentity) -> SubwayGen
     )
 
 
+def _draws(generation: SubwayGeneration) -> bool:
+    """Whether its lines draw: a polyline of two points or more, so shapes.txt was read to
+    its end and holds what validate_subway_geometry asks for."""
+    return any(len(line) >= 2 for route in generation.routes for line in route["polylines"])
+
+
 def build_subway_generation(
     path: Path,
     *,
@@ -874,6 +880,7 @@ def build_subway_generation(
         read=read,
         derive=lambda data, identity: generation_from_parse(data, identity=identity),
         decorative_gate=validate_subway_geometry,
+        decorated=_draws,
         clock=clock,
     )
 
@@ -884,4 +891,4 @@ async def load_subway_generation(loaders: SubwayLoaders | None = None) -> Subway
     discarded as it fails, as each loader discards one (the residual arm, A02)."""
     archive = SUBWAY_GTFS_ZIP
     with _discarding_an_unreadable_cache(archive):
-        return await asyncio.to_thread(build_subway_generation, archive, loaders=loaders)
+        return await build_off_the_loop(build_subway_generation, archive, loaders=loaders)

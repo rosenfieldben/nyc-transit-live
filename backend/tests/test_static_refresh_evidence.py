@@ -47,11 +47,13 @@ from pathlib import Path
 import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2
+from held_generations import hold
 
 import bus_static
 import main as app_module
 import njt_auth
 import njt_static
+import static_generations
 import static_refresh
 import static_shared
 from feeds import njt as njt_feed
@@ -173,14 +175,13 @@ def world(live: njt_static.NjtGeneration, **state) -> types.SimpleNamespace:
     values = {
         "static": {"njt": live},
         "njt_static_status": "ready",
-        "subway_static_status": "ready",
-        "railroad_static_status": "ready",
-        "path_static_status": "ready",
-        "ferry_static_status": "ready",
         "njt_trip_update_body": None,
         **state,
     }
-    return types.SimpleNamespace(state=types.SimpleNamespace(**values))
+    app = types.SimpleNamespace(state=types.SimpleNamespace(**values))
+    # The other five archives held, or the group `state` names in the state it names.
+    hold(app.state, **{group: state.get(group, "ready") for group in static_generations.GROUPS})
+    return app
 
 
 def io_for(
@@ -1505,7 +1506,7 @@ async def test_a_run_that_starts_during_q25s_settle_starts_no_second_check(live)
         live, clock, body=archive(renamed_trips()), posts=posts, during_fetch=30
     )
     app.state.njt_rows_generation = held
-    app.state.subway_static_status = "loading"
+    hold(app.state, subway_static_status="loading")
     settling, settled = asyncio.Event(), asyncio.Event()
 
     async def settle(_seconds):
@@ -1522,7 +1523,7 @@ async def test_a_run_that_starts_during_q25s_settle_starts_no_second_check(live)
         assert posts == [TOKEN]
         app.state.njt_behind_run = behind(clock.now)
         worker.note_njt_decode()
-        app.state.subway_static_status = "ready"
+        hold(app.state, subway_static_status="ready")
         settled.set()
         await asyncio.wait_for(ended.wait(), 30)
         await settle_loop()
@@ -1955,10 +1956,8 @@ def serve_healthz(monkeypatch, generation, worker, clock: Clock) -> None:
         "njt_miss_run": None,
         "njt_stop_run": None,
         "subway_static_status": "loading",
-        "subway_routes": [],
         "subway_feed_health": None,
         "subway_unmapped_routes": {},
-        "subway_station_routes": {},
         **{index: {} for index in _ARRIVALS_INDEXES},
     }
     for name, value in values.items():

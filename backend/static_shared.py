@@ -725,6 +725,23 @@ def degraded_members_of(
     return {}
 
 
+async def build_off_the_loop(
+    build: Callable[..., _Generation], *args: object, **kwargs: object
+) -> _Generation:
+    """Run `build` in a worker thread and AWAIT IT TO ITS END. A thread cannot be stopped, so
+    when a deadline (or a shutdown) cancels this await, the cancellation is delivered only
+    once the thread has returned: a caller that retries never starts a second build beside
+    the one it gave up on (the design's 3.1; "Open at the build", item 45)."""
+    task = asyncio.ensure_future(asyncio.to_thread(build, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()  # read, so a build given up on is not logged as unretrieved
+        raise
+
+
 def build_generation(
     archive: str,
     path: Path,
@@ -732,6 +749,7 @@ def build_generation(
     read: Callable[[bytes], dict],
     derive: Callable[[dict, ArchiveIdentity], _Generation],
     decorative_gate: Callable[[zipfile.ZipFile], None] | None = None,
+    decorated: Callable[[_Generation], bool] = lambda generation: False,
     clock: Callable[[], float] = time.time,
 ) -> _Generation:
     """THE PURE BUILD every archive but NJ Transit shares (the design's 3.1, `build(archive,
@@ -741,11 +759,17 @@ def build_generation(
     those bytes, so a file replaced meanwhile can never pair one publication's identity with
     another's tables. It writes no app.state, opens no socket, reads no module-path constant
     and unlinks nothing; `clock` stamps built_at when the tables are done. It runs in a
-    worker thread (asyncio.to_thread).
+    worker thread (build_off_the_loop).
 
     `read` turns the bytes into the loader's parsed tables, and raises what the parse raises
     (UNREADABLE_AT_LOAD for bytes that changed after their gate). `derive` builds the
-    generation from them; an error there never reads as the archive's (`deriving`)."""
+    generation from them; an error there never reads as the archive's (`deriving`).
+
+    `decorative_gate` reads its member whole, which the parse has just done, so it is asked
+    only where `decorated` does not find the member's layer in the generation: the gate and
+    the parse share one reader, so a layer that is there is one the gate passes. (Asked
+    always, the subway's second read of shapes.txt held the serving loop longer at every
+    start: A09's 1d arm measures the stall.)"""
     raw = path.read_bytes()
     data = read(raw)
     facts = publication_facts(raw)
@@ -753,14 +777,16 @@ def build_generation(
         archive,
         raw,
         built_at=0.0,
-        degraded_members=degraded_members_of(raw, decorative_gate),
         feed_version=facts.feed_version,
         service_from=facts.service_from,
         service_through=facts.service_through,
     )
     with deriving(f"{archive} generation"):
         generation = derive(data, unstamped)
-    return replace(generation, identity=replace(unstamped, built_at=clock()))
+    degraded = {} if decorated(generation) else degraded_members_of(raw, decorative_gate)
+    return replace(
+        generation, identity=replace(unstamped, degraded_members=degraded, built_at=clock())
+    )
 
 
 def cached_archive_is_valid(path: Path, validate: Callable[[zipfile.ZipFile], None]) -> bool:

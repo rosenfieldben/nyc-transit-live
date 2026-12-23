@@ -14,6 +14,7 @@ tests/contract/README.md for the four determinism rules this suite holds itself 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.request
@@ -481,7 +482,14 @@ def test_a_rejected_publication_keeps_the_cached_archive_serving(harness):
         )
         status = app.status()
         entry = status["static_archives"]["subway"]
-        assert entry["last_promoted_at"] is None, "the garbage must never have been promoted"
+        # NO DOWNLOAD REPLACED THE CACHE: the generation held was built from the bytes the last
+        # lifetime left. Until Release 2, Step 4a last_promoted_at was the instant of a
+        # download's rename and read null here; it is the instant the held generation was
+        # assigned now (the design's 3.5), so the claim is read from the generation itself.
+        assert entry["generation"]["sha256"] == hashlib.sha256(good_bytes).hexdigest(), (
+            "the garbage must never have been promoted"
+        )
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert "stops.txt" in entry["last_download_error"], entry["last_download_error"]
 
         # THE PROMISE: the group keeps serving, from the archive it already had.
@@ -537,7 +545,11 @@ def test_an_unreadable_trips_publication_never_costs_a_station_and_the_next_one_
             lambda s: s["subway_static"] == "ready", "the cached archive to keep serving"
         )
         entry = app.status()["static_archives"]["subway"]
-        assert entry["last_promoted_at"] is None, "an unreadable publication must never be promoted"
+        # The generation held, not last_promoted_at, as in the test above (3.5).
+        assert entry["generation"]["sha256"] == hashlib.sha256(good_bytes).hexdigest(), (
+            "an unreadable publication must never be promoted"
+        )
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         error = entry["last_download_error"]
         assert error.startswith("invalid archive: trips.txt is not readable"), error
         assert _stations_and_index(app) == served, "no station and no index entry may drop"
@@ -603,6 +615,7 @@ def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_li
         assert "subway-lines-degraded" not in app.healthz()["degraded"]
         assert _stations_and_index(app) == served
 
+    cached = (harness.data_dir / "gtfs_static" / "gtfs_subway.zip").read_bytes()
     harness.age_archives()
     harness.sim.set_publication("subway", "damaged-shapes")
     with harness.launch() as app:
@@ -612,7 +625,10 @@ def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_li
         )
         app.await_status(lambda s: s["subway_static"] == "ready", "the cache to keep serving")
         entry = app.status()["static_archives"]["subway"]
-        assert entry["last_promoted_at"] is None
+        # The generation held is the cache's, read there and not from last_promoted_at, which
+        # since Release 2, Step 4a is the instant it was assigned (3.5).
+        assert entry["generation"]["sha256"] == hashlib.sha256(cached).hexdigest()
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         error = entry["last_download_error"]
         assert error.startswith("invalid archive: shapes.txt is not readable"), error
         assert entry["degraded_members"] == {}
@@ -1226,6 +1242,7 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
         index = _railroad_index(app, "LIRR")
         assert any(index.values()), "a good publication builds the index"
 
+    cached = (harness.data_dir / "gtfs_static" / "gtfs_lirr.zip").read_bytes()
     harness.age_archives()
     harness.sim.set_publication("lirr", "damaged-stop-times")
     with harness.launch() as app:
@@ -1235,7 +1252,10 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
         )
         app.await_status(lambda s: s["railroad_static"] == "ready", "the cache to keep serving")
         entry = app.status()["static_archives"]["railroad_LIRR"]
-        assert entry["last_promoted_at"] is None
+        # The generation held is the cache's, read there and not from last_promoted_at, which
+        # since Release 2, Step 4a is the instant it was assigned (3.5).
+        assert entry["generation"]["sha256"] == hashlib.sha256(cached).hexdigest()
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert entry["last_download_error"].startswith(
             "invalid archive: stop_times.txt is not readable"
         )

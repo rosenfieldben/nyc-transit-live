@@ -152,6 +152,7 @@ import _hermetic  # noqa: E402
 _hermetic.contain()
 
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +181,7 @@ import main  # noqa: E402
 import warmups  # noqa: E402
 
 import feeds  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import httpx  # noqa: E402
 import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
@@ -297,9 +299,12 @@ rule("F09 (a2)  the real ASGI app: GET /api/subway-stops with a parsed NaN in st
 app = main.app
 # The fields backend/main.py's lifespan sets for the subway group, assigned here
 # because the lifespan itself would start pollers and downloads.
-app.state.subway_stations = stations
-app.state.subway_station_routes = {}
-app.state.subway_static_status = "ready"
+held_generations.hold(
+    app.state,
+    subway_stations=stations,
+    subway_station_routes={},
+    subway_static_status="ready",
+)
 
 
 async def _get(path: str) -> httpx.Response:
@@ -1066,6 +1071,9 @@ CLEAN_ZIP.write_bytes(archive_bytes(members))
 held_live = static_refresh.assign_njt(
     app, njt_static.build_njt_generation(CLEAN_ZIP, clock=lambda: REFRESH_NOW), now=REFRESH_NOW
 )
+# (a2)'s subway went with the map (b1) emptied, and since Release 2, Step 4a a group's status
+# is derived from what is held, which the check's settle (Q25) reads: held again.
+held_generations.hold(app.state, subway_static_status="ready")
 
 # THE GATES ALONE, on a stage of their own: they pass the candidate, so a refusal below is
 # the builder's raise (5.1 item 40) and not a gate's.

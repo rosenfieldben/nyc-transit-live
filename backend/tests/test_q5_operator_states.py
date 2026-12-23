@@ -23,6 +23,7 @@ import httpx
 import pytest
 import test_a03_expected_contributors as a03
 import test_q9_departed_rows as q9
+from held_generations import held, hold
 from test_f03_boards import NOW
 
 import main as app_module
@@ -210,12 +211,12 @@ async def test_the_first_attempt_is_written_once_and_never_by_a_poll_that_did_no
     loading writes nothing (it tried nothing), and once written the clock is never moved,
     by a success, a failure or the passing of the cap."""
     # Assigned, not patched, for the reason the NJ Transit test above gives.
-    stops = app_module.app.state.path_stops
-    app_module.app.state.path_stops = {}
+    stops = held(app_module.app.state).path_stops
+    hold(app_module.app.state, path_stops={})
     world[0] = T
     await pollers._refresh_path(app_module.app, None)
     assert "first_attempt_at" not in app_module.app.state.feed_cache["path"]
-    app_module.app.state.path_stops = stops
+    hold(app_module.app.state, path_stops=stops)
 
     async def healthy(client, stops):
         return [], {}, q9.OBSERVED, 0

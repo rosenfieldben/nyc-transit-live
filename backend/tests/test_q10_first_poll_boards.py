@@ -30,6 +30,7 @@ from pathlib import Path
 import httpx
 import njt_generations
 import pytest
+from held_generations import hold
 from test_f03_boards import NOW
 
 import main as app_module
@@ -100,14 +101,10 @@ def fresh(monkeypatch):
             name: app_module._fresh_entry()
             for name in ("buses", "subways", "railroads", "path", "ferry", "njt")
         },
-        "path_stops": {"26734": {"id": "26734", "name": "World Trade Center", "lat": 0, "lon": 0}},
         "path_arrivals": {},
         "path_identity": app_module.new_path_identity_state("t"),
-        "path_station_order": {},
         "path_feed_health": None,
         "ferry_static_status": "ready",
-        "ferry_static": {},
-        "ferry_stops": {"18": {"id": "18", "name": "Wall St/Pier 11", "lat": 0, "lon": 0}},
         "ferry_arrivals": {},
         "ferry_feed_health": None,
         # NJ Transit ready to poll: a held generation (Release 2, Step 1), from which the
@@ -120,17 +117,10 @@ def fresh(monkeypatch):
         "njt_rows_generation": None,
         "njt_arrivals": {},
         "njt_feed_health": None,
-        "railroad_stops": {
-            "LIRR": {"12": {"name": "Jamaica", "lat": 0, "lon": 0}},
-            "MNR": {"1": {"name": "Grand Central", "lat": 0, "lon": 0}},
-        },
         "railroad_arrivals": {},
         "railroad_positions": {},
         "railroad_feed_health": None,
         "subway_static_status": "ready",
-        "subway_stops": {"127N": {"name": "Times Sq-42 St", "lat": 0, "lon": 0}},
-        "subway_stations": {"127": {"name": "Times Sq-42 St", "lat": 0, "lon": 0}},
-        "subway_station_routes": {"127": ["1", "2", "3"]},
         "subway_arrivals": {},
         "subway_arrivals_by_system": {},
         "subway_positions": {},
@@ -139,6 +129,22 @@ def fresh(monkeypatch):
     }
     for name, value in primed.items():
         monkeypatch.setattr(state, name, value, raising=False)
+    hold(
+        state,
+        path_stops={"26734": {"id": "26734", "name": "World Trade Center", "lat": 0, "lon": 0}},
+        path_station_order={},
+        ferry_static_status="ready",
+        ferry_static={},
+        ferry_stops={"18": {"id": "18", "name": "Wall St/Pier 11", "lat": 0, "lon": 0}},
+        railroad_stops={
+            "LIRR": {"12": {"name": "Jamaica", "lat": 0, "lon": 0}},
+            "MNR": {"1": {"name": "Grand Central", "lat": 0, "lon": 0}},
+        },
+        subway_static_status="ready",
+        subway_stops={"127N": {"name": "Times Sq-42 St", "lat": 0, "lon": 0}},
+        subway_stations={"127": {"name": "Times Sq-42 St", "lat": 0, "lon": 0}},
+        subway_station_routes={"127": ["1", "2", "3"]},
+    )
     configure_njt(monkeypatch)
     monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
     monkeypatch.setattr(njt_auth, "_httpx_post", _h6_njt_post)
@@ -286,7 +292,7 @@ async def test_the_503_before_any_poll_stays(fresh, monkeypatch):
     response = await _get("/api/njt-arrivals/109")
     assert response.status_code == 503
     assert response.json()["detail"].startswith("NJ Transit is not configured")
-    app_module.app.state.path_stops = {}
+    hold(app_module.app.state, path_stops={})
     await pollers._refresh_path(app_module.app, _H6Upstream())
     assert app_module.app.state.feed_cache["path"].get("systems") is None
     assert app_module.app.state.feed_cache["path"]["error"]["status"] == 503

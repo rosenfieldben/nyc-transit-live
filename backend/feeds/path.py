@@ -65,7 +65,7 @@ def _decode_path_feed(
     stop per trip (there is nothing downstream to index today).
 
     Stop ids are the PARENT station ids from the 13a static stops table, so
-    `stops` is app.state.path_stops and the stop_id IS the station id (no
+    `stops` is the PATH generation's and the stop_id IS the station id (no
     platform suffix, no child folding needed). An entity none of whose stop
     ids resolve there is skipped and COUNTED: unresolved_entities is returned
     so the caller can surface a persistent count (it means the static table

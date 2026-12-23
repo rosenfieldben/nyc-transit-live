@@ -3,10 +3,10 @@
 The Phase-2 data foundation: each system's stops, trips, shapes, and routes
 loaded into memory. Railroad GTFS diverges from the subway schema (opaque plain
 stop_ids with no N/S suffix, different shape_id formats), so the subway helpers in
-static_data are intentionally NOT reused. main.py's lifespan loads this at startup
-and stores the per-system stops on app.state.railroad_stops, which
-feeds._decode_railroad_placements uses to place the position-less trains at their
-next station. The trips and shapes tables feed the route-geometry builder, and the
+static_data are intentionally NOT reused. main.py's lifespan warms this in the
+background, and each system's tables become one RailroadGeneration (the design's 3.1),
+whose stops feeds._decode_railroad_placements uses to place the position-less trains at
+their next station. The trips and shapes tables feed the route-geometry builder, and the
 routes table supplies the rider-facing route names on /api/railroad-routes.
 """
 
@@ -31,6 +31,7 @@ from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
     build_generation,
+    build_off_the_loop,
     cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
@@ -546,6 +547,9 @@ def build_railroad_generation(
         read=read,
         derive=lambda data, identity: generation_from_parse(data, identity=identity),
         decorative_gate=validate_railroad_stop_times,
+        # An index that names a route is the one validate_railroad_stop_times builds and asks
+        # to be there, from the same two readers.
+        decorated=lambda generation: bool(generation.station_routes),
         clock=clock,
     )
 
@@ -627,7 +631,7 @@ async def _load_one(system: str, build: Build | None = None) -> dict | RailroadG
             )
     try:
         if build is not None:
-            return await asyncio.to_thread(build, system, zip_path)
+            return await build_off_the_loop(build, system, zip_path)
         data = _parse_system(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same

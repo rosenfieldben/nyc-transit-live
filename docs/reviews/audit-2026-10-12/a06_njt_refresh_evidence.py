@@ -129,9 +129,11 @@ import _hermetic  # noqa: E402
 
 _hermetic.contain(keep_credentials=True)
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "tests"))
 
 import bus_static  # noqa: E402
 import ferry_static  # noqa: E402
+import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import httpx  # noqa: E402
 import main  # noqa: E402
 import njt_auth  # noqa: E402
@@ -139,6 +141,7 @@ import njt_static  # noqa: E402
 import path_static  # noqa: E402
 import pollers  # noqa: E402
 import railroad_static  # noqa: E402
+import static_data  # noqa: E402
 import static_refresh  # noqa: E402
 import static_shared  # noqa: E402
 from feeds import njt as njt_feed  # noqa: E402
@@ -543,6 +546,8 @@ def install_stubs() -> list[tuple[object, str, object]]:
         return None
 
     swap(main, "load_subway_stops", subway_stops)
+    # What the real one leaves for the build to read (Release 2, Step 4a), as f07's does.
+    swap(static_data, "SUBWAY_GTFS_ZIP", held_generations.SubwayArchive(SUBWAY_STOPS))
     # One line that draws, so /healthz reads no subway geometry fault (f07's reason).
     swap(
         main,
@@ -552,9 +557,15 @@ def install_stubs() -> list[tuple[object, str, object]]:
     swap(main, "load_subway_stations", lambda _archive: {})
     swap(main, "load_subway_station_routes", lambda _archive: {})
     swap(main, "load_subway_station_complexes", lambda _archive: {})
-    swap(railroad_static, "load_railroad_static", railroad_load)
-    swap(path_static, "load_path_static", path_load)
-    swap(ferry_static, "load_ferry_static", ferry_load)
+    swap(
+        railroad_static,
+        "load_railroad_static",
+        held_generations.canned_load(railroad_static, railroad_load),
+    )
+    swap(path_static, "load_path_static", held_generations.canned_load(path_static, path_load))
+    swap(
+        ferry_static, "load_ferry_static", held_generations.canned_load(ferry_static, ferry_load)
+    )
     swap(bus_static, "ensure_index", bus_index)
 
     for feed in ("buses", "subways", "railroads", "path", "ferry"):

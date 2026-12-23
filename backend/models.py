@@ -1177,11 +1177,13 @@ class StaticArchiveStatus(BaseModel):
     # reads it as absent.
     degraded_members: dict[str, str] = {}
     # ------------------------------------------------------------------------------
-    # THE REFRESH'S FIELDS (Release 2, Step 1; the design's 3.5 and 4.5), published for
-    # NJ Transit from the cold start's first assignment on, and null on every other archive
-    # until Step 4 builds its refresh. ADDITIVE, as degraded_members is. For NJ Transit,
-    # last_promoted_at is REDEFINED as the instant the generation readers hold was assigned
-    # (generation.promoted_at), and degraded_members is that generation's own.
+    # THE GENERATION AND THE REFRESH'S FIELDS (Release 2, Step 1; the design's 3.5 and 4.5).
+    # ADDITIVE, as degraded_members is. For NJ Transit since Step 1, and for the subway,
+    # each railroad, PATH and the ferry since Step 4a, `generation` is published from the
+    # cold start's first assignment on, last_promoted_at is REDEFINED as the instant the
+    # generation readers hold was assigned (generation.promoted_at), and degraded_members is
+    # that generation's own. The rest are NJ Transit's alone, and null on every other archive
+    # until Step 4b builds its refresh.
     # The identity of the generation readers hold: F07's version (content, sha256), loaded
     # time (promoted_at) and valid-through date (service_through).
     generation: ArchiveIdentityStatus | None = None

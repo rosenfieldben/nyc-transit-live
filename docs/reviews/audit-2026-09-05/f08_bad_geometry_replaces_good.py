@@ -442,8 +442,8 @@ async def publish_and_load(source: Path | None, *, forbid_download: bool = False
         stops = await static_data.load_subway_stops()
     except Exception as exc:  # a total failure is a legitimate outcome to report
         error = f"{type(exc).__name__}: {exc}"
-    routes = static_data.load_subway_route_shapes() if CACHE.exists() else []
-    stations = static_data.load_subway_stations() if CACHE.exists() else {}
+    routes = static_data.load_subway_route_shapes(CACHE) if CACHE.exists() else []
+    stations = static_data.load_subway_stations(CACHE) if CACHE.exists() else {}
     entries, polylines, points = route_census(routes)
     status = static_shared.archive_status().get("subway", {})
     return {

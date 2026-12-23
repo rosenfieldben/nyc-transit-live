@@ -283,11 +283,11 @@ def install_stubs(counts: Counter, *, stub_njt: bool) -> list[tuple[object, str,
     swap(
         main,
         "load_subway_route_shapes",
-        lambda: [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}],
+        lambda _archive: [{"route": "1", "polylines": [[[40.7, -74.0], [40.71, -74.01]]]}],
     )
-    swap(main, "load_subway_stations", lambda: {})
-    swap(main, "load_subway_station_routes", lambda: {})
-    swap(main, "load_subway_station_complexes", lambda: {})
+    swap(main, "load_subway_stations", lambda _archive: {})
+    swap(main, "load_subway_station_routes", lambda _archive: {})
+    swap(main, "load_subway_station_complexes", lambda _archive: {})
     swap(railroad_static, "load_railroad_static", railroad_load)
     swap(path_static, "load_path_static", path_load)
     swap(ferry_static, "load_ferry_static", ferry_load)

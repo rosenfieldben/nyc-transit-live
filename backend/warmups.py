@@ -35,6 +35,7 @@ import njt_auth
 import njt_static
 import path_static
 import railroad_static
+import static_data
 import static_refresh
 
 # Log through the "main" logger (not __name__) so the transition logs and the
@@ -179,16 +180,20 @@ async def _warm_subway_static(app: FastAPI) -> None:
                 # second at every start (A09's next arm, measured by
                 # backend/scripts/measure_subway_validation.py). It reuses the zip the
                 # stops load ensured.
-                routes = await asyncio.to_thread(main.load_subway_route_shapes)
-                stations = main.load_subway_stations()
+                routes = await asyncio.to_thread(
+                    main.load_subway_route_shapes, static_data.SUBWAY_GTFS_ZIP
+                )
+                stations = main.load_subway_stations(static_data.SUBWAY_GTFS_ZIP)
                 # Off the event loop: this one parses the full stop_times.txt (~36 MB,
                 # millions of rows), so running it inline would block every other warmup,
                 # the pollers, and /healthz for the length of the parse. The lighter
                 # sibling loaders (stations, complexes) stay inline as before.
-                station_routes = await asyncio.to_thread(main.load_subway_station_routes)
+                station_routes = await asyncio.to_thread(
+                    main.load_subway_station_routes, static_data.SUBWAY_GTFS_ZIP
+                )
                 # Inline: transfers.txt is about 8 KB and 613 rows, so this is one of the
                 # light loaders, and it raises on a problem like the index above.
-                station_complexes = main.load_subway_station_complexes()
+                station_complexes = main.load_subway_station_complexes(static_data.SUBWAY_GTFS_ZIP)
         except Exception as exc:
             attempt = await _fail_and_wait(app, "subway_static_status", exc, attempt)
             continue

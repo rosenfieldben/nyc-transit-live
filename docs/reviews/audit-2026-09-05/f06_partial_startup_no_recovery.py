@@ -246,11 +246,13 @@ async def part_a(tmp: Path) -> dict:
     download_calls: dict[str, int] = {"LIRR": 0, "MNR": 0}
     aggregate_calls = {"n": 0}
 
-    async def counting_load_one(system: str):
+    async def counting_load_one(system: str, *build: object):
+        """`build` is the loader's own (Release 2, Step 4a: what each system's archive is
+        built into) and is not this counter's business: it goes to the real one as it came."""
         load_calls[system] += 1
         if system == "LIRR":
             aggregate_calls["n"] += 1  # one per load_railroad_static gather
-        return await real_load_one(system)
+        return await real_load_one(system, *build)
 
     async def fake_download(system: str, **_kwargs: object) -> None:
         """The injected fault, and only here. Metro-North's FIRST download raises;

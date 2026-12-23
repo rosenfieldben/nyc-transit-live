@@ -1060,7 +1060,8 @@ async def arm1() -> dict:
     lines_standalone = 0
     for _ in range(3):
         t0 = time.perf_counter()
-        lines_standalone = sum(len(r["polylines"]) for r in static_data.load_subway_route_shapes())
+        drawn = static_data.load_subway_route_shapes(CACHE)
+        lines_standalone = sum(len(r["polylines"]) for r in drawn)
         yardstick.append((time.perf_counter() - t0) * 1000)
     s_ms = min(yardstick)
     d = {

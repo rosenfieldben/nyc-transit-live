@@ -41,12 +41,17 @@ import tempfile
 import time
 import zipfile
 import zlib
-from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
-from typing import IO, TypeVar
+from typing import IO, TYPE_CHECKING, NamedTuple, TypeVar
 
 import httpx
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 logger = logging.getLogger(__name__)
 
@@ -595,6 +600,167 @@ def archive_identity(
         trailing_bytes=trailing or 0,
         built_at=built_at,
     )
+
+
+# ---------------------------------------------------------------------------
+# Building a generation (Release 2, Step 4a; the design's 3.1)
+# ---------------------------------------------------------------------------
+
+_Generation = TypeVar("_Generation", bound="DataclassInstance")
+
+
+class GenerationBuildError(RuntimeError):
+    """A table could not be DERIVED from an archive that read well.
+
+    Raised in place of an error whose class UNREADABLE_AT_LOAD names (a KeyError, in
+    practice), because every loader reads those classes as "the archive is unreadable":
+    it discards the cached file, and the railroads' then serves the other system and never
+    retries this one. A derivation that fails says neither. The attempt fails whole,
+    nothing is assigned, the file is kept, and the warmup's rungs retry it."""
+
+
+@contextmanager
+def deriving(what: str) -> Iterator[None]:
+    """Run a derivation over tables already read; see GenerationBuildError. Every other
+    error passes through unchanged (a geometry builder's ValueError on a nonfinite
+    coordinate, F09), since no loader takes it for a fault of the file."""
+    try:
+        yield
+    except UNREADABLE_AT_LOAD as exc:
+        raise GenerationBuildError(f"{what}: {type(exc).__name__}: {exc}") from exc
+
+
+class PublicationFacts(NamedTuple):
+    """What an archive says about itself, for its identity and for nothing else."""
+
+    feed_version: str | None = None
+    service_from: str | None = None
+    service_through: str | None = None
+
+
+def publication_facts(raw: bytes) -> PublicationFacts:
+    """The archive's own version and service span, READ FOR IDENTITY AND NEVER A GATE (the
+    design's 3.1, and "Open at the build" item 46): what is absent or cannot be read is
+    None, and the build goes on.
+
+    feed_version is feed_info.txt's. The span runs from the first to the last day the two
+    calendar members name: the start and end dates of calendar.txt's rows that run on some
+    weekday, and the days calendar_dates.txt adds. It is None at both ends when either
+    member is there and cannot be read, since half a span would be a wrong one stated as
+    fact, and when neither names a day. NJ Transit's is its own gate's (njt_static)."""
+    version: str | None = None
+    days: set[str] = set()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            present = set(zf.namelist())
+            try:
+                if "feed_info.txt" in present:
+                    version = parse_member(zf, "feed_info.txt", _parse_feed_version)
+            except Exception:  # noqa: BLE001 - identity only: it names no version
+                version = None
+            for member, parse in (
+                ("calendar.txt", _parse_week_bounds),
+                ("calendar_dates.txt", _parse_added_days),
+            ):
+                if member in present:
+                    days |= parse_member(zf, member, parse)
+    except Exception:  # noqa: BLE001 - identity only: the span is unknown
+        days = set()
+    named = sorted(day for day in days if _is_calendar_day(day))
+    return PublicationFacts(version, named[0] if named else None, named[-1] if named else None)
+
+
+def _parse_feed_version(raw: IO[bytes]) -> str | None:
+    """feed_info.txt's first row's feed_version, or None where it is blank."""
+    for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig")):
+        return (row.get("feed_version") or "").strip() or None
+    return None
+
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _parse_week_bounds(raw: IO[bytes]) -> set[str]:
+    """calendar.txt -> the start and end dates of every row that runs on some weekday."""
+    bounds: set[str] = set()
+    for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig")):
+        if any((row.get(day) or "").strip() == "1" for day in _WEEKDAYS):
+            bounds.add((row.get("start_date") or "").strip())
+            bounds.add((row.get("end_date") or "").strip())
+    return bounds
+
+
+def _parse_added_days(raw: IO[bytes]) -> set[str]:
+    """calendar_dates.txt -> every date some service is ADDED on (exception_type 1)."""
+    return {
+        (row.get("date") or "").strip()
+        for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+        if (row.get("exception_type") or "").strip() == "1"
+    }
+
+
+def _is_calendar_day(text: str) -> bool:
+    """Is `text` a real day written YYYYMMDD? A malformed one bounds nothing."""
+    if len(text) != 8 or not (text.isascii() and text.isdigit()):
+        return False
+    try:
+        date(int(text[:4]), int(text[4:6]), int(text[6:]))
+    except ValueError:
+        return False
+    return True
+
+
+def degraded_members_of(
+    raw: bytes, gate: Callable[[zipfile.ZipFile], None] | None
+) -> dict[str, str]:
+    """The decorative members `raw` lacks, by the loader's own decorative gate, with the
+    gate's words: for the same bytes, the entry staged_fetch or cached_archive_draws
+    records. Empty where the loader has no such gate (PATH, the ferry)."""
+    if gate is None:
+        return {}
+    try:
+        validate_archive(io.BytesIO(raw), gate)
+    except StaticValidationError as exc:
+        return {exc.member or "archive": str(exc)}
+    return {}
+
+
+def build_generation(
+    archive: str,
+    path: Path,
+    *,
+    read: Callable[[bytes], dict],
+    derive: Callable[[dict, ArchiveIdentity], _Generation],
+    decorative_gate: Callable[[zipfile.ZipFile], None] | None = None,
+    clock: Callable[[], float] = time.time,
+) -> _Generation:
+    """THE PURE BUILD every archive but NJ Transit shares (the design's 3.1, `build(archive,
+    path, *, now)`): one generation from the archive at `path`.
+
+    The file is read ONCE, and the identity, the degraded members and every table come from
+    those bytes, so a file replaced meanwhile can never pair one publication's identity with
+    another's tables. It writes no app.state, opens no socket, reads no module-path constant
+    and unlinks nothing; `clock` stamps built_at when the tables are done. It runs in a
+    worker thread (asyncio.to_thread).
+
+    `read` turns the bytes into the loader's parsed tables, and raises what the parse raises
+    (UNREADABLE_AT_LOAD for bytes that changed after their gate). `derive` builds the
+    generation from them; an error there never reads as the archive's (`deriving`)."""
+    raw = path.read_bytes()
+    data = read(raw)
+    facts = publication_facts(raw)
+    unstamped = archive_identity(
+        archive,
+        raw,
+        built_at=0.0,
+        degraded_members=degraded_members_of(raw, decorative_gate),
+        feed_version=facts.feed_version,
+        service_from=facts.service_from,
+        service_through=facts.service_through,
+    )
+    with deriving(f"{archive} generation"):
+        generation = derive(data, unstamped)
+    return replace(generation, identity=replace(unstamped, built_at=clock()))
 
 
 def cached_archive_is_valid(path: Path, validate: Callable[[zipfile.ZipFile], None]) -> bool:

@@ -1181,7 +1181,7 @@ async def arm1(member: str, bad: Path, label: str) -> dict:
     # next attempt would download rather than accept the same bytes for a month.
     place_cache(bad)
     try:
-        static_data.load_subway_station_routes()
+        static_data.load_subway_station_routes(CACHE)
         index_step = "returned"
     except Exception as exc:
         index_step = f"raised {type(exc).__name__}"

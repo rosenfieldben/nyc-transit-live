@@ -2403,12 +2403,12 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
         return None
 
     monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
     # Patched so the lifespan warmup stays hermetic (the real loader parses the
     # committed 36 MB subway zip); the routes-per-station wiring is unit-tested above.
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda _archive: {})
     monkeypatch.setattr(app_module, "fetch_vehicle_positions", fake_fetch_buses)
     monkeypatch.setattr(app_module, "fetch_subway_trains", fake_fetch_subways)
     monkeypatch.setattr(app_module, "fetch_railroad_trains", fake_fetch_railroads)
@@ -2692,11 +2692,13 @@ async def test_subway_static_warmup_loading_to_ready(monkeypatch):
 
     routes = [{"route": "1", "polylines": []}]
     monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: routes)
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: routes)
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
     # Patched to stay hermetic: the real loader parses the committed 36 MB zip.
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {"101": ["1"]})
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {"101": "101"})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {"101": ["1"]})
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {"101": "101"}
+    )
     app = _fake_app(subway_static_status="loading")
     await app_module._warm_subway_static(app)
     assert app.state.subway_static_status == "ready"
@@ -2721,15 +2723,17 @@ async def test_the_subway_route_shapes_parse_runs_off_the_serving_loop(monkeypat
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def slow_shapes():
+    def slow_shapes(_archive):
         time.sleep(block_s)  # the parse, as a coroutine waiting on the loop would feel it
         return routes
 
     monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
     monkeypatch.setattr(app_module, "load_subway_route_shapes", slow_shapes)
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {"101": ["1"]})
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {"101": "101"})
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {"101": ["1"]})
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {"101": "101"}
+    )
     stamps: list[float] = []
     done = asyncio.Event()
 
@@ -2779,14 +2783,14 @@ async def test_subway_static_failed_reload_keeps_the_previous_station_routes(mon
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def routes_raise():
+    def routes_raise(_archive):
         raise RuntimeError("stop_times.txt: Bad CRC-32")
 
     monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
     monkeypatch.setattr(app_module, "load_subway_station_routes", routes_raise)
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda _archive: {})
 
     # A process that has already served riders: the group is ready and every field the
     # handlers read is populated.
@@ -2829,13 +2833,13 @@ async def test_subway_static_failed_complex_load_fails_and_keeps_the_previous_in
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def complexes_raise():
+    def complexes_raise(_archive):
         raise KeyError("There is no item named 'transfers.txt' in the archive")
 
     monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {"101": ["1"]})
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {"101": ["1"]})
     monkeypatch.setattr(app_module, "load_subway_station_complexes", complexes_raise)
     app = _fake_app(
         subway_static_status="ready",
@@ -2871,14 +2875,14 @@ async def test_subway_static_warmup_fails_when_station_routes_raise(monkeypatch)
     async def fake_stops():
         return SUBWAY_STOPS
 
-    def routes_raise():
+    def routes_raise(_archive):
         raise RuntimeError("stop_times.txt: Bad CRC-32")
 
     monkeypatch.setattr(app_module, "load_subway_stops", fake_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: SUBWAY_STOPS)
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: SUBWAY_STOPS)
     monkeypatch.setattr(app_module, "load_subway_station_routes", routes_raise)
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda _archive: {})
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     try:
@@ -2905,10 +2909,12 @@ async def test_subway_static_warmup_retries_after_failure(monkeypatch):
         return SUBWAY_STOPS
 
     monkeypatch.setattr(app_module, "load_subway_stops", gated_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})  # hermetic
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})  # hermetic
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})  # hermetic
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {}
+    )  # hermetic
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     try:
@@ -2942,8 +2948,8 @@ async def test_subway_static_warmup_cancels_cleanly_during_retry_sleep(monkeypat
         raise RuntimeError("down")
 
     monkeypatch.setattr(app_module, "load_subway_stops", always_fails)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     for _ in range(200):  # wait until it parks in the retry sleep
@@ -2976,10 +2982,12 @@ async def test_subway_static_warmup_attempt_deadline_then_recovers(monkeypatch):
         return SUBWAY_STOPS
 
     monkeypatch.setattr(app_module, "load_subway_stops", gated_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})  # hermetic
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})  # hermetic
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})  # hermetic
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {}
+    )  # hermetic
     app = _fake_app(subway_static_status="loading")
     task = asyncio.create_task(app_module._warm_subway_static(app))
     try:
@@ -3361,10 +3369,12 @@ async def test_static_warmup_retries_land_inside_the_healthcheck_window(monkeypa
         return SUBWAY_STOPS
 
     monkeypatch.setattr(app_module, "load_subway_stops", flaky_stops)
-    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda: [])
-    monkeypatch.setattr(app_module, "load_subway_stations", lambda: {})
-    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda: {})  # hermetic
-    monkeypatch.setattr(app_module, "load_subway_station_complexes", lambda: {})  # hermetic
+    monkeypatch.setattr(app_module, "load_subway_route_shapes", lambda _archive: [])
+    monkeypatch.setattr(app_module, "load_subway_stations", lambda _archive: {})
+    monkeypatch.setattr(app_module, "load_subway_station_routes", lambda _archive: {})  # hermetic
+    monkeypatch.setattr(
+        app_module, "load_subway_station_complexes", lambda _archive: {}
+    )  # hermetic
     app = _fake_app(subway_static_status="loading")
     await app_module._warm_subway_static(app)  # terminates: the third attempt loads
 

@@ -199,7 +199,7 @@ def shape_rows(shape_id, points):
 
 def test_route_shapes_bad_zip_returns_empty_list(gtfs_zip):
     gtfs_zip.write_bytes(b"corrupt")
-    assert static_data.load_subway_route_shapes() == []
+    assert static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP) == []
 
 
 # ---------------- load_subway_stations ----------------
@@ -231,14 +231,14 @@ def test_load_subway_stations_parent_stations_only(gtfs_zip):
         },
     ]
     write_gtfs_zip(gtfs_zip, stop_rows=rows)
-    stations = static_data.load_subway_stations()
+    stations = static_data.load_subway_stations(static_data.SUBWAY_GTFS_ZIP)
     assert set(stations) == {"A01"}  # platform A01N excluded; BAD has no coords
     assert stations["A01"] == {"name": "Parent", "lat": 40.7, "lon": -74.0}
 
 
 def test_load_subway_stations_bad_zip_returns_empty(gtfs_zip):
     gtfs_zip.write_bytes(b"corrupt")
-    assert static_data.load_subway_stations() == {}
+    assert static_data.load_subway_stations(static_data.SUBWAY_GTFS_ZIP) == {}
 
 
 def test_variant_dedup_keeps_branch_drops_express(gtfs_zip):
@@ -254,7 +254,7 @@ def test_variant_dedup_keeps_branch_drops_express(gtfs_zip):
         + shape_rows("A..S01R", trunk)  # southbound: filtered by direction
     )
     write_gtfs_zip(gtfs_zip, shape_rows=rows)
-    routes = static_data.load_subway_route_shapes()
+    routes = static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)
     assert [r["route"] for r in routes] == ["A"]
     polylines = routes[0]["polylines"]
     assert len(polylines) == 2  # trunk + branch; express deduped away
@@ -381,7 +381,7 @@ def test_load_subway_station_routes_end_to_end(gtfs_zip):
             ),
         },
     )
-    idx = static_data.load_subway_station_routes()
+    idx = static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP)
     assert idx == {"101": ["1", "2"], "103": ["1"]}
 
 
@@ -407,13 +407,13 @@ def test_load_subway_station_routes_raises_on_missing_tables(gtfs_zip):
     # reached at all (the test below).
     write_gtfs_zip(gtfs_zip)  # default: stops.txt only, no trips/stop_times
     with pytest.raises(Exception):
-        static_data.load_subway_station_routes()
+        static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP)
 
 
 def test_load_subway_station_routes_raises_on_bad_zip(gtfs_zip):
     gtfs_zip.write_bytes(b"corrupt")
     with pytest.raises(Exception):
-        static_data.load_subway_station_routes()
+        static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP)
 
 
 def test_load_subway_station_routes_raises_on_corrupt_stop_times(gtfs_zip):
@@ -476,7 +476,7 @@ def test_load_subway_station_routes_raises_on_corrupt_stop_times(gtfs_zip):
     # where the CRC sees it first), and the residual arm discards the cache: the
     # classes A02b added to the subway's tuple, pinned for the subway.
     with pytest.raises((zlib.error, zipfile.BadZipFile)):
-        static_data.load_subway_station_routes()
+        static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP)
     assert not gtfs_zip.exists(), "an archive the load cannot read must not stay the cache"
 
 
@@ -587,7 +587,7 @@ def test_a_station_with_no_trips_is_still_tolerated(gtfs_zip):
             ),
         },
     )
-    assert static_data.load_subway_station_routes() == {"101": ["1"]}
+    assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {"101": ["1"]}
     # An archive with headers and no trip rows at all is the same kind of quiet to this
     # loader, which still loads it rather than failing. It never gets here from upstream:
     # since A02 the validator refuses a trips.txt or stop_times.txt with no usable row
@@ -602,7 +602,7 @@ def test_a_station_with_no_trips_is_still_tolerated(gtfs_zip):
             "stop_times.txt": csv_text(STOP_TIMES_COLS, ()),
         },
     )
-    assert static_data.load_subway_station_routes() == {}
+    assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {}
 
 
 # ---------------- the station complex index (claude/subway-hub-definition) ----------------
@@ -711,7 +711,7 @@ def _write_committed_archive(path, *, drop=()):
 def test_the_committed_archive_complex_table(gtfs_zip):
     """THE COMPLEX TABLE ON THE REAL PUBLICATION, through the real loader."""
     _write_committed_archive(gtfs_zip)
-    index = static_data.load_subway_station_complexes()
+    index = static_data.load_subway_station_complexes(static_data.SUBWAY_GTFS_ZIP)
 
     # Times Square: five stops, one complex, named by its smallest station id. The four
     # platforms' own trunks are one each (1/2/3, 7, S, N/Q/R/W) plus the A/C/E at the
@@ -751,7 +751,7 @@ def test_load_subway_station_complexes_raises_without_transfers(gtfs_zip):
     stop as a complex of one."""
     _write_committed_archive(gtfs_zip, drop=("transfers.txt",))
     with pytest.raises(KeyError):
-        static_data.load_subway_station_complexes()
+        static_data.load_subway_station_complexes(static_data.SUBWAY_GTFS_ZIP)
 
 
 # ---------------- the floor: at least one cross-stop row ----------------
@@ -837,7 +837,7 @@ def test_the_e2e_census_fixture_agrees_with_this_archive(gtfs_zip):
     here; everything the committed members DO determine is held to them, so the two
     fixtures cannot drift apart without this saying so."""
     _write_committed_archive(gtfs_zip)
-    index = static_data.load_subway_station_complexes()
+    index = static_data.load_subway_station_complexes(static_data.SUBWAY_GTFS_ZIP)
     with zipfile.ZipFile(gtfs_zip) as zf:
         stations = static_data.parse_member(zf, "stops.txt", static_data._parse_stations_rows)
     census = json.loads(CENSUS_FIXTURE.read_text())
@@ -882,10 +882,10 @@ def _drain_cached_shapes():
 # load's own reader of it. A member the validator refuses but no reader reads, or one a
 # reader reads that the validator lets through, breaks a row of this table.
 FIVE_READERS = {
-    "stops.txt": lambda: static_data._parse_stops(),
-    "transfers.txt": lambda: static_data.load_subway_station_complexes(),
-    "trips.txt": lambda: static_data.load_subway_station_routes(),
-    "stop_times.txt": lambda: static_data.load_subway_station_routes(),
+    "stops.txt": lambda: static_data._parse_stops(static_data.SUBWAY_GTFS_ZIP),
+    "transfers.txt": lambda: static_data.load_subway_station_complexes(static_data.SUBWAY_GTFS_ZIP),
+    "trips.txt": lambda: static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP),
+    "stop_times.txt": lambda: static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP),
     "shapes.txt": _drain_cached_shapes,
 }
 
@@ -920,7 +920,7 @@ def test_one_undecodable_byte_in_any_member_is_refused_and_would_fail_the_load(g
     if member == "shapes.txt":
         # F08's symptom, and on a cold start the accepted cost: the loader degrades to no
         # route lines rather than failing.
-        assert static_data.load_subway_route_shapes() == []
+        assert static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP) == []
     with pytest.raises(UnicodeDecodeError):
         FIVE_READERS[member]()
 
@@ -1008,7 +1008,7 @@ def test_the_geometry_gate_refuses_every_empty_drawing_and_the_always_gate_does_
     else:
         assert str(err.value) == message
     assert err.value.member == "shapes.txt"
-    assert _drawn(static_data.load_subway_route_shapes()) == []
+    assert _drawn(static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)) == []
 
 
 def _shapes_damaged_in(members: dict, compression: int) -> bytes:
@@ -1138,9 +1138,11 @@ def test_an_archive_whose_tables_do_not_join_is_refused(gtfs_zip, case):
         with pytest.raises(static_data.StaticValidationError) as err:
             static_data.validate_subway_archive(zf)
     assert str(err.value) == JOIN_MESSAGE
-    stations = static_data.load_subway_stations()
+    stations = static_data.load_subway_stations(static_data.SUBWAY_GTFS_ZIP)
     assert stations, "the stops floor passes: the stations are there"
-    assert not set(static_data.load_subway_station_routes()) & set(stations)
+    assert not set(static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP)) & set(
+        stations
+    )
 
 
 def test_the_join_floor_finds_the_first_station_a_route_calls_at(gtfs_zip):
@@ -1193,8 +1195,10 @@ def test_the_loadable_archive_is_accepted_and_loads_every_layer(gtfs_zip):
     write_gtfs_zip(gtfs_zip, members=loadable_members(stop_rows=ROUTE_STOP_ROWS))
     with zipfile.ZipFile(gtfs_zip) as zf:
         static_data.validate_subway_archive(zf)
-    assert static_data.load_subway_station_routes() == {"101": ["1"]}
-    assert [r["route"] for r in static_data.load_subway_route_shapes()] == ["1"]
+    assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {"101": ["1"]}
+    assert [
+        r["route"] for r in static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)
+    ] == ["1"]
 
 
 def _zip_bytes(members: dict) -> bytes:
@@ -1253,9 +1257,11 @@ async def test_a_bad_publication_between_good_ones_never_interrupts_the_subway(
 
     assert stops["101N"]["name"] == "Alpha"  # the good cache, still serving
     assert gtfs_zip.read_bytes() == good  # byte-identical: the bad bytes never landed
-    assert "101" in static_data.load_subway_stations()
-    assert static_data.load_subway_station_routes() == {"101": ["1"]}
-    assert [r["route"] for r in static_data.load_subway_route_shapes()] == ["1"]
+    assert "101" in static_data.load_subway_stations(static_data.SUBWAY_GTFS_ZIP)
+    assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {"101": ["1"]}
+    assert [
+        r["route"] for r in static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)
+    ] == ["1"]
     entry = static_shared.archive_status()["subway"]
     assert entry["failed_downloads"] == 1 and entry["last_promoted_at"] is None
     error = entry["last_download_error"]
@@ -1307,8 +1313,8 @@ async def test_bad_geometry_on_a_cold_start_is_promoted_and_named_on_the_status(
 
     assert "101N" in stops and downloads == [False]
     assert gtfs_zip.read_bytes() == publication, "promoted"
-    assert _drawn(static_data.load_subway_route_shapes()) == []
-    assert static_data.load_subway_station_routes() == {"101": ["1"]}
+    assert _drawn(static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)) == []
+    assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {"101": ["1"]}
     entry = static_shared.archive_status()["subway"]
     assert entry["last_promoted_at"] is not None
     assert entry["last_download_error"] is None and entry["failed_downloads"] == 0
@@ -1342,7 +1348,7 @@ async def test_bad_geometry_over_a_cache_that_draws_is_refused(
 
     assert "101N" in stops and downloads == [True]
     assert gtfs_zip.read_bytes() == good, "refused: the cache is byte-identical"
-    assert _drawn(static_data.load_subway_route_shapes()) == ["1"]
+    assert _drawn(static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)) == ["1"]
     entry = static_shared.archive_status()["subway"]
     assert entry["last_promoted_at"] is None and entry["failed_downloads"] == 1
     assert entry["last_download_error"].startswith("invalid archive: ")
@@ -1417,7 +1423,7 @@ async def test_a_clean_publication_after_a_degraded_cold_start_clears_the_degrad
     await static_data.load_subway_stops()
 
     assert static_shared.archive_status()["subway"]["degraded_members"] == {}
-    assert _drawn(static_data.load_subway_route_shapes()) == ["1"]
+    assert _drawn(static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP)) == ["1"]
 
 
 @pytest.mark.parametrize("mode", ["cold", "a cache that serves"])
@@ -1441,7 +1447,7 @@ async def test_a_renamed_route_id_column_is_refused_in_both_modes(
     else:
         await static_data.load_subway_stops()
         assert gtfs_zip.read_bytes() == good
-        assert static_data.load_subway_station_routes() == {"101": ["1"]}
+        assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {"101": ["1"]}
     entry = static_shared.archive_status()["subway"]
     assert entry["last_promoted_at"] is None
     assert entry["last_download_error"] == f"invalid archive: {JOIN_MESSAGE}"
@@ -1505,10 +1511,13 @@ async def test_an_archive_that_passes_validation_and_fails_the_load_is_discarded
 RESIDUAL_SITES = {
     # site: (the reader only that load path uses, the call that reaches it)
     "stops": ("_parse_stops_rows", lambda: asyncio.run(static_data.load_subway_stops())),
-    "station routes": ("_parse_trip_stops", lambda: static_data.load_subway_station_routes()),
+    "station routes": (
+        "_parse_trip_stops",
+        lambda: static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP),
+    ),
     "station complexes": (
         "_parse_transfer_pairs",
-        lambda: static_data.load_subway_station_complexes(),
+        lambda: static_data.load_subway_station_complexes(static_data.SUBWAY_GTFS_ZIP),
     ),
 }
 
@@ -1562,7 +1571,7 @@ GENERATORS = {
         "shapes.txt",
         [("S", "S..N01R", 1, 40.0, -74.0), ("S", "S..N01R", 2, 40.1, -74.1)],
         lambda zf: static_data.validate_subway_geometry(zf),
-        lambda: static_data.load_subway_route_shapes(),
+        lambda: static_data.load_subway_route_shapes(static_data.SUBWAY_GTFS_ZIP),
         [{"route": "S", "polylines": [[[40.0, -74.0], [40.1, -74.1]]]}],
     ),
 }

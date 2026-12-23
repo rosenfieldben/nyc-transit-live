@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import logging
 import re
+import sys
+import time
 import zipfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from typing import IO
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Protocol, cast
 
 import env_seams
 from static_routes import fold_stop_routes
 from static_shared import (
     UNREADABLE_AT_LOAD,
+    ArchiveIdentity,
     StaticValidationError,
+    build_generation,
     cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
+    deriving,
     parse_member,
     require_members,
     require_parsed,
@@ -289,14 +297,17 @@ _UNREADABLE = UNREADABLE_AT_LOAD
 
 
 @contextmanager
-def _discarding_an_unreadable_cache() -> Iterator[None]:
-    """Run a read of the cached archive; on a parse-class error, unlink the cache and
-    re-raise, so the warmup fails this attempt and the next one downloads."""
+def _discarding_an_unreadable_cache(archive: Path | IO[bytes]) -> Iterator[None]:
+    """Run a read of the archive file at `archive`; on a parse-class error, unlink it and
+    re-raise, so the warmup fails this attempt and the next one downloads. Bytes in memory
+    (the build's) have nothing to unlink: they were read from a file whose own reader
+    (load_subway_generation) does it."""
     try:
         yield
     except _UNREADABLE as exc:
-        logger.warning("Cached subway static GTFS is unparseable (%s); discarding it", exc)
-        SUBWAY_GTFS_ZIP.unlink(missing_ok=True)
+        if isinstance(archive, Path):
+            logger.warning("Cached subway static GTFS is unparseable (%s); discarding it", exc)
+            archive.unlink(missing_ok=True)
         raise
 
 
@@ -373,9 +384,12 @@ def _parse_stations_rows(raw: IO[bytes]) -> dict[str, dict]:
     return stations
 
 
-def _parse_stops() -> dict[str, dict]:
-    """Read stops.txt straight out of the cached zip: stop_id -> name/lat/lon."""
-    with zipfile.ZipFile(SUBWAY_GTFS_ZIP) as zf:
+def _parse_stops(archive: Path | IO[bytes]) -> dict[str, dict]:
+    """Read stops.txt straight out of `archive`: stop_id -> name/lat/lon. THIS LOADER AND
+    THE FOUR BELOW TAKE THE ARCHIVE THEY READ, with no fallback to SUBWAY_GTFS_ZIP
+    (Release 2, Step 4a): the build hands all five the bytes it read once, so its tables
+    can come from no other file."""
+    with zipfile.ZipFile(archive) as zf:
         return parse_member(zf, "stops.txt", _parse_stops_rows)
 
 
@@ -423,8 +437,8 @@ async def load_subway_stops() -> dict[str, dict]:
             # and /api/status publishes last_download_error, last_promoted_at
             # and the failure count beside this group's state.
             logger.warning("Static GTFS re-download failed (%s); using the cached copy", exc)
-    with _discarding_an_unreadable_cache():
-        stops = _parse_stops()
+    with _discarding_an_unreadable_cache(SUBWAY_GTFS_ZIP):
+        stops = _parse_stops(SUBWAY_GTFS_ZIP)
     if not stops:
         # Backstop for finding 4. validate_subway_archive runs THIS parse over the
         # staged and the cached archive, so an empty result cannot get this far;
@@ -436,8 +450,8 @@ async def load_subway_stops() -> dict[str, dict]:
     return stops
 
 
-def load_subway_stations() -> dict[str, dict]:
-    """Parent stations (GTFS location_type == 1) from the cached static GTFS:
+def load_subway_stations(archive: Path | IO[bytes]) -> dict[str, dict]:
+    """Parent stations (GTFS location_type == 1) from the static GTFS at `archive`:
     station_id -> {name, lat, lon}.
 
     These carry their own coordinates and are the clickable station markers;
@@ -446,7 +460,7 @@ def load_subway_stations() -> dict[str, dict]:
     parse problem logs and returns {} rather than raising.
     """
     try:
-        with zipfile.ZipFile(SUBWAY_GTFS_ZIP) as zf:
+        with zipfile.ZipFile(archive) as zf:
             stations = parse_member(zf, "stops.txt", _parse_stations_rows)
         logger.info("Loaded %d subway stations from static GTFS", len(stations))
         return stations
@@ -495,12 +509,11 @@ def _iter_shape_points(raw: IO[bytes]) -> Iterator[tuple[str, str, int, float, f
         yield match.group(1), shape_id, sequence, lat, lon
 
 
-def load_subway_route_shapes() -> list[dict]:
-    """Parse shapes.txt from the cached static GTFS into drawable polylines.
+def load_subway_route_shapes(archive: Path | IO[bytes]) -> list[dict]:
+    """Parse shapes.txt from the static GTFS at `archive` into drawable polylines.
 
     Returns [{"route": "A", "polylines": [[[lat, lon], ...], ...]}, ...] with
-    coordinates rounded to 5 decimals (~1 m). Assumes the zip exists (call
-    after load_subway_stops succeeds). Route lines are decorative, so any
+    coordinates rounded to 5 decimals (~1 m). Route lines are decorative, so any
     parse problem logs and returns [] rather than raising. That arm is reached
     two ways: a cache that changed after it was checked, and, by design, an
     archive promoted with shapes.txt failing validate_subway_geometry, on a cold
@@ -510,7 +523,7 @@ def load_subway_route_shapes() -> list[dict]:
     try:
         shapes: dict[str, list] = defaultdict(list)
         route_of: dict[str, str] = {}
-        with zipfile.ZipFile(SUBWAY_GTFS_ZIP) as zf:
+        with zipfile.ZipFile(archive) as zf:
             with zf.open("shapes.txt") as raw:
                 for route, shape_id, sequence, lat, lon in _iter_shape_points(raw):
                     shapes[shape_id].append((sequence, lat, lon))
@@ -640,10 +653,9 @@ def derive_subway_station_routes(
     return fold_stop_routes(trip_routes, trip_stops, child_to_parent)
 
 
-def load_subway_station_routes() -> dict[str, list[str]]:
-    """Routes-per-station index (parent station_id -> [route_id]) from the cached
-    static GTFS, joining stop_times -> trips -> route_id and folding platforms up
-    to parents. Assumes the zip exists (call after load_subway_stops ensured it).
+def load_subway_station_routes(archive: Path | IO[bytes]) -> dict[str, list[str]]:
+    """Routes-per-station index (parent station_id -> [route_id]) from the static GTFS at
+    `archive`, joining stop_times -> trips -> route_id and folding platforms up to parents.
 
     RAISES rather than returning {} on a parse problem, and that reverses what this
     function used to do. It caught every exception, logged a warning and returned an
@@ -654,7 +666,7 @@ def load_subway_station_routes() -> dict[str, list[str]]:
     reads are required members,
     so a problem parsing one is a failed load of the archive, not a warning. The
     warmup's `except Exception` catches it, the subway static group reports "failed",
-    /healthz degrades, and the last-known-good index stays in app.state.
+    /healthz degrades, and no generation is assigned.
 
     WHAT IS STILL TOLERATED is a station with no trips serving it, which is data
     rather than failure: derive_subway_station_routes simply yields no entry for it,
@@ -664,11 +676,12 @@ def load_subway_station_routes() -> dict[str, list[str]]:
 
     AN ARCHIVE THIS LOADER CANNOT READ IS DISCARDED as it fails (the residual arm, A02),
     so the next attempt downloads instead of failing on the same bytes for a month."""
-    with _discarding_an_unreadable_cache(), zipfile.ZipFile(SUBWAY_GTFS_ZIP) as zf:
+    with _discarding_an_unreadable_cache(archive), zipfile.ZipFile(archive) as zf:
         trip_routes = _parse_trip_routes(zf)
         trip_stops = _parse_trip_stops(zf)
         child_to_parent = _parse_child_to_parent(zf)
-    index = derive_subway_station_routes(trip_routes, trip_stops, child_to_parent)
+    with deriving("subway routes-per-station index"):
+        index = derive_subway_station_routes(trip_routes, trip_stops, child_to_parent)
     logger.info("Loaded subway routes-per-station index (%d stations)", len(index))
     return index
 
@@ -757,25 +770,118 @@ def derive_subway_station_complexes(
     return {station_id: min(group) for group in members.values() for station_id in group}
 
 
-def load_subway_station_complexes() -> dict[str, str]:
-    """The station complex index (parent station_id -> complex_id) from the cached
-    static GTFS: transfers.txt's cross-stop rows closed over by
+def load_subway_station_complexes(archive: Path | IO[bytes]) -> dict[str, str]:
+    """The station complex index (parent station_id -> complex_id) from the static GTFS at
+    `archive`: transfers.txt's cross-stop rows closed over by
     derive_subway_station_complexes, keyed by the same parent stations the markers
-    are drawn from. Assumes the zip exists (call after load_subway_stops ensured it).
+    are drawn from.
 
     RAISES rather than returning {}, for the reason load_subway_station_routes gives:
     transfers.txt is a required member because three rider-visible consumers read this
     index, so a problem reading it is a failed load of the archive, not a warning. The
-    warmup's `except Exception` catches it and the last-known-good index stays, and the
+    warmup's `except Exception` catches it and no generation is assigned, and the
     residual arm discards an archive it cannot read, as load_subway_station_routes does."""
-    with _discarding_an_unreadable_cache(), zipfile.ZipFile(SUBWAY_GTFS_ZIP) as zf:
+    with _discarding_an_unreadable_cache(archive), zipfile.ZipFile(archive) as zf:
         stations = parse_member(zf, "stops.txt", _parse_stations_rows)
         child_to_parent = _parse_child_to_parent(zf)
         pairs = _parse_transfer_pairs(zf)
-    index = derive_subway_station_complexes(pairs, list(stations), child_to_parent)
+    with deriving("subway station complex index"):
+        index = derive_subway_station_complexes(pairs, list(stations), child_to_parent)
     logger.info(
         "Loaded subway station complex index (%d stations, %d complexes)",
         len(index),
         len(set(index.values())),
     )
     return index
+
+
+# ---------------------------------------------------------------------------
+# The generation (Release 2, Step 4a; the design's 3.1)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SubwayGeneration:
+    """Everything the subway's readers read, built from one publication and assigned in one
+    statement (static_generations.assign).
+
+    `stops` are the platforms the decoder places trains on; `routes` the drawn lines;
+    `stations` the parent stations, the markers and the boards' names; `station_routes` the
+    routes calling at each station, which the markers carry and the boards read their
+    expected feed groups from; `station_complexes` the stations a rider can change between.
+    Frozen at the top and by convention below it, as NjtGeneration is."""
+
+    identity: ArchiveIdentity
+    stops: dict[str, dict]
+    routes: list[dict]
+    stations: dict[str, dict]
+    station_routes: dict[str, list[str]]
+    station_complexes: dict[str, str]
+
+
+class SubwayLoaders(Protocol):
+    """Where the build looks up the four table loaders beside _parse_stops. The warmup
+    passes `main`, so a loader is resolved through main at call time (warmups' docstring
+    says why); this module's own are the default."""
+
+    def load_subway_route_shapes(self, archive: IO[bytes], /) -> list[dict]: ...
+    def load_subway_stations(self, archive: IO[bytes], /) -> dict[str, dict]: ...
+    def load_subway_station_routes(self, archive: IO[bytes], /) -> dict[str, list[str]]: ...
+    def load_subway_station_complexes(self, archive: IO[bytes], /) -> dict[str, str]: ...
+
+
+def generation_from_parse(data: dict, *, identity: ArchiveIdentity) -> SubwayGeneration:
+    """The subway's generation from its five tables, under their field names. Pure."""
+    return SubwayGeneration(
+        identity=identity,
+        stops=data["stops"],
+        routes=data["routes"],
+        stations=data["stations"],
+        station_routes=data["station_routes"],
+        station_complexes=data["station_complexes"],
+    )
+
+
+def build_subway_generation(
+    path: Path,
+    *,
+    loaders: SubwayLoaders | None = None,
+    clock: Callable[[], float] = time.time,
+) -> SubwayGeneration:
+    """THE PURE BUILDER: the subway's generation from the archive at `path`, read once
+    (static_shared.build_generation says what pure means here). Every loader reads those
+    same bytes. The lenient two keep their leniency (stations and lines that cannot be read
+    are none), and the strict two raise, which assigns nothing."""
+    source = loaders if loaders is not None else cast(SubwayLoaders, sys.modules[__name__])
+
+    def read(raw: bytes) -> dict:
+        stops = _parse_stops(io.BytesIO(raw))
+        if not stops:
+            # The invariant load_subway_stops keeps for the file it was handed, kept here
+            # for the bytes this generation is made of.
+            raise StaticValidationError("stops.txt yielded no usable stops")
+        return {
+            "stops": stops,
+            "routes": source.load_subway_route_shapes(io.BytesIO(raw)),
+            "stations": source.load_subway_stations(io.BytesIO(raw)),
+            "station_routes": source.load_subway_station_routes(io.BytesIO(raw)),
+            "station_complexes": source.load_subway_station_complexes(io.BytesIO(raw)),
+        }
+
+    return build_generation(
+        "subway",
+        path,
+        read=read,
+        derive=lambda data, identity: generation_from_parse(data, identity=identity),
+        decorative_gate=validate_subway_geometry,
+        clock=clock,
+    )
+
+
+async def load_subway_generation(loaders: SubwayLoaders | None = None) -> SubwayGeneration:
+    """The generation of the cached archive, built in a worker thread, for the warmup to
+    call once load_subway_stops has ensured the file. An archive the build cannot read is
+    discarded as it fails, as each loader discards one (the residual arm, A02)."""
+    archive = SUBWAY_GTFS_ZIP
+    with _discarding_an_unreadable_cache(archive):
+        return await asyncio.to_thread(build_subway_generation, archive, loaders=loaders)

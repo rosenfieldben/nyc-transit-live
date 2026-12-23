@@ -214,8 +214,10 @@ states, recorded here so a script's history tells the two apart (the form of the
     the cache path, because the build reads the file the download left and not the download's
     return; their stand-ins for the other subway loaders take the archive each is now
     handed; and F07's for the railroads, PATH and the ferry put their tables through each
-    module's own derivation. F07 is PARTLY as before, its five other arms reproducing, and
-    F13 VERIFIED.
+    module's own derivation. F13's for those three take the builder the loaders are now
+    given, and the last two return None, which is what a real load of nothing returns, where
+    they returned an empty dict. F07 is PARTLY as before, its five other arms reproducing,
+    and F13 VERIFIED.
   - F08 passes the subway's two decorative loaders the cache it means (ruling 52: a loader
     has no path of its own to fall back on) (FIXED).
   - F09 holds its hostile stations the same way, and holds the subway again before (b3)'s

@@ -743,14 +743,14 @@ async def part3_dead_task(cadence: dict) -> dict:
     # ferry static are not /healthz inputs (only the subway static group is, and its
     # stub above reaches "ready"), so the probe's answer is decided entirely by feed
     # freshness, which is what this part measures.
-    async def fake_load_railroad_static():
+    async def fake_load_railroad_static(_build):
         return {"LIRR": None, "MNR": None}
 
-    async def fake_load_path_static():
-        return {}
+    async def fake_load_path_static(_build):
+        return None
 
-    async def fake_load_ferry_static():
-        return {}
+    async def fake_load_ferry_static(_build):
+        return None
 
     async def fake_ensure_index():
         return None

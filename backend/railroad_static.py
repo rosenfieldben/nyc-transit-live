@@ -534,7 +534,7 @@ def build_railroad_generation(
 ) -> RailroadGeneration:
     """THE PURE BUILDER for one system: its generation from the archive at `path`, read once
     (static_shared.build_generation says what pure means here). Raises what the parse
-    raises for bytes it cannot read, and whatever a derivation raises."""
+    raises for bytes it cannot read, and GenerationBuildError for a derivation's fault."""
 
     def read(raw: bytes) -> dict:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
@@ -674,7 +674,8 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     retry's build of the same archive beside its own ("Open at the build", item 45). ANY OTHER
     FAULT IS RAISED AT ONCE (the environment's OSError, a MemoryError, no thread to be had)
     and leaves the other's load to end by itself, as before Step 4a. Whichever is met first
-    decides, and what the other's load then raises is logged.
+    decides. A derivation's raise is logged before that wait, and after it what the other's
+    load raised, unless a deadline has ended the wait.
 
     NOTE the caller now reads the AGGREGATE (warmups._warm_railroad_static, R3): a
     result where EVERY system came back unusable (None, or parsed but carrying no
@@ -694,9 +695,18 @@ async def load_railroad_static(build: Build | None = None) -> dict:
         if isinstance(first, GenerationBuildError):
             # Said here, because a deadline that ends the wait is what the attempt then raises.
             logger.warning("Railroad static build failed (%s); the attempt fails with it", first)
-        # Cancelled again while it waits, this gather cancels whatever load is still running.
-        for ended in await asyncio.gather(*loads, return_exceptions=True):
-            if isinstance(ended, Exception) and ended is not first:
-                logger.warning("The other railroad's load failed too (%s)", ended)
+        else:
+            # A cancellation met just as a load failed finds the gather over, and reaches
+            # neither load. ONCE EACH: a second would end build_off_the_loop's own wait.
+            for load in loads:
+                if not load.cancelling():
+                    load.cancel()
+        # Cancelled while it waits, this gather cancels whatever load is still running.
+        ends = await asyncio.gather(*loads, return_exceptions=True)
+        for system, end in zip(systems, ends):
+            if isinstance(end, Exception) and end is not first:
+                logger.warning(
+                    "%s static GTFS load failed too (%s: %s)", system, type(end).__name__, end
+                )
         raise
     return dict(zip(systems, results))

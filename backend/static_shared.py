@@ -609,7 +609,7 @@ def archive_identity(
 _Generation = TypeVar("_Generation", bound="DataclassInstance")
 
 
-class GenerationBuildError(RuntimeError):
+class GenerationBuildError(Exception):
     """A table could not be DERIVED from an archive that read well.
 
     Raised in place of whatever the derivation raised. A KeyError is one of the classes
@@ -617,7 +617,10 @@ class GenerationBuildError(RuntimeError):
     cached file, and the railroads' then serves the other system and never retries this one.
     A derivation that fails says neither. The attempt fails whole, nothing is assigned, the
     file is kept, and the warmup's rungs retry it. And the railroads' joint load tells a
-    derivation's fault from the process's by this class (load_railroad_static)."""
+    derivation's fault from the process's by this class (load_railroad_static).
+
+    NOT A RuntimeError: contextlib lets a StopIteration escape a guard that raises one from
+    it, and a StopIteration never resolves the future of the thread it ends."""
 
 
 @contextmanager
@@ -645,7 +648,8 @@ def publication_facts(archive: str, raw: bytes) -> PublicationFacts:
     None, and the build goes on. A member that is there and cannot be read is logged with
     the reason, since a null alone would read as an archive that ships none.
 
-    feed_version is feed_info.txt's. service_from is the first day some service runs, which
+    feed_version is feed_info.txt's, whose column is optional: without it no version is
+    named, and nothing is logged. service_from is the first day some service runs, which
     for a weekly pattern is the first of its range on one of its weekdays and not among its
     removals. NJ Transit's build reads its own so (njt_static.ServiceCalendar.first_day), of
     the services some trip uses; here every service counts. service_through is the later of
@@ -762,23 +766,26 @@ def _parse_weekly_patterns(raw: IO[bytes]) -> list[_WeeklyPattern]:
 def _parse_exceptions(raw: IO[bytes]) -> tuple[set[date], dict[str, set[date]]]:
     """calendar_dates.txt -> (every day some service is ADDED on, each service's REMOVED days):
     exception_type 1 and 2. A row that names no service, or no real date, says nothing, and
-    where every row is such a row the member cannot be read."""
+    where every row OF ONE KIND is such a row the member cannot be read: a removal names no
+    day of service, so a readable one does not stand in for the additions, nor an addition
+    for the days taken out."""
     added: set[date] = set()
     removed: dict[str, set[date]] = {}
-    unread = 0
+    unread: set[str] = set()
     for row in _calendar_rows(raw, "service_id", "date", "exception_type"):
         kind = (row["exception_type"] or "").strip()
         if kind not in ("1", "2"):
             continue
         service_id, day = (row["service_id"] or "").strip(), _service_day(row["date"])
         if not service_id or day is None:
-            unread += 1
+            unread.add(kind)
         elif kind == "1":
             added.add(day)
         else:
             removed.setdefault(service_id, set()).add(day)
-    if unread and not added and not removed:
-        raise ValueError("no row of calendar_dates.txt names a service and a date")
+    for kind, what, read in (("1", "added", added), ("2", "removed", removed)):
+        if kind in unread and not read:
+            raise ValueError(f"no {what} row of calendar_dates.txt names a service and a date")
     return added, removed
 
 

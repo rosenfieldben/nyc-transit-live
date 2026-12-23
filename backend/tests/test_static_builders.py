@@ -684,6 +684,14 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
     ):
         _build(archive, _write(tmp_path / "good.zip", archive))
 
+    def exhausted(*args, **kwargs):
+        raise StopIteration
+
+    # And the one class contextlib treats apart, which would leave the build's thread unheard.
+    monkeypatch.setattr(module, name, exhausted)
+    with pytest.raises(static_shared.GenerationBuildError, match="StopIteration"):
+        _build(archive, _write(tmp_path / "good.zip", archive))
+
 
 # ---------------------------------------------------------------------------
 # The facts, which are never a gate
@@ -743,18 +751,24 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
                     "wk,1,0,0,0,0,0,0,20261102,20261130",
                     ",1,1,1,1,1,1,1,20200101,20300101",
                 ),
-                "calendar_dates": _table(CALENDAR_DATES, ",20250101,1", "wk,20261109,2"),
+                "calendar_dates": _table(
+                    CALENDAR_DATES, ",20250101,1", "wk,20261110,1", "wk,20261109,2"
+                ),
             },
             ("subway-one", "20261102", "20261130"),
         ),
-        # One bad date among a member's rows, whichever kind has it, costs that row alone.
+        # One bad date among the rows of a kind costs that row alone.
         (
             {
                 "calendar_dates": _table(
-                    CALENDAR_DATES, "wk,20261102,2", "wk,20261225,2", "wk,2027-02-06,1"
+                    CALENDAR_DATES,
+                    "wk,20261102,2",
+                    "wk,2026-12-25,2",
+                    "wk,20270206,1",
+                    "wk,2027-02-13,1",
                 )
             },
-            ("subway-one", "20261103", "20270131"),
+            ("subway-one", "20261103", "20270206"),
         ),
         # A removed day (exception_type 2) names no day of service.
         (
@@ -839,6 +853,15 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
             # The second takes out the first Monday, which the span would then name.
             for row in ("wk,2026-12-24,1", "wk,2026-11-02,2")
         ),
+        # Nor does one kind's readable row stand in for the other's: the added days run past
+        # the pattern, and the day taken out is its first.
+        *(
+            ({"calendar_dates": _table(CALENDAR_DATES, *rows)}, ("subway-one", None, None))
+            for rows in (
+                ("wk,2027-02-06,1", "wk,2027-02-13,1", "wk,20261225,2"),
+                ("wk,2026-11-02,2", "wk,20261225,1"),
+            )
+        ),
         ({"feed_info": "feed_version\n\udcff"}, (None, "20261102", "20270131")),
     ],
 )
@@ -865,8 +888,9 @@ def test_a_fact_that_cannot_be_read_is_logged_and_one_not_there_is_not(tmp_path,
     def warned() -> list[str]:
         return [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
 
-    names = {"feed_info": None, "calendar": None}
-    _build("subway", _write(tmp_path / "without.zip", "subway", **names))
+    for n, feed_info in enumerate((None, _table("feed_lang", "en"))):
+        names = {"feed_info": feed_info, "calendar": None}
+        _build("subway", _write(tmp_path / f"without_{n}.zip", "subway", **names))
     assert warned() == []
     names = {
         "feed_info": "feed_version\n" + "x" * 131073,
@@ -1094,14 +1118,15 @@ async def test_a_derivations_fault_of_any_class_waits_for_the_others_load(
 
 
 async def test_the_second_railroads_fault_is_logged(caches, load_ends, caplog):
-    """The attempt raises the first. The other's is said in the log and nowhere else."""
+    """The attempt raises the first. The other's is said in the log and nowhere else, by its
+    type too: this one has no message."""
     release = threading.Event()
 
     def build(system, path):
         if system == "LIRR":
             raise static_shared.GenerationBuildError("the LIRR's own")
         assert release.wait(30)
-        raise OSError(5, "Input/output error")
+        raise MemoryError
 
     load = asyncio.create_task(railroad_static.load_railroad_static(build))
     try:
@@ -1113,7 +1138,7 @@ async def test_the_second_railroads_fault_is_logged(caches, load_ends, caplog):
     finally:
         release.set()
     logged = [record.getMessage() for record in caplog.records]
-    assert "The other railroad's load failed too ([Errno 5] Input/output error)" in logged
+    assert "MNR static GTFS load failed too (MemoryError: )" in logged
 
 
 async def test_a_deadline_over_both_railroads_waits_for_the_one_that_is_building(
@@ -1173,6 +1198,51 @@ async def test_a_deadline_ends_the_wait_a_failed_build_is_making(
     assert ended == [railroad_static.RAILROAD_STATIC_URLS["MNR"]]
     logged = [record.getMessage() for record in caplog.records]
     assert "Railroad static build failed (the LIRR's own); the attempt fails with it" in logged
+
+
+@pytest.mark.parametrize("turns", range(8))
+async def test_a_deadline_met_as_a_build_fails_still_ends_the_others_download(
+    turns, caches, monkeypatch
+):
+    """The cancellation, so many turns of the loop after the LIRR's load ends. On one of them
+    the gather is over and the joint load has not yet woken, and a cancellation that only the
+    gather passes on would leave the attempt waiting for the whole of Metro-North's download."""
+    CACHES["railroad_MNR"]().unlink()
+    downloading, failed, ended = asyncio.Event(), asyncio.Event(), []
+
+    async def hangs(url, dest, deadline_s):
+        downloading.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(url)
+
+    real = railroad_static._load_one
+
+    async def load_one(system, build=None):
+        if system == "MNR":
+            return await real(system, build)
+        await downloading.wait()
+        failed.set()
+        raise static_shared.GenerationBuildError("the LIRR's own")
+
+    monkeypatch.setattr(static_shared, "_stream_to_file", hangs)
+    monkeypatch.setattr(railroad_static, "_load_one", load_one)
+    load = asyncio.create_task(
+        railroad_static.load_railroad_static(railroad_static.build_railroad_generation)
+    )
+    await asyncio.wait_for(failed.wait(), 30)
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    load.cancel()
+    try:
+        assert not await _still_running(load)
+        assert ended == [railroad_static.RAILROAD_STATIC_URLS["MNR"]]
+        # Met before the gather has heard of the failure, it ends with the failure.
+        assert load.cancelled() or str(load.exception()) == "the LIRR's own"
+    finally:
+        load.cancel()
+        await asyncio.wait({load}, timeout=30)
 
 
 @pytest.mark.parametrize(

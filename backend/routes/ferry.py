@@ -115,7 +115,8 @@ async def get_ferry_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["ferry"]
     _require_filled_cache(entry)
-    generation = static_generations.ferry(app.state)
+    # The rows' own generation names them, never the newest (3.1's live-state rule).
+    generation = static_generations.ferry_board(app.state)
     stops = generation.stops if generation is not None else {}
     if not _FERRY_STOP_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown NYC Ferry stop {stop_id}.")

@@ -262,6 +262,10 @@ async def lifespan(app: FastAPI):
     # all written with it in one block of the trains poll. A board names its rows from
     # this generation and never the newest, and a behind run under another is no run.
     app.state.njt_rows_generation = None
+    # The same for the subway, each railroad, PATH and the ferry, by archive: the generation
+    # each one's live rows were decoded under, absent while it holds none
+    # (static_generations.note_rows).
+    app.state.rows_generations = {}
     # The trains poll's latest trip-update body and when it decoded it
     # (feeds.njt.TripUpdateBody), kept for the refresh's interlock (Q21, 4.3).
     app.state.njt_trip_update_body = None

@@ -114,10 +114,15 @@ def hold(state: object, **fields: object) -> None:
     are given beside it, as those statuses always outranked them. None for a table the app
     read as "not loaded" (subway_stops, a railroad system's stops) holds none either.
 
+    What is held is the tables' own world, so no rows are of an earlier one: each archive
+    named here forgets which generation its live rows were decoded under, and a board names
+    them from the tables just given, as it named them from the fields.
+
     A test that isolates its state patches `static` (and any status) first, as it patches
     the rest, and what this sets goes when that patch is undone.
     """
     static = dict(getattr(state, "static", None) or {})
+    before = dict(static)
 
     def put(archive: str, **tables: object) -> None:
         static[archive] = replace(static.get(archive) or _empty(archive), **tables)
@@ -153,6 +158,11 @@ def hold(state: object, **fields: object) -> None:
             for archive in archives:
                 put(archive)
     state.static = static
+    state.rows_generations = {
+        archive: generation
+        for archive, generation in (getattr(state, "rows_generations", None) or {}).items()
+        if static.get(archive) is before.get(archive)
+    }
 
 
 class held:

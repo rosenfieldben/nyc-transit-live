@@ -445,6 +445,19 @@ async def test_a_generations_degraded_member_is_the_entrys(served, caches):  # n
     assert archives["railroad_LIRR"]["degraded_members"] == {}
 
 
+async def test_a_later_downloads_degraded_member_is_not_the_held_generations(
+    served,
+    caches,  # noqa: F811
+):
+    """The record is of the last file promoted, the entry of the generation held. They part
+    as soon as a file is promoted that no generation was built from."""
+    await warm(served, "subway_static_status")
+    static_shared._record("subway", promoted=True, degraded={"shapes.txt": "the later file's"})
+    assert static_shared.archive_status()["subway"]["degraded_members"] != {}
+    entry = (await get("/api/status")).json()["static_archives"]["subway"]
+    assert entry["degraded_members"] == entry["generation"]["degraded_members"] == {}
+
+
 # ---------------------------------------------------------------------------
 # A build that raises (item 42 c, item 49)
 # ---------------------------------------------------------------------------

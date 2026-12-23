@@ -91,7 +91,9 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["subways"]
     _require_filled_cache(entry)
-    generation = static_generations.subway(app.state)
+    # THE ROWS' OWN GENERATION NAMES THEM, never the newest (3.1's live-state rule): until the
+    # first decoded poll after a swap the rows below are keyed by the old publication's ids.
+    generation = static_generations.subway_board(app.state)
     stations = generation.stations if generation is not None else {}
     if generation is None or not _STATION_ID_RE.match(station_id) or station_id not in stations:
         raise HTTPException(status_code=404, detail=f"Unknown station {station_id}.")

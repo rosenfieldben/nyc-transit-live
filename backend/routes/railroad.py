@@ -147,7 +147,8 @@ async def get_railroad_arrivals(request: Request, system: str, stop_id: str) -> 
         raise HTTPException(status_code=404, detail=f"Unknown system {system}.")
     entry = app.state.feed_cache["railroads"]
     _require_filled_cache(entry)
-    generation = static_generations.railroads(app.state).get(system)
+    # This system's rows' own generation, never the newest (3.1's live-state rule).
+    generation = static_generations.railroad_board(app.state, system)
     stops = generation.stops if generation is not None else {}
     if not _RAILROAD_STATION_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown {system} station {stop_id}.")

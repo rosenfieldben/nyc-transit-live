@@ -120,7 +120,8 @@ async def get_path_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["path"]
     _require_filled_cache(entry)
-    generation = static_generations.path(app.state)
+    # The rows' own generation names them, never the newest (3.1's live-state rule).
+    generation = static_generations.path_board(app.state)
     stops = generation.stops if generation is not None else {}
     if not _PATH_STATION_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown PATH station {stop_id}.")

@@ -1383,11 +1383,11 @@ class StatusResponse(BaseModel):
     # plain strings the contract monitor reads by name, and a group is not an
     # archive anyway (the railroad group covers two). Read together they answer
     # "ready, serving an archive from Tuesday, three failed publications since".
-    # A key appears once its archive has been downloaded in this process, or once a
-    # cached check found the cache without its decorative member (its degraded_members
-    # say which), and NJ Transit's ("njt") whenever a generation is held, so on a boot
-    # with a warm cache the map holds only those (Release 2, Step 1; the other archives
-    # publish their generations from Step 4).
+    # A key appears whenever a generation of its archive is held (NJ Transit's, "njt",
+    # since Release 2, Step 1, and the five above since Step 4a), so a boot with a warm
+    # cache has them all and has downloaded none. With none held it appears once its
+    # archive has been downloaded in this process, or once a cached check found the cache
+    # without its decorative member (its degraded_members say which).
     static_archives: dict[str, StaticArchiveStatus] = {}
     # The interpreter serving this (sys.version), so the day-one read records production's
     # patch release, which decides how far zipfile looks for an archive's end (the design's

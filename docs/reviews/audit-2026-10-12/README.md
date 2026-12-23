@@ -139,7 +139,8 @@ history tells the two apart (the 2026-09-05 directory's precedent, PR #117).
     `/api/status`'s is now the held generation's assignment (the design's "Open at the
     build", item 42), null while nothing is held; the claim is unchanged, and the printed
     label names the new source (FIXED). Claude confirmed the change by ruling (that list's
-    item 55): fork point against tip, the script's output differs in that label alone.
+    item 55): fork point against tip, the script's output
+    differs in that label, on seven lines, and otherwise only in one clock reading.
 
 ## The scripts
 

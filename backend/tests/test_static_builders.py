@@ -1238,8 +1238,12 @@ async def test_a_deadline_met_as_a_build_fails_still_ends_the_others_download(
     try:
         assert not await _still_running(load)
         assert ended == [railroad_static.RAILROAD_STATIC_URLS["MNR"]]
-        # Met before the gather has heard of the failure, it ends with the failure.
-        assert load.cancelled() or str(load.exception()) == "the LIRR's own"
+        if turns == 0:
+            # Met before the gather has heard of the failure: asyncio's own rule, as at the
+            # fork point, is that the failure wins.
+            assert str(load.exception()) == "the LIRR's own"
+        else:
+            assert load.cancelled()  # a shutdown's cancellation is never swallowed
     finally:
         load.cancel()
         await asyncio.wait({load}, timeout=30)

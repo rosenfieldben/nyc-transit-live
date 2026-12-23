@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -44,7 +45,10 @@ import warmups
 pytestmark = pytest.mark.anyio
 
 BACKEND = Path(__file__).resolve().parent.parent
-NOW = 1_798_000_000.0
+# An hour ahead of the real clock, so the archives these tests write, stamped by the real
+# one, are never ahead of the held one: a literal passes until its day comes, and from then
+# cache_is_fresh refuses every cache here as written in the future.
+NOW = float(int(time.time()) + 3600)
 
 GROUPS = {
     "subway_static_status": ("subway",),

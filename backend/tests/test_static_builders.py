@@ -677,9 +677,11 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
     def nonfinite(*args, **kwargs):
         raise ValueError("cannot convert float NaN to integer")
 
-    # F09's shape, which no loader takes for a fault of the file, passes through as it was.
+    # F09's shape, which no loader takes for a fault of the file, is named the same.
     monkeypatch.setattr(module, name, nonfinite)
-    with pytest.raises(ValueError, match="cannot convert float NaN"):
+    with pytest.raises(
+        static_shared.GenerationBuildError, match=r"^[^:]+: ValueError: cannot convert float NaN"
+    ):
         _build(archive, _write(tmp_path / "good.zip", archive))
 
 
@@ -699,6 +701,60 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
         (
             {"calendar_dates": _table(CALENDAR_DATES, "wk,20261031,1", "wk,20270202,1")},
             ("subway-one", "20261031", "20270202"),
+        ),
+        # The ordinary shape: a day added inside the pattern's range moves neither end.
+        (
+            {"calendar_dates": _table(CALENDAR_DATES, "hol,20261225,1")},
+            ("subway-one", "20261102", "20270131"),
+        ),
+        # A service of one day, which is both ends of its range.
+        (
+            {"calendar": _table(CALENDAR, "wk,1,0,0,0,0,0,0,20261102,20261102")},
+            ("subway-one", "20261102", "20261102"),
+        ),
+        # A pattern whose every day is taken out has no last day either, beside one that runs.
+        (
+            {
+                "calendar": _table(
+                    CALENDAR,
+                    "wk,1,0,0,0,0,0,0,20261102,20261130",
+                    "never,0,0,0,0,0,0,1,20271107,20271107",
+                ),
+                "calendar_dates": _table(CALENDAR_DATES, "never,20271107,2"),
+            },
+            ("subway-one", "20261102", "20261130"),
+        ),
+        # A row that names no service says nothing, in either member.
+        (
+            {
+                "calendar": _table(
+                    CALENDAR,
+                    "wk,1,0,0,0,0,0,0,20261102,20261130",
+                    ",1,1,1,1,1,1,1,20200101,20300101",
+                ),
+                "calendar_dates": _table(CALENDAR_DATES, ",20250101,1", " ,20310101,1"),
+            },
+            ("subway-one", None, None),
+        ),
+        (
+            {
+                "calendar": _table(
+                    CALENDAR,
+                    "wk,1,0,0,0,0,0,0,20261102,20261130",
+                    ",1,1,1,1,1,1,1,20200101,20300101",
+                ),
+                "calendar_dates": _table(CALENDAR_DATES, ",20250101,1", "wk,20261109,2"),
+            },
+            ("subway-one", "20261102", "20261130"),
+        ),
+        # One bad date among a member's rows, whichever kind has it, costs that row alone.
+        (
+            {
+                "calendar_dates": _table(
+                    CALENDAR_DATES, "wk,20261102,2", "wk,20261225,2", "wk,2027-02-06,1"
+                )
+            },
+            ("subway-one", "20261103", "20270131"),
         ),
         # A removed day (exception_type 2) names no day of service.
         (
@@ -750,7 +806,14 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
         ),
         # A member that is there and cannot be read leaves NO span, not half of one: bytes
         # that decode to nothing, a column renamed or spaced, and not one row with its dates.
-        ({"calendar_dates": "service_id,date\n\udcff"}, ("subway-one", None, None)),
+        (
+            {"calendar_dates": CALENDAR_DATES + "\nwk,20261224,1\n\udcff"},
+            ("subway-one", None, None),
+        ),
+        (
+            {"calendar": CALENDAR + "\nwk,1,1,1,1,1,0,0,20261101,20270131\n\udcff"},
+            ("subway-one", None, None),
+        ),
         *(
             (
                 {
@@ -771,9 +834,10 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
             {"calendar_dates": _table("service_id,day,exception_type", "wk,20261224,1")},
             ("subway-one", None, None),
         ),
-        (
-            {"calendar_dates": _table(CALENDAR_DATES, "wk,2026-12-24,1")},
-            ("subway-one", None, None),
+        *(
+            ({"calendar_dates": _table(CALENDAR_DATES, row)}, ("subway-one", None, None))
+            # The second takes out the first Monday, which the span would then name.
+            for row in ("wk,2026-12-24,1", "wk,2026-11-02,2")
         ),
         ({"feed_info": "feed_version\n\udcff"}, (None, "20261102", "20270131")),
     ],
@@ -793,6 +857,28 @@ def test_the_facts_are_read_leniently_and_never_stop_a_build(replaced, expected,
     identity = generation.identity
     assert (identity.feed_version, identity.service_from, identity.service_through) == expected
     assert _tables(generation) == ONE["subway"]
+
+
+def test_a_fact_that_cannot_be_read_is_logged_and_one_not_there_is_not(tmp_path, caplog):
+    """Both are null on /api/status, so the log is what tells them apart."""
+
+    def warned() -> list[str]:
+        return [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+
+    names = {"feed_info": None, "calendar": None}
+    _build("subway", _write(tmp_path / "without.zip", "subway", **names))
+    assert warned() == []
+    names = {
+        "feed_info": "feed_version\n" + "x" * 131073,
+        "calendar": _table(CALENDAR.replace("end_date", "until"), "wk,1,1,1,1,1,0,0,20261101,x"),
+    }
+    _build("subway", _write(tmp_path / "unread.zip", "subway", **names))
+    assert warned() == [
+        "subway static GTFS: its version cannot be read "
+        "(Error: field larger than field limit (131072)); published as null",
+        "subway static GTFS: its service span cannot be read "
+        "(ValueError: a calendar member has no column end_date); published as null",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -913,13 +999,12 @@ class Held:
     def __init__(self, lirr) -> None:
         self.lirr = lirr
         self.entered, self.release = threading.Event(), threading.Event()
-        self.running = self.most = self.ended = 0
+        self.running = self.ended = 0
 
     def __call__(self, system: str, path: Path):
         if system == "LIRR":
             return self.lirr(system, path)
         self.running += 1
-        self.most = max(self.most, self.running)
         try:
             self.entered.set()
             assert self.release.wait(30)
@@ -936,19 +1021,41 @@ def _raising(error: BaseException):
     return build
 
 
+@pytest.fixture
+def load_ends(monkeypatch) -> dict[str, asyncio.Event]:
+    """Each system's load, set as it ends, however it ends. A test of what the joint load does
+    next waits on it, so a slow machine cannot reach the assertion before the fault."""
+    ends = {system: asyncio.Event() for system in ("LIRR", "MNR")}
+    real = railroad_static._load_one
+
+    async def load_one(system, build=None):
+        try:
+            return await real(system, build)
+        finally:
+            ends[system].set()
+
+    monkeypatch.setattr(railroad_static, "_load_one", load_one)
+    return ends
+
+
 async def _still_running(task: asyncio.Task) -> bool:
-    """Whether `task` is unfinished after the loop has had every chance to finish it."""
-    await asyncio.sleep(0.05)
+    """Whether `task` is unfinished once whatever was ready to run has run. Turns of the loop
+    and not a delay: each step from a load's end to the joint load's is one of them."""
+    for _ in range(50):
+        await asyncio.sleep(0)
     return not task.done()
 
 
-async def test_a_railroads_failed_build_is_raised_once_the_others_load_has_ended(caches):
+async def test_a_railroads_failed_build_is_raised_once_the_others_load_has_ended(
+    caches, load_ends, caplog
+):
     """The derivations ran after both loads until Step 4a. Raised while Metro-North's build
     still ran, the attempt would end and its retry build the same archive beside it."""
     held = Held(_raising(static_shared.GenerationBuildError("the LIRR's own")))
     load = asyncio.create_task(railroad_static.load_railroad_static(held))
     try:
         await asyncio.to_thread(held.entered.wait, 30)
+        await asyncio.wait_for(load_ends["LIRR"].wait(), 30)
         assert await _still_running(load)
         held.release.set()
         with pytest.raises(static_shared.GenerationBuildError, match="the LIRR's own"):
@@ -956,10 +1063,61 @@ async def test_a_railroads_failed_build_is_raised_once_the_others_load_has_ended
     finally:
         held.release.set()
     assert (held.running, held.ended) == (0, 1)
+    assert "failed too" not in caplog.text
+
+
+async def test_a_derivations_fault_of_any_class_waits_for_the_others_load(
+    caches, load_ends, monkeypatch
+):
+    """F09's ValueError, from the real builder's real derivation: it is a derivation's by its
+    name and not by its class."""
+
+    def nonfinite(*args, **kwargs):
+        raise ValueError("cannot convert float NaN to integer")
+
+    def lirr(system, path):
+        with monkeypatch.context() as patched:
+            patched.setattr(railroad_static, "derive_railroad_stop_routes", nonfinite)
+            return railroad_static.build_railroad_generation(system, path)
+
+    held = Held(lirr)
+    load = asyncio.create_task(railroad_static.load_railroad_static(held))
+    try:
+        await asyncio.to_thread(held.entered.wait, 30)
+        await asyncio.wait_for(load_ends["LIRR"].wait(), 30)
+        assert await _still_running(load)
+        held.release.set()
+        with pytest.raises(static_shared.GenerationBuildError, match="ValueError: cannot convert"):
+            await asyncio.wait_for(load, 30)
+    finally:
+        held.release.set()
+
+
+async def test_the_second_railroads_fault_is_logged(caches, load_ends, caplog):
+    """The attempt raises the first. The other's is said in the log and nowhere else."""
+    release = threading.Event()
+
+    def build(system, path):
+        if system == "LIRR":
+            raise static_shared.GenerationBuildError("the LIRR's own")
+        assert release.wait(30)
+        raise OSError(5, "Input/output error")
+
+    load = asyncio.create_task(railroad_static.load_railroad_static(build))
+    try:
+        await asyncio.wait_for(load_ends["LIRR"].wait(), 30)
+        assert await _still_running(load)
+        release.set()
+        with pytest.raises(static_shared.GenerationBuildError, match="the LIRR's own"):
+            await asyncio.wait_for(load, 30)
+    finally:
+        release.set()
+    logged = [record.getMessage() for record in caplog.records]
+    assert "The other railroad's load failed too ([Errno 5] Input/output error)" in logged
 
 
 async def test_a_deadline_over_both_railroads_waits_for_the_one_that_is_building(
-    caches, monkeypatch
+    caches, load_ends, monkeypatch
 ):
     """The LIRR's download ends at the cancellation and Metro-North's build cannot, so the
     attempt ends with the build, and the next one starts with neither running."""
@@ -977,6 +1135,7 @@ async def test_a_deadline_over_both_railroads_waits_for_the_one_that_is_building
         await asyncio.wait_for(downloading.wait(), 30)
         await asyncio.to_thread(held.entered.wait, 30)
         load.cancel()
+        await asyncio.wait_for(load_ends["LIRR"].wait(), 30)
         assert await _still_running(load)
         held.release.set()
         with pytest.raises(asyncio.CancelledError):
@@ -986,13 +1145,17 @@ async def test_a_deadline_over_both_railroads_waits_for_the_one_that_is_building
     assert (held.running, held.ended) == (0, 1)
 
 
-async def test_a_deadline_ends_the_wait_a_failed_build_is_making(caches, monkeypatch):
+async def test_a_deadline_ends_the_wait_a_failed_build_is_making(
+    caches, load_ends, monkeypatch, caplog
+):
     """The LIRR's build has raised and Metro-North's download never answers. The attempt's
-    deadline still ends it, and the download with it."""
+    deadline still ends it, and the download with it. What the attempt then raises is the
+    deadline's, so the build's own fault is in the log already."""
     CACHES["railroad_MNR"]().unlink()
-    ended = []
+    downloading, ended = asyncio.Event(), []
 
     async def hangs(url, dest, deadline_s):
+        downloading.set()
         try:
             await asyncio.Event().wait()
         finally:
@@ -1000,27 +1163,68 @@ async def test_a_deadline_ends_the_wait_a_failed_build_is_making(caches, monkeyp
 
     monkeypatch.setattr(static_shared, "_stream_to_file", hangs)
     raising = _raising(static_shared.GenerationBuildError("the LIRR's own"))
-    with pytest.raises(TimeoutError):
-        async with asyncio.timeout(0.2):
-            await railroad_static.load_railroad_static(raising)
+    load = asyncio.create_task(railroad_static.load_railroad_static(raising))
+    await asyncio.wait_for(downloading.wait(), 30)
+    await asyncio.wait_for(load_ends["LIRR"].wait(), 30)
+    assert await _still_running(load)
+    load.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(load, 30)
     assert ended == [railroad_static.RAILROAD_STATIC_URLS["MNR"]]
+    logged = [record.getMessage() for record in caplog.records]
+    assert "Railroad static build failed (the LIRR's own); the attempt fails with it" in logged
 
 
-async def test_an_environment_fault_fails_both_railroads_at_once_as_before(caches):
-    """An OSError is the environment's, and the attempt fails with it while the other
-    system's load runs on, as at the fork point: the group reads `failed`, and NJ Transit's
-    first check is let go, at the same instant they were."""
-    held = Held(_raising(OSError(24, "Too many open files")))
-    load = asyncio.create_task(railroad_static.load_railroad_static(held))
+@pytest.mark.parametrize(
+    "fault",
+    [
+        OSError(24, "Too many open files"),
+        MemoryError("no memory for the parse"),
+        RuntimeError("can't start new thread"),
+    ],
+    ids=lambda fault: type(fault).__name__,
+)
+async def test_a_fault_outside_a_derivation_fails_both_railroads_at_once_as_before(
+    fault, caches, load_ends, monkeypatch
+):
+    """The attempt fails with it while the other system's load runs on, as at the fork point:
+    the group reads `failed`, and NJ Transit's first check is let go, when they were. Metro-
+    North is DOWNLOADING here, which a cancellation would end; a build's thread runs on
+    whether its load was cancelled or not."""
+    CACHES["railroad_MNR"]().unlink()
+    downloading, answered, download = asyncio.Event(), asyncio.Event(), []
+    fails = threading.Event()
+
+    async def slow(url, dest, deadline_s):
+        downloading.set()
+        try:
+            await answered.wait()
+        except asyncio.CancelledError:
+            download.append("cancelled")
+            raise
+        _write(dest, "railroad_MNR")
+        download.append("answered")
+
+    def build(system, path):
+        if system == "LIRR":
+            assert fails.wait(30)
+            raise fault
+        return railroad_static.build_railroad_generation(system, path)
+
+    monkeypatch.setattr(static_shared, "_stream_to_file", slow)
+    load = asyncio.create_task(railroad_static.load_railroad_static(build))
     try:
-        await asyncio.to_thread(held.entered.wait, 30)
-        with pytest.raises(OSError, match="Too many open files"):
+        await asyncio.wait_for(downloading.wait(), 30)
+        fails.set()
+        with pytest.raises(type(fault), match=str(fault.args[-1])):
             await asyncio.wait_for(load, 30)
-        assert (held.running, held.ended) == (1, 0)
+        assert not load_ends["MNR"].is_set()
     finally:
-        held.release.set()
-        while held.running:
-            await asyncio.sleep(0.005)
+        fails.set()
+        answered.set()
+        await asyncio.wait_for(load_ends["MNR"].wait(), 30)
+    assert download == ["answered"]
+    assert CACHES["railroad_MNR"]().exists()
 
 
 @pytest.mark.parametrize("archive", [a for a in ARCHIVES if a != "subway"])

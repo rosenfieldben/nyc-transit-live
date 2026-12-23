@@ -37,6 +37,8 @@ import bus_static
 import ferry_static
 import main
 import njt_static
+import path_static
+import railroad_static
 import static_data
 import static_generations
 import static_refresh
@@ -405,32 +407,51 @@ async def test_a_warm_caches_archives_are_published_with_the_generation_held(
         assert [name for name in REFRESH_FIELDS if entry[name] is not None] == []
 
 
+BUILDERS = {
+    "subway_static_status": (static_data, "build_subway_generation"),
+    "railroad_static_status": (railroad_static, "build_railroad_generation"),
+    "path_static_status": (path_static, "build_path_generation"),
+    "ferry_static_status": (ferry_static, "build_ferry_generation"),
+}
+
+
+@pytest.mark.parametrize("group", GROUPS)
 async def test_the_instant_is_the_assignments_and_not_the_renames(
+    group,
     served,
     caches,  # noqa: F811
     monkeypatch,
 ):
     """An ordinary cold start: the download takes the cache's place, the build takes seven
     seconds, and the generation is assigned. The entry says when readers began to hold it."""
-    CACHES["ferry"]().unlink()
+    archives = GROUPS[group]
+    for archive in archives:
+        CACHES[archive]().unlink()
     clock = [NOW]
     monkeypatch.setattr(warmups.time, "time", lambda: clock[0])
+    metro_north = railroad_static.RAILROAD_STATIC_URLS["MNR"]
 
     async def publish(url, dest, deadline_s):
-        _write(dest, "ferry")
+        _write(dest, "railroad_MNR" if url == metro_north else archives[0])
 
-    real = ferry_static.build_ferry_generation
+    module, name = BUILDERS[group]
+    real = getattr(module, name)
+    # The railroads' two builds meet here, so both downloads are in before the clock moves.
+    building = threading.Barrier(len(archives))
 
-    def slow(path):
-        clock[0] += 7
-        return real(path)
+    def slow(*args, **kwargs):
+        building.wait(30)
+        clock[0] = NOW + 7
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(static_shared, "_stream_to_file", publish)
-    monkeypatch.setattr(ferry_static, "build_ferry_generation", slow)
-    await warm(served, "ferry_static_status")
-    assert static_shared.archive_status()["ferry"]["last_promoted_at"] == NOW
-    entry = (await get("/api/status")).json()["static_archives"]["ferry"]
-    assert entry["last_promoted_at"] == entry["generation"]["promoted_at"] == NOW + 7
+    monkeypatch.setattr(module, name, slow)
+    await warm(served, group)
+    entries = (await get("/api/status")).json()["static_archives"]
+    for archive in archives:
+        assert static_shared.archive_status()[archive]["last_promoted_at"] == NOW
+        entry = entries[archive]
+        assert entry["last_promoted_at"] == entry["generation"]["promoted_at"] == NOW + 7
 
 
 async def test_an_entry_is_the_generation_held_and_not_the_newest_file(

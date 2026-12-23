@@ -238,8 +238,9 @@ async def get_status(request: Request, response: Response) -> dict:
         "njt_mint_allowance": njt_auth.TOKEN_CACHE.allowance(),
         # Per-ARCHIVE download honesty (C5), beside the group states above rather
         # than inside them: a group state answers "can I serve this system", these
-        # answer "which schedule am I serving it from, since when, and why no newer
-        # one". Read together they make the deliberate ready-but-stale state legible, the one
+        # answer "which schedule am I serving it from, since when, and, where a download
+        # was tried and failed, why no newer one". Read together they make the
+        # deliberate ready-but-stale state legible, the one
         # a loader enters when a fresh download fails validation and the cached
         # archive keeps serving past MAX_AGE_DAYS. The contract monitor needs none
         # of this: it watches the same publications from the upstream side, so the

@@ -30,6 +30,7 @@ from static_routes import fold_stop_routes
 from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
+    GenerationBuildError,
     build_generation,
     build_off_the_loop,
     cache_is_fresh,
@@ -667,11 +668,13 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     attempt for both systems on purpose (see _load_one): the warmup retries it with both
     caches kept.
 
-    AN ENVIRONMENT FAULT IS RAISED AT ONCE, and leaves the other system's load to end by
-    itself, as before Step 4a. A BUILD'S RAISE, OR A CANCELLATION (the attempt's deadline, a
-    shutdown), IS RAISED ONCE THE OTHER'S LOAD HAS ENDED TOO: the derivations ran after both
-    loads until they moved into the builds, and a load left running here would have the
-    retry's build of the same archive beside its own ("Open at the build", item 45).
+    A DERIVATION'S RAISE (GenerationBuildError), OR A CANCELLATION (the attempt's deadline, a
+    shutdown), IS RAISED ONCE THE OTHER SYSTEM'S LOAD HAS ENDED TOO: the derivations ran after
+    both loads until they moved into the builds, and a load left running here would have the
+    retry's build of the same archive beside its own ("Open at the build", item 45). ANY OTHER
+    FAULT IS RAISED AT ONCE (the environment's OSError, a MemoryError, no thread to be had)
+    and leaves the other's load to end by itself, as before Step 4a. Whichever is met first
+    decides, and what the other's load then raises is logged.
 
     NOTE the caller now reads the AGGREGATE (warmups._warm_railroad_static, R3): a
     result where EVERY system came back unusable (None, or parsed but carrying no
@@ -687,10 +690,13 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     loads = [asyncio.ensure_future(_load_one(system, build)) for system in systems]
     try:
         results = await asyncio.gather(*loads)
-    except OSError:
-        raise  # the environment's: every OSError of a download is _load_one's to turn to None
-    except BaseException:
+    except (GenerationBuildError, asyncio.CancelledError) as first:
+        if isinstance(first, GenerationBuildError):
+            # Said here, because a deadline that ends the wait is what the attempt then raises.
+            logger.warning("Railroad static build failed (%s); the attempt fails with it", first)
         # Cancelled again while it waits, this gather cancels whatever load is still running.
-        await asyncio.gather(*loads, return_exceptions=True)
+        for ended in await asyncio.gather(*loads, return_exceptions=True):
+            if isinstance(ended, Exception) and ended is not first:
+                logger.warning("The other railroad's load failed too (%s)", ended)
         raise
     return dict(zip(systems, results))

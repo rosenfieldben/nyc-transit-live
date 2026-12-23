@@ -612,21 +612,22 @@ _Generation = TypeVar("_Generation", bound="DataclassInstance")
 class GenerationBuildError(RuntimeError):
     """A table could not be DERIVED from an archive that read well.
 
-    Raised in place of an error whose class UNREADABLE_AT_LOAD names (a KeyError, in
-    practice), because every loader reads those classes as "the archive is unreadable":
-    it discards the cached file, and the railroads' then serves the other system and never
-    retries this one. A derivation that fails says neither. The attempt fails whole,
-    nothing is assigned, the file is kept, and the warmup's rungs retry it."""
+    Raised in place of whatever the derivation raised. A KeyError is one of the classes
+    every loader reads as "the archive is unreadable" (UNREADABLE_AT_LOAD): it discards the
+    cached file, and the railroads' then serves the other system and never retries this one.
+    A derivation that fails says neither. The attempt fails whole, nothing is assigned, the
+    file is kept, and the warmup's rungs retry it. And the railroads' joint load tells a
+    derivation's fault from the process's by this class (load_railroad_static)."""
 
 
 @contextmanager
 def deriving(what: str) -> Iterator[None]:
-    """Run a derivation over tables already read; see GenerationBuildError. Every other
-    error passes through unchanged (a geometry builder's ValueError on a nonfinite
-    coordinate, F09), since no loader takes it for a fault of the file."""
+    """Run a derivation over tables already read; see GenerationBuildError. Whatever it
+    raises is named so: a KeyError, a geometry builder's ValueError on a nonfinite
+    coordinate (F09), anything else. No guard is inside another."""
     try:
         yield
-    except UNREADABLE_AT_LOAD as exc:
+    except Exception as exc:
         raise GenerationBuildError(f"{what}: {type(exc).__name__}: {exc}") from exc
 
 
@@ -638,20 +639,22 @@ class PublicationFacts(NamedTuple):
     service_through: str | None = None
 
 
-def publication_facts(raw: bytes) -> PublicationFacts:
+def publication_facts(archive: str, raw: bytes) -> PublicationFacts:
     """The archive's own version and service span, READ FOR IDENTITY AND NEVER A GATE (the
     design's 3.1, and "Open at the build" item 46): what is absent or cannot be read is
-    None, and the build goes on.
+    None, and the build goes on. A member that is there and cannot be read is logged with
+    the reason, since a null alone would read as an archive that ships none.
 
-    feed_version is feed_info.txt's. The span is 3.1's, read as NJ Transit's build reads its
-    own (njt_static.ServiceCalendar.first_day and service_span): service_from is the first
-    day some service runs, which for a weekly pattern is the first of its range on one of
-    its weekdays and not among its removals, and service_through the later of the last
-    pattern's end_date and the last day calendar_dates.txt adds. Every service_id counts
-    here, where NJ Transit's build counts those some trip uses.
+    feed_version is feed_info.txt's. service_from is the first day some service runs, which
+    for a weekly pattern is the first of its range on one of its weekdays and not among its
+    removals. NJ Transit's build reads its own so (njt_static.ServiceCalendar.first_day), of
+    the services some trip uses; here every service counts. service_through is the later of
+    the last end_date among the patterns that run and the last day calendar_dates.txt adds.
+    NJ Transit's is its gate's (njt_static.service_span), which takes the last end_date of
+    any row, running or not.
 
-    It is None at both ends when either calendar member is there and cannot be read, since
-    half a span would be a wrong one stated as fact, and when neither names a day."""
+    The span is None at both ends when either calendar member is there and cannot be read,
+    since half a span would be a wrong one stated as fact, and when neither names a day."""
     version: str | None = None
     firsts: list[date] = []
     lasts: list[date] = []
@@ -661,8 +664,8 @@ def publication_facts(raw: bytes) -> PublicationFacts:
             try:
                 if "feed_info.txt" in present:
                     version = parse_member(zf, "feed_info.txt", _parse_feed_version)
-            except Exception:  # noqa: BLE001 - identity only: it names no version
-                version = None
+            except Exception as exc:  # noqa: BLE001 - identity only: it names no version
+                _log_unread(archive, "version", exc)
             patterns: list[_WeeklyPattern] = []
             if "calendar.txt" in present:
                 patterns = parse_member(zf, "calendar.txt", _parse_weekly_patterns)
@@ -677,11 +680,22 @@ def publication_facts(raw: bytes) -> PublicationFacts:
                 if first is not None:
                     firsts.append(first)
                     lasts.append(pattern.end)
-    except Exception:  # noqa: BLE001 - identity only: the span is unknown
+    except Exception as exc:  # noqa: BLE001 - identity only: the span is unknown
+        _log_unread(archive, "service span", exc)
         firsts, lasts = [], []
     if not firsts:
         return PublicationFacts(version)
     return PublicationFacts(version, _written(min(firsts)), _written(max(lasts)))
+
+
+def _log_unread(archive: str, fact: str, exc: Exception) -> None:
+    logger.warning(
+        "%s static GTFS: its %s cannot be read (%s: %s); published as null",
+        archive,
+        fact,
+        type(exc).__name__,
+        exc,
+    )
 
 
 def _parse_feed_version(raw: IO[bytes]) -> str | None:
@@ -719,47 +733,52 @@ def _calendar_rows(raw: IO[bytes], *columns: str) -> csv.DictReader:
     naming no day, which leaves the other member to state the whole span."""
     rows = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
     if missing := [name for name in columns if name not in (rows.fieldnames or ())]:
-        raise KeyError(f"no column {', '.join(missing)}")
+        raise ValueError(f"a calendar member has no column {', '.join(missing)}")
     return rows
 
 
 def _parse_weekly_patterns(raw: IO[bytes]) -> list[_WeeklyPattern]:
-    """calendar.txt -> its rows that run on some weekday. ONE WITHOUT TWO REAL DATES GIVES
-    NEITHER, as NJ Transit's parser has it: taken alone, the readable one would be both ends of
-    a one-day schedule. Where every such row is without them, the member cannot be read."""
+    """calendar.txt -> its rows that run on some weekday. ONE THAT NAMES NO SERVICE, OR NOT TWO
+    REAL DATES, SAYS NOTHING, as NJ Transit's parser has it (_parse_calendar_weeks): the one
+    readable date of a row, taken alone, would be both ends of a one-day schedule. Where every
+    row that runs is such a row, the member cannot be read."""
     patterns: list[_WeeklyPattern] = []
     unread = 0
     for row in _calendar_rows(raw, "service_id", *_WEEKDAYS, "start_date", "end_date"):
         weekdays = tuple((row[day] or "").strip() == "1" for day in _WEEKDAYS)
         if not any(weekdays):
             continue
+        service_id = (row["service_id"] or "").strip()
         start, end = _service_day(row["start_date"]), _service_day(row["end_date"])
-        if start is None or end is None:
+        if not service_id or start is None or end is None:
             unread += 1
             continue
-        patterns.append(_WeeklyPattern((row["service_id"] or "").strip(), start, end, weekdays))
+        patterns.append(_WeeklyPattern(service_id, start, end, weekdays))
     if unread and not patterns:
-        raise ValueError("no row of the calendar has a start and an end that are dates")
+        raise ValueError("no row of calendar.txt that runs names a service and two dates")
     return patterns
 
 
 def _parse_exceptions(raw: IO[bytes]) -> tuple[set[date], dict[str, set[date]]]:
     """calendar_dates.txt -> (every day some service is ADDED on, each service's REMOVED days):
-    exception_type 1 and 2. A row whose date is no day says nothing, and where every added
-    row's is not, the member cannot be read."""
+    exception_type 1 and 2. A row that names no service, or no real date, says nothing, and
+    where every row is such a row the member cannot be read."""
     added: set[date] = set()
     removed: dict[str, set[date]] = {}
     unread = 0
     for row in _calendar_rows(raw, "service_id", "date", "exception_type"):
-        kind, day = (row["exception_type"] or "").strip(), _service_day(row["date"])
-        if kind == "1" and day is None:
+        kind = (row["exception_type"] or "").strip()
+        if kind not in ("1", "2"):
+            continue
+        service_id, day = (row["service_id"] or "").strip(), _service_day(row["date"])
+        if not service_id or day is None:
             unread += 1
-        elif kind == "1" and day is not None:
+        elif kind == "1":
             added.add(day)
-        elif kind == "2" and day is not None:
-            removed.setdefault((row["service_id"] or "").strip(), set()).add(day)
-    if unread and not added:
-        raise ValueError("no added row of calendar_dates.txt has a date")
+        else:
+            removed.setdefault(service_id, set()).add(day)
+    if unread and not added and not removed:
+        raise ValueError("no row of calendar_dates.txt names a service and a date")
     return added, removed
 
 
@@ -849,7 +868,7 @@ def build_generation(
     with path.open("rb") as opened:
         raw = opened.read()
         data = read(raw)
-        facts = publication_facts(raw)
+        facts = publication_facts(archive, raw)
         unstamped = archive_identity(
             archive,
             raw,

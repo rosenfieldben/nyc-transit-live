@@ -2266,7 +2266,7 @@ socket and reads no module-path constant. That last clause changes the subway: i
 `static_data.SUBWAY_GTFS_ZIP` by module path with no parameter (`backend/static_data.py:378`,
 `:449`, `:513`, `:667`, `:771`), so today a subway generation can be built only after its archive is
 renamed over the live cache, and the monitor builds one by reassigning the constant
-(`backend/scripts/contract_monitor.py:1681-1682`).
+(`backend/scripts/contract_monitor.py:1681-1682`). **Amended 2026-12-22, Step 4a's rulings, items 45, 46 and 52:** built for the subway, the railroads, PATH and the ferry as `static_shared.build_generation(archive, path, *, clock)`, which each archive's own builder calls with its parser and its derivations. The file is read once, and the identity, the degraded members and every table come from those bytes. Until 4b there is no staged download for these five, so what is read is the live cache file, after the download and its gates have ensured it. The five subway loaders take the path with no fallback to the constant, and the monitor passes the one it holds. `etag` and `last_modified` are null until 4b; the version and the span are null where the archive lacks them or reading them faults.
 
 The builder runs in a worker thread (`asyncio.to_thread`), as the gates already do
 (`backend/static_shared.py:645`, `:649`) and as the subway's two heavy loaders do
@@ -2308,7 +2308,7 @@ between (one cold run of the real warmup, measured for this design by counting e
 iterations, 2.4); LIRR's no earlier than 9.176 s after its stamp (production's `/api/status` stamps
 of 2026-11-28, 08:00:46.056 and 08:00:55.232 UTC, 2.4); and production's subway file mtime preceded
 its promotion stamp by 13.058 s (`/api/status` read at 10:15:36 UTC, 2.4). With the identity inside
-the generation, what `/api/status` reports and what readers read are one object.
+the generation, what `/api/status` reports and what readers read are one object. **Amended 2026-12-22, Step 4a's rulings, items 47 and 48:** for the other five archives, `static_generations.assign`. The two railroads' generations of one load go in one statement. A first assignment does not end the poll loop's sleep, as it does not today for those systems, and one that replaces a held generation does. A group of two archives is `ready` when either is held.
 
 **The reader rule.** Every reader takes the reference once, per poll or per request, and reads only
 that generation: `gen = app.state.static.get("njt")`. A poll that awaited across a swap finishes on
@@ -2330,7 +2330,7 @@ poll took; `backend/pollers.py:933` reads the order after the await). The reques
 await (an AST pass and a grep of the route modules for this design, 2.4), so for them the rule is
 one `get` at the top. The exception is `/api/bus-route/{route_id}`, which reads the index's status
 before an await and its partial flag after it (`backend/routes/buses.py:28`, `:39`, `:41`); it takes
-both from one bus generation.
+both from one bus generation. **Amended 2026-12-22, Step 4a's rulings, item 50:** the four rows below NJ Transit's are built, each poll taking its generation before its first await and each handler at its top. `/api/bus-route/{route_id}` is 4b's.
 
 **The live-state rule.** Live state carries the generation it was decoded under, so a route never
 serves rows decoded under one generation with names from another:
@@ -2366,9 +2366,9 @@ old generation stays alive while any live row carries it (3.10). An envelope car
 archive (4.4), so a failed subway group's retained trains of the old generation are dropped at the swap and leave the map until that group decodes (Amended 2026-11-28, Q22): they lose at most 600 s (`FEED_RETENTION_MAX_S`, `backend/cache.py:104`) of trains already shown as stale, and the envelope keeps one stamp per archive. A railroad system is its own archive and is retained whole
 (`backend/pollers.py:757-771`), so its retained rows keep its old generation's stamp and no
 envelope names two for it. Every count of the measured mix above is zero
-under the two rules by construction; Step 1's witness has to show it.
+under the two rules by construction; Step 1's witness has to show it. **Amended 2026-12-22, Step 4a's rulings, item 51:** built for the other five as `app.state.rows_generations`, one map by archive, written in the block that writes each system's rows and arrivals. The first poll that DECODES under another assigned object drops what the table says; a poll that fails keeps its rows, their anchors and their generation. No envelope carries a stamp for these archives until 4c, so the rule is judged by the rows' generation.
 
-**What the generation leaves out.** The generation drops three structures no reader reads (Amended 2026-11-28, Q14): `njt_static` whole (assigned at `backend/warmups.py:442`; read only by tests, `backend/tests/test_api.py:5609`, `:5852`), `railroad_static` (`backend/warmups.py:249`) and `path_static` (`:308`), which no app code reads (a grep at `16d1c19` for this design, 2.1). A fourth, `njt_stop_schedule` (`backend/warmups.py:471`; read only by tests, `backend/tests/test_api.py:5615`, and set by one at `:5841`), is kept until the branch that reads it, because the lifespan reserves it "for the panel era" (`backend/main.py:273`) (Amended 2026-11-28, Q14, Ben's answer). `ferry_static`'s `trips` and `routes` stay, since the decode joins against them on every poll. Measured per generation (2.1): in production's NJ Transit shape (the rail-only projection), deleting `njt_static["shapes"]` freed 50,236,023 bytes and deleting `njt_stop_schedule` 4,911,728 bytes (tracemalloc deletion deltas); what `railroad_static` holds that nothing else references is 56,535,728 bytes and what `path_static` holds 22,651,175 bytes (recursive `getsizeof` over objects no served structure shares). The two instruments differ, so the figures are not summed here. **Amended 2026-11-28 (Q14):** after Q6 the reason for dropping the three is not memory: nothing reads them, and each would be built, gated and held twice across a swap. The figures stay as measurement.
+**What the generation leaves out.** The generation drops three structures no reader reads (Amended 2026-11-28, Q14): `njt_static` whole (assigned at `backend/warmups.py:442`; read only by tests, `backend/tests/test_api.py:5609`, `:5852`), `railroad_static` (`backend/warmups.py:249`) and `path_static` (`:308`), which no app code reads (a grep at `16d1c19` for this design, 2.1). A fourth, `njt_stop_schedule` (`backend/warmups.py:471`; read only by tests, `backend/tests/test_api.py:5615`, and set by one at `:5841`), is kept until the branch that reads it, because the lifespan reserves it "for the panel era" (`backend/main.py:273`) (Amended 2026-11-28, Q14, Ben's answer). `ferry_static`'s `trips` and `routes` stay, since the decode joins against them on every poll. Measured per generation (2.1): in production's NJ Transit shape (the rail-only projection), deleting `njt_static["shapes"]` freed 50,236,023 bytes and deleting `njt_stop_schedule` 4,911,728 bytes (tracemalloc deletion deltas); what `railroad_static` holds that nothing else references is 56,535,728 bytes and what `path_static` holds 22,651,175 bytes (recursive `getsizeof` over objects no served structure shares). The two instruments differ, so the figures are not summed here. **Amended 2026-11-28 (Q14):** after Q6 the reason for dropping the three is not memory: nothing reads them, and each would be built, gated and held twice across a swap. The figures stay as measurement. **Amended 2026-12-22, Step 4a's rulings, item 44:** `railroad_static`, `path_static` and all of `ferry_static` but the two tables its decode joins are gone.
 
 **The bus index's generation** is a directory named by its identity, written whole by the build and
 swapped by reference. Today route files are rewritten one at a time into the directory that requests
@@ -3163,8 +3163,8 @@ this section writes that the code lacks are this design's proposals, each listed
 | `backend/njt_static.py`, the build | A pure builder over today's parse (`_parse_zip`, `:1001`, called inline at `:1301`) and the six builders the warmup runs inline after it (`backend/warmups.py:448-473`). It takes the archive's bytes or a path and an injected clock, writes no `app.state`, opens no socket, and returns one frozen generation: the served stops, the station routes, the route lines, the trip index, the line names and the stop schedule, with the identity of 3.1, whose `service_through` is read by the gate's own `service_span` (`backend/njt_static.py:682-715`), so the valid-through date the operator reads and the one the gate judged cannot differ. The whole parse, `app.state.njt_static` today, is not kept (3.1; Q14), and the stop schedule is kept until the branch that reads it (Amended 2026-11-28, Q14). |
 | `backend/njt_static.py`, the transfer | `_download_via_token` posts through `njt_auth.njt_post(url, {})` (`:773`), which mints on its own (below), and writes the buffered body on the serving loop (`:774`). The refresh's transfer takes the borrow-only path below and hands the body to the builder's worker thread; the file it writes there is a cache of the bytes, not the state (3.1). |
 | `backend/njt_auth.py` | A borrow-only read of `TOKEN_CACHE` (`:1348`): the token the pollers are being served, through a hold as well and whatever its age, that is the live token when `_live_token` (`:1022`) finds one under `MAX_TOKEN_AGE_S` (`:302`), or while a hold runs the token the cache serves (`:1087-1098`, `:1252-1256`), and nothing otherwise; it never mints (Amended 2026-11-28, 5.1 item 25). And an `njt_post` mode that never calls `get(_mint)`, never calls `confirm` on a 200 as `:1434-1436` do today, and on `is_auth_error` (`:529-584`) neither invalidates nor re-mints, as `:1451-1456` do today, but raises a deferral (3.4); a token `getGTFS` has refused is posted once, the next post waiting for a token of a different mint (Amended 2026-11-28, Q18); and a `getGTFS` usage-limit refusal raises a failure with that reason, not a deferral, so the check is `failed`, waits for its timer and climbs no rungs (Amended 2026-11-28, Q2). The repository's sniff for a usage-limit body is `is_mint_quota_error` (`:587-627`), written for getToken; getGTFS's form of it is not probed. |
-| `backend/static_data.py` | The five subway loaders read `SUBWAY_GTFS_ZIP` (`:34`) by module path (`:378`, `:449`, `:513`, `:667`, `:771`), so a subway generation can be built today only from the promoted file. The builder takes the path, so it reads the stage before anything is promoted, and the monitor stops reassigning the module constant to parse a download (`backend/scripts/contract_monitor.py:1681-1682`). In a refresh the subway builder refuses the candidate, rather than building a generation, when `load_subway_stations` returns `{}` (`:453-455`) or, for a `shapes.txt` the gate passed, `load_subway_route_shapes` returns `[]` (`:543-545`) (3.3; 5.1 item 39). |
-| `backend/railroad_static.py`, `backend/path_static.py`, `backend/ferry_static.py` | Builders over today's inline parses (`railroad_static.py:546`, `path_static.py:535`, `ferry_static.py:450`) and the warmups' inline derives (`backend/warmups.py:252-273`, `:309-325`, `:360-371`). One generation per railroad system, so LIRR and Metro-North swap and retry apart (Step 4). `railroad_static` and `path_static` are not kept (3.1; Q14). The ferry generation keeps its trips and routes tables, because the ferry decoder joins them on every poll (`backend/feeds/ferry.py:111`, `:406-407`). |
+| `backend/static_data.py` | The five subway loaders read `SUBWAY_GTFS_ZIP` (`:34`) by module path (`:378`, `:449`, `:513`, `:667`, `:771`), so a subway generation can be built today only from the promoted file. The builder takes the path, so it reads the stage before anything is promoted, and the monitor stops reassigning the module constant to parse a download (`backend/scripts/contract_monitor.py:1681-1682`). In a refresh the subway builder refuses the candidate, rather than building a generation, when `load_subway_stations` returns `{}` (`:453-455`) or, for a `shapes.txt` the gate passed, `load_subway_route_shapes` returns `[]` (`:543-545`) (3.3; 5.1 item 39). **Amended 2026-12-22, Step 4a's rulings, item 52:** the five take the path; the refusal is a refresh's rule and 4b's (item 45). |
+| `backend/railroad_static.py`, `backend/path_static.py`, `backend/ferry_static.py` | Builders over today's inline parses (`railroad_static.py:546`, `path_static.py:535`, `ferry_static.py:450`) and the warmups' inline derives (`backend/warmups.py:252-273`, `:309-325`, `:360-371`). One generation per railroad system, so LIRR and Metro-North swap and retry apart (Step 4). `railroad_static` and `path_static` are not kept (3.1; Q14). The ferry generation keeps its trips and routes tables, because the ferry decoder joins them on every poll (`backend/feeds/ferry.py:111`, `:406-407`). **Amended 2026-12-22, Step 4a's rulings, items 44 and 49:** built; the two systems swap apart from 4b, and until then a load assigns both and fails whole where a build raises. |
 | `backend/static_shared.py` | `_stream_to_file` (`:526`) sends no conditional header (`:537-538`). The refresh's transfer sends `If-None-Match` and `If-Modified-Since` from the live generation's identity, reports `unchanged` on a 304, and on a 200 compares the body's `content` with the live generation's before anything is built (3.2). A changed body runs `staged_fetch`'s gates as a cold start does (`:645`, `:649`), and, in a refresh, where a generation is held, two refusals a cold start does not make: bytes after the archive's end (Q13), and for NJ Transit a candidate that schedules no service on today's Eastern date while the live generation does (Q12 (a)), for which today's guard has no check (`backend/njt_static.py:669-679`) (Amended 2026-11-28, Q12 and Q13), with `cache_serves` meaning what 3.3 proposes, that the live generation's decorative member draws: replacing mode (`:647-664`) in the ordinary case, and the cold-start rule (`:598-605`) when the live generation was itself promoted without its lines or there is none, as for a component that failed at the cold start (3.2; 5.1 item 22). |
 | `backend/bus_static.py` | Route files are replaced one at a time inside the directory requests read (`:169-176`, `:312-325`), and a route a newer publication drops keeps its old file, since the build sweeps only `*.part` (`:225-226`). One directory per generation instead, written whole and then named by the reference (3.1). One borough's change rebuilds all six into a new whole directory, and a bus refresh in which any borough fails is `failed`, the live directory kept whole (3.1; Amended 2026-11-28, Q23). |
 
@@ -3186,12 +3186,12 @@ would drop a system until the next deploy".
 
 - **The initial values become one map.** The per-field initial values of every group
   (`backend/main.py:209-278`) give way to `app.state.static = {}`; until an archive's first
-  generation is assigned a reader finds no entry and answers as `loading` does today.
+  generation is assigned a reader finds no entry and answers as `loading` does today. **Amended 2026-12-22, Step 4a's rulings:** built for every archive but the bus index.
 - **The warmups become each archive's first check.** The five warmups
   (`backend/warmups.py:157-475`) build and assign the first generation as they load today,
   set `ready`, and then, where each `return`s now (`:199`, `:275`, `:327`, `:373`, `:475`),
   hand the archive to the refresh worker of 3.2, its next check at its timer (Q2: hourly, jittered 0.9 to 1.1, for a public archive; every 6 hours for NJ Transit), at once where the warmup served the archive from a cache (Q10, with Step 4), or, for NJ Transit, at the evidence (Step 2) (Amended 2026-11-28, Q2 and Q10). The four status strings keep their meanings (`:43-74`, `backend/main.py:274-278`). Three are now derived from whether a generation is held (3.1), and `not-configured` stays the cold start's terminal state, set at `:405-412` where the warmup returns without handing the archive on; a refresh never moves a `ready` group back to `loading` or
-  `failed`, because a refused or failed refresh leaves the live generation serving (3.3).
+  `failed`, because a refused or failed refresh leaves the live generation serving (3.3). **Amended 2026-12-22, Step 4a's rulings, item 49:** 4a builds and assigns, and hands nothing on: until 4b these four warmups still run once and return.
 - **One refresh at a time.** The refresh worker is one task with one queue for every archive and the bus index, and it awaits each build to its end before it starts another (3.2, 3.10). The cold start keeps its five warmups and the bus build
   running together (`backend/main.py:343-357`), since it builds the first set; the worker
   starts no build until each warmup has returned or ended its first attempt and the bus build has
@@ -3200,7 +3200,7 @@ would drop a system until the next deploy".
 - **Deadlines, and what a cut records.** The cold start's warmups keep `STATIC_ATTEMPT_DEADLINE_S`, 300 s (`backend/main.py:197`). A refresh check does not put it around its build, since a thread cannot be stopped (3.1): its transfer keeps `DOWNLOAD_DEADLINE_S`, 120 s (`backend/static_shared.py:523`). Today a deadline that expires inside `staged_fetch` arrives as `CancelledError`, which skips `_record` (`backend/static_shared.py:665-670`); an outer 0.05 s deadline left no entry at all (`v8_probe.py` part C, run for this design on 2026-11-28). The worker records each check's outcome itself, so a cut transfer is a `failed` with its reason, as 3.3 requires of every failure.
 - **Per-component retry (Step 4).** The railroad warmup reaches `ready` when any system has
   stops (`backend/warmups.py:226`) and never retries a `None` system; the bus index builds
-  once (`backend/main.py:357`, `backend/bus_static.py:262-309`). Each railroad system and each bus borough becomes its own entry in the refresh worker's queue, checked on the failure rungs, 15, 30, 60 and then 300 s, jittered 0.9 to 1.1, until it holds a generation, and then on its timer (3.2; Amended 2026-11-28, Q20), so a failed component retries while the others serve (F06's remedy, audit-2026-09-05.md:204).
+  once (`backend/main.py:357`, `backend/bus_static.py:262-309`). Each railroad system and each bus borough becomes its own entry in the refresh worker's queue, checked on the failure rungs, 15, 30, 60 and then 300 s, jittered 0.9 to 1.1, until it holds a generation, and then on its timer (3.2; Amended 2026-11-28, Q20), so a failed component retries while the others serve (F06's remedy, audit-2026-09-05.md:204). **Amended 2026-12-22, Step 4a's rulings, item 41:** 4b's.
 - **Shutdown.** `backend/main.py:359-388` cancels and awaits the refresh worker as it does the warmups now.
 
 **Asserted today that this makes false:** `backend/models.py:1334-1335`, "this process loads
@@ -3220,6 +3220,8 @@ generation only (3.1). Today:
 | `_refresh_railroads` | `railroad_stops` (`pollers.py:727`), both systems, held across the gather (`backend/feeds/railroad.py:1304`) | the two systems' generations, each taken once |
 | `_refresh_path` | `path_stops` before the fetch (`pollers.py:873`) and `path_station_order` after it (`:933`) | one generation for both, so the decode and the matcher can no longer read two (the straddle, read from the code, not reproduced) |
 | `_refresh_ferry` | `ferry_static_status` and `ferry_static` (`pollers.py:978`, `:993`), its tables taken at `backend/feeds/ferry.py:406-407` | the ferry generation, taken once |
+
+**Amended 2026-12-22, Step 4a's rulings, items 50 and 51:** built as the table and the paragraph below say, for the four systems' polls. What each poll writes is tied to its generation once per archive (`rows_generations`), not product by product, because every product of one poll is written in one block.
 
 **Live state carries the generation it was decoded under.** A swap held at the NJ Transit
 poll's await today left 100 of 144 boards naming another station and 50 of 60 trains carrying a
@@ -3325,7 +3327,7 @@ rules for that field (`backend/models.py:1015-1016`):
 | Field | What it says | Nearest thing today |
 | --- | --- | --- |
 | `generation` | the identity of 3.1: archive, sha256, `content`, size, `etag` and `last_modified` when the publisher sent them, `feed_version`, the service span, `degraded_members`, `trailing_bytes` (Amended 2026-11-28, Q13), `built_at` and `promoted_at`, and for the bus index `boroughs`, each borough's own identity | nothing: no hash, header, size or span is recorded anywhere in app code (a `grep -i` of `backend/*.py`, `backend/routes/*.py` and `backend/feeds/*.py` for validators, hashes and `feed_info`, run for this design on 2026-11-28) |
-| `last_promoted_at`, redefined | the instant of the reference assignment, equal to `generation.promoted_at` | the instant of the rename (`backend/static_shared.py:483`, called at `:693`), at least 894.6 ms ahead of the subway's assignment in one cold run on this machine (`verify_runtime.py`, stamped at the promotion itself) and at least 9.176 s ahead of LIRR's in production (its stamp 08:00:46.056 against Metro-North's 08:00:55.232 UTC on 2026-11-28, both read from `/api/status`; the railroad warmup assigns both systems only after both promote) |
+| `last_promoted_at`, redefined | the instant of the reference assignment, equal to `generation.promoted_at` | the instant of the rename (`backend/static_shared.py:483`, called at `:693`), at least 894.6 ms ahead of the subway's assignment in one cold run on this machine (`verify_runtime.py`, stamped at the promotion itself) and at least 9.176 s ahead of LIRR's in production (its stamp 08:00:46.056 against Metro-North's 08:00:55.232 UTC on 2026-11-28, both read from `/api/status`; the railroad warmup assigns both systems only after both promote). **Amended 2026-12-22, Step 4a's rulings, item 42(a):** so for all six since 4a |
 | `last_checked_at`, `next_check_at` | when the last check ended, and when the timer or the rung next falls due, as 3.5 has it, a validity crossing able to start a check before it (Amended 2026-12-06, Step 1's rulings, item 2: the instant the check ended, as 3.5 has it; Amended 2026-12-07, Claude's pass on PR #163, decision (b): this row read "when the next will") | nothing |
 | `last_check` | `unchanged`, `promoted`, `refused`, `failed`, `deferred` or `held_back` (3.2; Q18, Q21); `deferred` has two cases only, both NJ Transit's, no token to borrow and a borrowed token refused, and `held_back` is a check Q21's interlock held back, "the trains are not on this publication yet" (Amended 2026-11-28, Q6, Q18 and Q21) | nothing |
 | `held_back_since` | for NJ Transit, when Q21's interlock first held back the candidate `held_back_content` names, kept across holds of that `content` and taken anew for another; cleared with `held_back_content` by a `refused` check of another `content` (Amended 2026-11-28, fourth ruling, Q21); null when no hold is current, as on every other archive (3.5; Amended 2026-11-28, second ruling, Q21) | nothing |
@@ -3441,7 +3443,7 @@ with a deploy (6.3's choices).
 
 - `test_status_static_archives_is_empty_before_any_download`
   (`backend/tests/test_static_shared.py:1482-1489`) asserts `static_archives == {}` after a
-  boot with a warm cache. Under 3.5 every held generation publishes an entry.
+  boot with a warm cache. Under 3.5 every held generation publishes an entry. **Amended 2026-12-22, Step 4a's rulings, item 42(b):** Step 1 had already moved this test to a boot that holds nothing, which still answers `{}`, so 4a leaves it as it stands, and `backend/tests/test_static_generations.py` pins the warm cache's five entries.
 - `test_njt_static_warmup_loading_to_ready` (`backend/tests/test_api.py:5595`) asserts
   `app.state.njt_static["calendar_dates"]` (`:5609`) beside the comment "The full tables stay
   on app.state for 15b to consume without re-parsing" (`:5607-5608`), and the light-rail test
@@ -4055,7 +4057,7 @@ server behaviours on a local fake.
 
 ## 6. The order of the build
 
-Six steps, **NJ Transit first**, one branch each. Each states its acceptance in the auditors'
+Six steps, **NJ Transit first**, one branch each. **Amended 2026-12-22, Step 4a's rulings, item 41:** Step 4 departs from that and is three pull requests, 4a, 4b and 4c (6.4). Each states its acceptance in the auditors'
 terms, because those are the sentences the work will be judged against, and paraphrasing them
 loses the clause that is usually the hard one (PR #108's section 6). Steps 1 to 4 deploy. Steps
 0 and 5 touch only `backend/scripts/`, `backend/tests/` and `.github/`, which `railway.json`'s
@@ -5377,6 +5379,17 @@ Every gap known at merge, each with the branch that owes it and the case that is
 
 ### 6.4 Step 4: the other five archives and the bus index, with F06/A05's per-component retry
 
+**Amended 2026-12-22, Step 4a's rulings, item 41: three pull requests, not one.** What this section owes goes to them so:
+
+| | 4a, the state | 4b, the refresh | 4c, the stamps and the page |
+| --- | --- | --- | --- |
+| What it builds | 3.1's generations, builders, single assignment, reader rule and live-state rule for the five; Q14; Q22's rule; the subway builders' path | the conditional-GET timers and the validity trigger (3.2), the gates (3.3), Q10, the per-component retry (Q20), 5.1 item 39, the bus index's directory per generation (Q23) and `/api/bus-route/{route_id}`'s one generation, the refresh's status fields with "Open at the build" item 6, the monitor's and the README's words | 4.4's stamps and `?g=` on the other nine static endpoints and the four systems' envelopes and boards; `AlertFeed`'s other stamps (Q24) |
+| From 6.3's "Owed to Step 4" | none | "A publisher's validator is not the archive's identity" | every other item, and every row of 6.3's "Known gaps at merge" that names Step 4 |
+| Mutations below | 3, 6, 9 | 1, 2, 4, 5, 8, 10 | 7 |
+| Witnesses that flip | none: neither tally moves | F06, F07 | A06's remaining loaders |
+
+What follows is Step 4's as it was designed. 4a's record is at this section's end.
+
 **What it builds.** 4.1's generations for the subway, LIRR, Metro-North, PATH and the ferry,
 and the bus index's directory per generation; their conditional-GET timers (Q2) and, for each
 archive with a span, the validity trigger of 3.2; the
@@ -5435,7 +5448,7 @@ borough is rebuilt; and an unchanged public archive's check downloads 0 body byt
   arms 1d, 2 and 3 call `static_data.load_subway_route_shapes()` and
   `static_data.load_subway_stops()` with no path (`:1063`, `:1130`, `:1179`). Either those
   loaders keep their signatures beside the builder that takes a path, and the script is
-  unchanged, or this step passes the path in the script, with arms 2 and 3 still reproducing.
+  unchanged, or this step passes the path in the script, with arms 2 and 3 still reproducing. **Amended 2026-12-22, Step 4a's rulings, item 52:** the script passes the path, and arms 2 and 3 reproduce.
 - `backend/tests/test_static_generation.py`, a serialization case: two archives' checks fall due at once, each builder stubbed to record its entry and exit. It asserts the second builder enters after the first returns, and prints the most builds in flight at once, which one refresh at a time (3.10) holds to one.
 
 **Mutations:**
@@ -5446,12 +5459,12 @@ borough is rebuilt; and an unchanged public archive's check downloads 0 body byt
    whole body where it should download 0 bytes (in production 5,606,305 bytes, its
    `Content-Length`, read by `download.sh` on 2026-11-28).
 3. `_refresh_path` reading `path_station_order` from `app.state` after its await
-   (`backend/pollers.py:933`): the matcher reads another generation than the decode.
+   (`backend/pollers.py:933`): the matcher reads another generation than the decode. (4a: Amended 2026-12-22, Step 4a's rulings.)
 4. The bus build writing into the live directory, as `backend/bus_static.py:169-176` does: a
    request during a build reads a mixed route set.
 5. A second refresh worker started: two archives build at once, and the serialization case counts 2 builds in flight.
 6. A subway builder reading `static_data.SUBWAY_GTFS_ZIP` rather than its argument: the builder
-   test, given a path elsewhere, reads the wrong archive.
+   test, given a path elsewhere, reads the wrong archive. (4a: Amended 2026-12-22, Step 4a's rulings.)
 7. A stamp for an archive the page's tables never carried ignored: the second world's open page
    never draws Metro-North's stations.
 8. A lenient loader's empty result promoted: with a fault injected inside `load_subway_stations`
@@ -5459,7 +5472,7 @@ borough is rebuilt; and an unchanged public archive's check downloads 0 body byt
    should read `refused`.
 9. A failed subway group's retained trains kept across a swap: the test finds trains of the old
    generation in an envelope stamped with the new one, where the answer is 0 (Amended 2026-11-28,
-   Q22).
+   Q22). (4a, judged by the rows' generation, since no envelope carries a stamp for these archives yet: Amended 2026-12-22, Step 4a's rulings.)
 10. A bus refresh with a failed borough promoted: the new directory lacks that borough's routes,
    where the check should read `failed` and the live directory stay whole (Amended 2026-11-28,
    Q23).
@@ -5468,6 +5481,123 @@ borough is rebuilt; and an unchanged public archive's check downloads 0 body byt
 number; `static_archives` read for all six archives and the bus index, each `last_check`
 a good check at its period, `unchanged` or `promoted`, or for NJ Transit `held_back` (Amended 2026-11-28, second ruling, Q21); and read-only GETs of the nine static endpoints that
 gain their stamps here, whose stamp headers match `static_archives`' identities.
+
+**Amended 2026-12-23 (`claude/release2-step4a-generations`, deploys on its merge): Step 4a built, as Open at the build items 41 to 57 rule it.** Forked from `main` at `cb1b8d8`. The record, in 6.3's form.
+
+#### Step 4a: what was built
+
+**The backend.**
+
+- `backend/static_generations.py` (new): where the five generations are read, where they are assigned, the statuses derived from them, the rows' generations, and the five entries of `static_archives` (items 44, 47, 48, 50, 51 and 42 (a) and (b)).
+- `backend/static_shared.py`: `build_generation`, the one builder's body every archive calls (items 45 and 46), `publication_facts` for the version and the span, `build_off_the_loop`, which runs a build in a worker thread and awaits its end, and `GenerationBuildError`, so a derivation's fault never reads as the archive's and never discards its cache.
+- `backend/static_data.py`, `railroad_static.py`, `path_static.py`, `ferry_static.py`: `SubwayGeneration`, `RailroadGeneration`, `PathGeneration` and `FerryGeneration`, each with its `generation_from_parse` and its builder. The five subway loaders take the archive (item 52).
+- `backend/warmups.py`: each of the four builds, assigns and returns; a raise in a build is inside the `try` (items 42 (c) and 49).
+- `backend/pollers.py`: the four polls take their generation before the first await (item 50), and name, drop or keep their live state by the rows' generation (item 51).
+- `backend/routes/subway.py`, `railroad.py`, `path.py`, `ferry.py`, `status.py`: one generation per request, the boards from the rows' generation, the derived statuses.
+- `backend/static_refresh.py`: `cold_start_settled` alone, which reads the derived status.
+- `backend/main.py`: the lifespan seeds the map, the four records and no table. `backend/scripts/contract_monitor.py`: item 52's one call site. `backend/models.py`: comments.
+
+**The tests.**
+
+- `backend/tests/test_static_answers_pin.py`: 4 tests, item 43's pin, the branch's first commit.
+- `backend/tests/test_static_builders.py` (58 tests), `test_static_generations.py` (41), `test_static_live_state.py` (33) and `test_static_stability.py` (1, its literals from the same script on `cb1b8d8`'s code).
+- `backend/tests/held_generations.py`: item 53's helper. `backend/tests/conftest.py`: a fixture that puts the shared app's static state back after each test. It clears, and seeds nothing.
+- `tests/contract/test_contract_api.py`: item 54's four assertions.
+
+#### Step 4a: the gates, at the fork point and on each commit
+
+Every tier was run locally under `CI=1`, on a four-core Linux container, CPython 3.12.3.
+
+| Gate | `cb1b8d8` | `b848573` (the pin) | `9ca79ab` (the builders) | `e7aabec` (the switch) | `df6347d` (a test's clock) | `50c55ae` (the live-state rule) | `f788b94` (F13's stand-ins) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ruff, ruff format, contract lint, mypy (31 files; 32 from `e7aabec`) | clean | clean | clean | clean | clean | clean | clean |
+| pytest | 3543 | 3547 | 3605 | 3645 (below) | 3645 | 3680 | 3680 |
+| node | 459 | 459 | 459 | 459 | CI's job passed | 459 | 459 |
+| 2026-09-05 harness | `15 passed: 4 VERIFIED, 2 PARTLY, 0 REFUTED, 8 FIXED, 1 MEASURED` | the same | the same | the same | CI's job passed | the same | the same |
+| 2026-10-12 harness | `13 passed: 5 VERIFIED, 1 PARTLY, 0 REFUTED, 7 FIXED` | the same | the same | the same, by item 56's rule | CI's job passed | the same | the same |
+| e2e | 445 | 445 | 445 | 445 | CI's job passed | 445 | 445 |
+| contract API | 48 | 48 | 48 | 48 | CI's job passed | 48 | 48 |
+| contract browser | 6 | 6 | 6 | 6 | CI's job passed | 6 | 6 |
+
+- `9ca79ab`'s pytest, contract and browser counts were taken on a tree that differed from it in F06's harness alone.
+- `e7aabec`'s pytest, node, mypy, harness and browser results were taken before the four assertions of item 54 were folded into it by an amend, as item 57 says; ruff, ruff format and the contract API tier were run on it again. The 2026-10-12 harness failed there on A09's check 1d.1 alone, and the script alone then passed (0.35x, then 0.12x and 0.20x).
+- **`e7aabec` fails one test on any run after 2026-12-23 04:26:40 UTC**, and CI's run on it did (3644 passed, 1 failed): `test_static_generations.py` held a clock that the real one overtook, so the archives it wrote read as written in the future. `df6347d` holds that clock an hour ahead of the real one, and no assertion moved. On `df6347d`, which changed that one test module, pytest, ruff, ruff format and mypy were run here, and CI's six jobs passed on it (run 51248576342), as they did on `50c55ae` (run 51252124413).
+
+#### Step 4a: the pin and the differential
+
+- **The pin** passes on `cb1b8d8`'s application code and on every commit since, its literals as first committed: 4 worlds, the eight static tables, the four systems' envelopes and a board each.
+- **The differential** (outside the repository). Both trees in processes of their own over a copy each of one data directory, against one contract-tier simulator with every feed frozen, in six worlds: ready, held from a warm cache, still loading, every archive failed, Metro-North's failed, and one subway group failing after a good poll. Every GET route, and every listed station's board in all six systems, compared by status, by headers less `Date`, and by body, less the fields that carry a clock: `served_at`, `fresh_at`, `fetched_at`, `age_s`, `feed_age_s`, `mtime`, `retained_since`, `last_checked_at`, `next_check_at`, `built_at`, `last_good_at`, `oldest_observation_age_s`, `last_build_memory` (a memory reading), NJ Transit's placed coordinates, which follow the server's clock at the poll, and PATH's random epoch. Of `last_promoted_at` and `promoted_at` only whether each is null was compared. 2,020 responses.
+  - `cb1b8d8` against itself: 3 differences in the first run and all of one kind: three PATH identities' serial numbers one apart in one world, which follow how many polls each process had made. No other field differed, which is what shows the list above to be complete.
+  - `cb1b8d8` against `50c55ae`: 19 differences, all on `/api/status`. 14 are the five entries' `generation`, null at the fork point, in the ready, Metro-North-failed and group-failing worlds (item 42 (a)); 5 are the warm cache's five entries, absent at the fork point (item 42 (b)). Nothing else differed.
+
+#### Step 4a: the witnesses
+
+Fifteen scripts were repaired in setup, no check, count or `DISPOSITION` line changed, and each run on both trees and its output compared.
+
+| Script | What differs in its output, `cb1b8d8` against the tip |
+| --- | --- |
+| `a02_unreadable_trips_promoted` | eight lines' label: "/api/status static_archives.subway:" is "static_shared.archive_status() subway:" (item 55) |
+| `f02`, `f03`, `a03` | nothing |
+| `f01`, `a06_njt_refresh_evidence`, `a10`, `a11`, `f10` | the order a set prints in, a temporary directory's name, or a clock's reading |
+| `f06` | two durations. Still VERIFIED |
+| `f07` | line numbers, ports, poll counts and timings. Still PARTLY, its five arms reproducing |
+| `f08` | the sha256 of archives the script builds, which carry the moment they were built and differ between two runs of one tree |
+| `f09` | line numbers |
+| `f13` | its count of tracked files (289, then 296) and line numbers |
+| `a09` | timings and ratios. Arm 1 closed, arms 2 and 3 standing |
+
+- **The paired runs found one repair that was wrong.** F13's stand-ins for the railroads', PATH's and the ferry's loaders took no argument where the loaders now take their builder, so at `50c55ae` those three warmups failed on the call and not on a load of nothing. The script's checks passed all the same. `f788b94` gives them the loaders' form.
+
+#### Step 4a: what holds the loop, and A09's check 1d.1
+
+Item 56's list for the subway warmup, read off both trees:
+
+| | On the event loop | In a worker thread |
+| --- | --- | --- |
+| `cb1b8d8` | the transfer's writes; `_parse_stops` at the end of `load_subway_stops`; `load_subway_stations`; `load_subway_station_complexes`; five assignments | the cached check, the decorative check and the staged gates; `load_subway_route_shapes`; `load_subway_station_routes` |
+| the tip | the transfer's writes; the same `_parse_stops`; one assignment | the same checks and gates; the whole build: the read, both hashes, all five loaders, the version and the span, and the decorative gate where the lines are missing |
+
+No parse, hash or table build moved onto the loop. The stations' and the complexes' moved off it. The build asks the decorative gate only where the layer it guards is missing, because asking always read `shapes.txt` a second time and lengthened the stall this check measures.
+
+The paired sample item 56 asks for is taken at the final tip and recorded by the commit that closes the review round.
+
+#### Step 4a: the mutations
+
+Each mutant in a scratch copy of its own, never in the live tree, the runner outside the repository and outside any directory a review agent is given. A pytest killer runs with `-x`, so the test named is the first to fail. A copy with no change passes the same tests.
+
+The table is recorded by the commit that closes the review round, from a run on the code as it then stands.
+
+#### Step 4a: the review round
+
+Recorded by the commit that closes it.
+
+#### Step 4a: choices made where the prompt is silent, each named so it can be rejected by name
+
+1. **The module layout.** The builders' common body is in `static_shared.py`, each archive's generation and builder in that archive's module, and everything that touches `app.state` in `static_generations.py`. `static_refresh.py`'s worker is not generalised.
+2. **One map for the rows' generations.** `app.state.rows_generations`, by archive, for the five; NJ Transit keeps `njt_rows_generation`.
+3. **The four stored strings stay, as the warmups' own record.** The transition log reads them, and `static_status` reads only a stored `failed`, for a group that holds nothing. `backend/scripts/measure_subway_validation.py`, which this branch may not edit, reads the subway's.
+4. **A build's own fault has a name of its own.** `GenerationBuildError` never reads as an unreadable archive, so a derivation that raises does not delete a good cache.
+5. **The decorative gate is asked only where its layer is missing**, for the reason above. What the entry says is the same.
+6. **A deadline that expires during a build is delivered when the build ends.** A worker thread cannot be stopped, so the retry waits for it and no two builds of one archive run together. At `cb1b8d8` the retry began beside the abandoned thread.
+7. **A state no lifespan has seeded reads `loading`** on `/api/status`, where `cb1b8d8` answered null. Production seeds before it serves, so only a test's bare state can show it.
+8. **No rows held is not another generation.** A system's first decoded poll drops nothing. A failed railroad whose rows the retention cap has all taken holds no rows' generation, so its board is named from the live one.
+9. **PATH's new epoch is drawn as the lifespan draws the first, and drawn again if it repeats the old one**, so no identity can carry over a swap by chance.
+10. **At a swap the subway's retention clock keeps running, though the rows are dropped.** `retained_since` says since when a group has been failing, and a swap does not change that.
+11. **Each witness repair rode the commit that needed it**, since every commit holds both tallies. The prompt's list put them in a commit of their own.
+
+#### Step 4a: known gaps at merge
+
+| Gap | Owed by | First test |
+| --- | --- | --- |
+| **No archive but NJ Transit is checked, replaced or retried.** F07's five arms and F06 reproduce as on `main` | 4b | `f07_static_never_refreshes.py` and `f06_partial_startup_no_recovery.py`, which flip |
+| **The reader rule and the live-state rule for the five are driven only by generations assigned by hand.** Production assigns each once per process | 4b | `test_static_live_state.py`'s cases, with the second generation assigned by the refresh |
+| **`etag` and `last_modified` are null on the five identities** | 4b, with the conditional GET | a download whose publisher sends both: the identity names them |
+| **The builder reads the live cache file**, since these five have no staged download that outlives their gates | 4b | a refused refresh leaves the cache file's bytes and the generation both as they were |
+| **A lenient subway loader's empty result is still promoted at a cold start** (5.1 item 39 is a refresh's rule) | 4b | mutation 4's: a build whose route shapes come back empty while lines are held |
+| **The bus index is untouched**, and `/api/bus-route/{route_id}` still reads its status before an await and its partial flag after it | 4b | a rebuild assigned while the route's request is held at that await |
+| **No stamp is served for the five**, so nothing tells a page which generation its rows were decoded under. Between 4b's merge and 4c's an open tab does not follow a swap of theirs (item 41) | 4c | `reload.spec.js` R1 for those systems against the real server |
+| **Four waits of the contract tier say a generation is held where they mean a download was promoted** (item 54): `tests/contract/test_contract_api.py:561`, `:608`, `:727` and `:1236`, and two asserts, `:597` and `:1221`. Each claim is carried by what follows it: `:565` and the cache's mtime at `:569`; the lines at `:612-613` and the empty `degraded_members` at `:614`; `:732-738`; `:1241-1243`; and the two asserts are cold starts with no cache, where what is held can only be the download's | 4b, which has a start serve its cache before its first check (Q10), from when a wait on the field passes before the download is decided | those four, rewritten as Step 1 rewrote NJ Transit's (`:1082` and `:1156`) |
+| **A09's check 1d.1 fails on some runs of any tree on a two-core or four-core machine** (item 56) | a tests-only branch | the check restated so it holds there, over the paired sample's twenty runs |
 
 ### 6.5 Step 5: the monitor's held-versus-upstream check for every archive
 
@@ -6652,3 +6782,40 @@ would; Step 1's prompt takes it as its first input (Amended 2026-11-28, fourth r
 
 40. **How old the read may be at the merge (Amended 2026-12-17 (`claude/release2-step3-close-out`), from PR #168's merge).** 4.10's read before a deploy and the README's runbook give five conditions and place the read before the merge, but say neither how long before it the read is taken nor how long it holds. PR #168's read was taken 3 h 56 min 32 s before the merge commit (arithmetic), and at the merge the check it had read was 7 h 13 min 55 s old (arithmetic), past the third condition's six hours, and the check due between them, at 12:56:17 UTC (07:56:17 Eastern) on 2026-12-16, was never read (6.3's record; the ledger's record of the merge). Settled in: Step 3's close-out. The test: none owed; it is a rule for the operator.
     **Ruled (Amended 2026-12-17 (`claude/release2-step3-close-out`), Claude's ruling, Ben's acceptance):** the read is the merge's own. It is taken in the minutes before the merge, and taken again if `static_archives.njt.next_check_at`, as the read gave it, has passed before the merge: a check the read did not see can have started a hold or promoted a publication that the read's values do not show. Written into the README's runbook as a paragraph of its own, after the paragraph that begins "Otherwise wait:".
+
+**Amended 2026-12-22 (Step 4a's rulings):** items 41 to 57 are Step 4a's, the questions the design left open for the state of the other five archives, with Claude's rulings of 2026-12-22 (Eastern), which `claude/release2-step4a-generations` built. Items 41 to 53 came with the build's prompt. Items 54 to 57 came the same day, when the build stopped because ruling 42(a) and the prompt's own gate could not both hold for four assertions of the contract tier. 3.1, 4.1, 4.2, 4.3, 4.5, 4.8 and 6.4 carry the sentences they change, each marked with the date.
+
+41. **How many pull requests Step 4 is (Amended 2026-12-22, Step 4a's rulings).** Section 6 says "one branch each", and by Claude's estimate Step 4 is two to three times the size of any earlier step. Settled in: Step 4a. The test: none owed; it is the order of the build.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings; Claude's recommendation, Ben's agreement):** three, each deployed and watched alone. **4a, the state:** 3.1 for the five archives, which is the generations, the pure builders, the single assignment, the reader rule and the live-state rule, with Q14, Q22's rule and the subway builders taking a path. **4b, the refresh:** 3.2's timers and validity trigger and 3.3's gates for the five, the conditional GET, Q10, the per-component retry (4.2, Q20), 5.1 item 39, the bus index's directory per generation with Q23 and `/api/bus-route/{route_id}`'s one generation, the refresh's status fields with item 6 of this list, the monitor's and the README's words, and the item "A publisher's validator is not the archive's identity" of 6.3's "Owed to Step 4". **4c, the stamps and the page:** 4.4's stamps and `?g=` on the other nine static endpoints and on the four systems' envelopes and boards, `AlertFeed`'s other stamps (Q24), every other item of "Owed to Step 4", and every row of 6.3's "Known gaps at merge" that names Step 4. Each has its own pass, read before the merge, deploy and watch. 6.4's mutations fall as: 3, 6 and 9 to 4a; 1, 2, 4, 5, 8 and 10 to 4b; 7 to 4c. F06's and F07's witnesses flip at 4b and A06's remaining loaders at 4c, so neither tally moves at 4a. One gap is accepted with the split: between 4b's merge and 4c's an open tab does not follow a swap of those five systems until it is reloaded, and a reload within the hour can take the replaced table from the HTTP cache, as was true of NJ Transit between Step 1 and Step 3.
+42. **What 4a may change that anyone can see (Amended 2026-12-22, Step 4a's rulings).** 3.1 redefines what `/api/status` says of an archive, and says nothing of what else may move with it. Settled in: Step 4a. The test: `backend/tests/test_static_answers_pin.py` for what may not move, `backend/tests/test_static_generations.py` for the three exceptions, and the differential (6.4's record).
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** nothing, with three exceptions. For the same archive bytes and the same upstream bytes every one of the 26 GET routes answers status for status, header for header and body for body as `cb1b8d8` does, in every state: loading, ready, failed, a railroad system absent, a feed group failing. The exceptions: (a) on `/api/status`, `static_archives.subway`, `.railroad_LIRR`, `.railroad_MNR`, `.path` and `.ferry` carry `generation`, the identity of the generation readers hold, where they answered null; their `last_promoted_at` is the instant of the assignment and equals `generation.promoted_at`, where it was the instant of the file's rename; and their `degraded_members` is the generation's. (b) An archive held from a warm cache with no download publishes its entry, where it published none (4.8). (c) A builder that raises assigns nothing, the group reads `failed` and the warmup retries on its rungs, as NJ Transit's has since Step 1, where the railroads', PATH's and the ferry's ran between the assignments and outside the `try`, so a raise left the task dead, the status `loading` for good and the fields part assigned (2.4.9). The refresh's own fields on those five entries stay null until 4b.
+43. **How "nothing changed" is proved (Amended 2026-12-22, Step 4a's rulings).** No existing test compares an answer's bytes across the change. Settled in: Step 4a. The test: `backend/tests/test_static_answers_pin.py`, and the differential.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** in two halves. The pin is the branch's first commit, green on `cb1b8d8`'s application code: it boots the real app through its real warmups over archives the test builds and fixed feed bodies, and holds as literals the sha256 of the bytes of the eight static tables and of each of the four systems' envelope and one board, the clock held, in four worlds: ready, still loading, Metro-North's archive failing at boot, and one subway feed group failing after a good poll. It names no field the branch removes, so it needs no edit when they go, and its literals are never regenerated on the branch. The differential is outside the repository: both trees booted side by side over copies of one data directory and the contract tier's simulator, every GET route and board compared.
+44. **The keys and what each holds (Amended 2026-12-22, Step 4a's rulings).** 3.1's table names the fields and not what a system with no tables holds. Settled in: Step 4a. The test: `test_static_generations.py`, the names no app code reads and what each warmup assigns; `test_static_builders.py`, each generation's tables.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** `app.state.static` gains `subway`, `railroad_LIRR`, `railroad_MNR`, `path` and `ferry` beside `njt`, each one frozen object with 3.1's fields for that archive and its `ArchiveIdentity`, and nothing no reader reads. The ferry's keeps the `trips` and `routes` tables its decode joins. `railroad_static`, `path_static` and the rest of `ferry_static` are dropped (Q14). A railroad system the loader returned `None` for holds no generation; one it returned tables for holds one built from them, empty tables included, so each endpoint answers as before. The bus index is not touched.
+45. **What the builder reads, and where the gates stay (Amended 2026-12-22, Step 4a's rulings).** 3.1's builder reads the staged download, which does not exist for these five until 4b. Settled in: Step 4a. The test: `test_static_builders.py`, each builder given a path that is not its module's cache, with no app and no socket, and a file replaced between two reads.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** one pure function per archive in the shape of 3.1's `build(archive, path, *, now)`. It reads the file at `path` once, and the identity and every table come from those same bytes; it writes no `app.state`, opens no socket, reads no module-path constant and takes the clock as an argument; it runs in a worker thread and is awaited to its end. The download and its gates stay ahead of the build, and the lenient rules stay as they are: a lenient subway loader's empty result is still promoted at a cold start (5.1 item 39 is a refresh's rule, 4b's), and a railroad system's download or parse failure yields no generation for it without failing the other, while an environment fault is still raised.
+46. **What the identity can say before 4b (Amended 2026-12-22, Step 4a's rulings).** 3.1's identity has fields the download path does not supply yet. Settled in: Step 4a. The test: `test_static_builders.py`, each identity against literals computed outside the builder, and archives whose `feed_info.txt` or calendars are absent or unreadable.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** `sha256`, `content` and `size` are of the bytes the tables were built from. `etag` and `last_modified` are null, because the download path keeps no validator until 4b. `feed_version`, `service_from` and `service_through` are read for identity and are never a gate: where the archive lacks them, or reading them faults, they are null and the build goes on. `degraded_members` is what the builder found in the file it read, and for the same file equals what `cb1b8d8` publishes. `trailing_bytes` is recorded and promoted, as a cold start does for NJ Transit.
+47. **The assignment of two archives at once, and the wake (Amended 2026-12-22, Step 4a's rulings).** 3.1's single assignment is one archive's, and the railroad warmup loads two; and 3.1's "the poll loop's sleep ends early" does not say whether a first assignment is a swap. Settled in: Step 4a. The test: `test_static_generations.py`, both railroads in one statement, and the wake at a replacement and not at a first.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** one function assigns, in one statement, with `promoted_at` the wall-clock instant of it, and nothing is assigned beside it. The two railroad systems' generations of one load are assigned in one synchronous block with no await between. A first assignment does not end the poll loop's sleep, as at `cb1b8d8`, where those systems' first rows arrive on the next cycle; one that replaces a held generation does. NJ Transit's `assign_njt`, its check, its worker, the interlock, the witnesses and the triggers do not change.
+48. **What each status is derived from (Amended 2026-12-22, Step 4a's rulings).** 3.1 derives the strings and does not say so for a group of two archives, nor for what waits on them. Settled in: Step 4a. The test: `test_static_generations.py`, every state of every group, and `cold_start_settled`.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** a group reads `ready` exactly when a generation is held (for the railroads, when either system's is), else `failed` where the cold start's last attempt failed, else `loading`. `/api/status`, `/healthz`, the static endpoints, the polls and `static_refresh.cold_start_settled` all read the derived value, and no reader reads a stored `ready`. `cold_start_settled` turns true exactly when it did, because NJ Transit's refresh waits on it (Q25). The warmups' transition log lines stay.
+49. **What a build that raises costs (Amended 2026-12-22, Step 4a's rulings).** 4.2 makes the warmups each archive's first check, which hands the archive to a worker 4a does not build. Settled in: Step 4a. The test: `test_static_generations.py`, a raise in each archive's build; the F06 and F07 witnesses.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** the warmups still run once: each builds its first generation, assigns it and returns. No worker checks these five, no timer runs, and a railroad system that failed at the cold start is not retried while the other holds a generation, so F06 and F07's five arms reproduce exactly as before. Where a build raises the whole attempt fails (for the railroads, both systems of it), nothing is assigned, and the rungs retry it.
+50. **Where each reader takes its generation (Amended 2026-12-22, Step 4a's rulings).** 3.1's reader rule names the five polls and not the instant. Settled in: Step 4a. The test: `backend/tests/test_static_live_state.py`, one case per poll, held at its await.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** each poll takes its generation once, before its first await, and reads nothing static from `app.state` after it: the subway poll one generation, the railroad poll both systems' together before the fetch, PATH one for both the decode and the identity matcher, the ferry its decode's `trips` and `routes` from the one it took. Each request handler takes its generation once, at the top. A poll that awaits across a swap finishes, and names its rows, under the generation it took.
+51. **What "another generation" is, and what each system drops at it (Amended 2026-12-22, Step 4a's rulings).** 3.1's live-state table says what must not cross a swap and not how a poll knows one happened. Settled in: Step 4a. The test: `test_static_live_state.py`; and `backend/tests/test_static_stability.py`, eight polls under one generation with a feed failing on some, against literals taken from the same script on `cb1b8d8`'s code.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** each system's rows carry the generation they were decoded under, written in the same block as the rows and arrivals with no await between, as `njt_rows_generation` is; the railroads keep one per system. A board names its rows only from the rows' generation, never the newest, and from the live one where no rows are held. At the first poll under another generation the subway's and that railroad system's position anchors are dropped, `path_identity` starts a new epoch, and retained rows of another generation are never merged into the new one's envelope: a failed subway group's retained trains are dropped at the swap (Q22), while a failed railroad system's kept rows stay under the generation they were decoded under. "Another generation" is judged by the identity of the assigned object, as `_refresh_njt` judges it. Under one generation, however many polls run and whichever groups fail, retention, anchors, PATH's identities and the ferry's buckets behave exactly as at `cb1b8d8`.
+52. **How the subway loaders take their path (Amended 2026-12-22, Step 4a's rulings).** 3.1 and 4.1 have the builder take a path that five loaders read from a module constant, which the monitor reassigns. Settled in: Step 4a. The test: `test_static_builders.py`, the five loaders called with no path.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** the five loaders that open `static_data.SUBWAY_GTFS_ZIP` by module path take it as an argument, with no fallback to the constant, and `backend/scripts/contract_monitor.py` passes the path it already holds instead of reassigning the constant. That is the only change under `backend/scripts/`, and no monitor line, verdict, code or note changes.
+53. **How far an existing test or witness may move (Amended 2026-12-22, Step 4a's rulings).** Eleven test files and more witnesses set the fields 4a removes. Settled in: Step 4a. The test: none owed; the accounting is the PR body's, and 6.4's record's.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** setup only. A test or witness that set the old fields sets generations holding the same tables through one shared helper beside `backend/tests/njt_generations.py` (built as `backend/tests/held_generations.py`), and its assertions, literals and name are not edited. An existing test whose expectation changes is listed with the exception of item 42 it falls under; one that falls under none is a stop. A witness's checks, counts and `DISPOSITION` line stay verbatim, and each edited script's output is compared, fork point against tip.
+54. **The contract tier's reads of `last_promoted_at` (Amended 2026-12-22, Step 4a's rulings, after the build's stop).** The prompt had the contract tier pass with no edit to its files, and item 42(a) makes four of its assertions false: `entry["last_promoted_at"] is None` after a refused publication over a cached archive (`tests/contract/test_contract_api.py:484`, `:540`, `:615` and `:1238` at `cb1b8d8`). Settled in: Step 4a. The test: those four.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings; the conflict was Claude's):** each is rewritten in the form Step 1 gave NJ Transit's (`:1093-1101`): `entry["generation"]["sha256"]` equals the sha256 the test itself takes of the cache file's bytes as they stood before that launch, never a value the app reported, and then `entry["last_promoted_at"] == entry["generation"]["promoted_at"]`. Nothing else in `tests/contract/` changes. Six more lines keep their text and pass but now say a generation is held, not that a download was promoted: the waits at `:549`, `:596`, `:711` and `:1220`, and the asserts at `:585` and `:1205`. Each claim is carried by a line that follows it (6.4's record), and 4b rewrites the four waits, because from then a start serves its cache before its first check (Q10) and a wait on the field passes before the download is decided.
+55. **The witnesses' reads of the same field (Amended 2026-12-22, Step 4a's rulings, after the build's stop).** `a02_unreadable_trips_promoted.py` asked of `/api/status`'s `last_promoted_at` whether a download was promoted. Settled in: Step 4a. The test: that script, its output compared, fork point against tip.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** it reads the module record (`static_shared.archive_status()`), as A02b does since Step 1. Each check's text, the check count and the `DISPOSITION` line are verbatim; only where the value is read, and the label that names that place, change. Another witness the redefinition reaches is treated the same way.
+56. **A09's check 1d.1 on a two-core machine (Amended 2026-12-22, Step 4a's rulings, after the build's stop).** The check fails on `cb1b8d8`'s own tree, alone, on some runs, and it guards what 4a touches: how long the subway's build holds the loop. Settled in: Step 4a, but for the check's own words. The test: a paired sample, and the list of what runs where (6.4's record).
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** where the 2026-10-12 tally's only failed check is 1d.1, the script is run alone up to five times and the commit holds the tally on the first run that passes, every ratio recorded. At the final tip ten solo runs of each tree, alternating, with nothing else running, are recorded in full; they hold the merge only if the tip's median ratio is more than 1.5 times the fork point's, or the tip fails at least five of ten where the fork point fails at most two. No parse, hash or table build may move onto the loop. The check is not changed here: a tests-only branch is owed that restates it so it holds on a two-core machine.
+57. **An unpushed commit (Amended 2026-12-22, Step 4a's rulings, after the build's stop).** "No rebase and no force push" and "every commit is green" met in a commit that was not green and not pushed. Settled in: Step 4a. The test: none owed; it is a rule for the builder.
+    **Ruled (Amended 2026-12-22, Step 4a's rulings):** the rule protects what is on the remote. A commit that is not there may be amended; one that is never is, and a mistake in it is fixed by a new commit. The branch is pushed after each commit that is green, and the pull request opens at the end.

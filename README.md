@@ -53,8 +53,8 @@ so a click is served from memory without hitting the MTA. The endpoints involved
   refreshed each poll; the frontend ticks the countdowns down between polls.
 
 The LIRR and Metro-North get the same treatment, built during the railroad poll
-into a per-system in-memory index (`railroad_stops` and `railroad_arrivals`
-namespaces are independent, so the arrivals endpoint is keyed by system):
+into a per-system in-memory index (each system's stops and its `railroad_arrivals`
+are its own namespace, so the arrivals endpoint is keyed by system):
 
 - `GET /api/railroad-stops`: station markers `[{system, id, name, lat, lon}]`,
   static for the session; a system whose static GTFS did not load contributes
@@ -850,15 +850,15 @@ has a **fourth** state, `not-configured`, which is what a deployment without NJ
 Transit credentials reports: no credentials means no network attempt of any kind, so
 nothing is failing and nothing is retrying, and an operator reading `failed` would
 otherwise go looking for a broken upstream that does not exist. Beside those,
-`static_archives` reports each ARCHIVE downloaded in this process (`subway`,
+`static_archives` reports each ARCHIVE held or downloaded in this process (`subway`,
 `railroad_LIRR`, `railroad_MNR`, `path`, `ferry`, `njt`), and any whose cache the cached
-check found without its decorative member: when a download last passed validation and
-was promoted, why the last one was rejected, how many have been rejected since, and
-which decorative members the archive now serving lacks. NJ Transit's entry (`njt`) is
-there whenever a schedule is held, downloaded in this process or not, and since Release 2,
-Step 1 its `last_promoted_at` is the instant the schedule now serving was swapped in,
-`generation` names that schedule (its `sha256`, its `content` digest, its
-`service_through`), and its refresh's fields say what the last check did and when the
+check found without its decorative member: why the last download was rejected, how many
+have been rejected since, and which decorative members the archive now serving lacks. An
+entry is there whenever a schedule is held, downloaded in this process or not (NJ
+Transit's since Release 2, Step 1, the other five's since Step 4a): `last_promoted_at` is
+the instant the schedule now serving was swapped in, and `generation` names that schedule
+(its `sha256`, its `content` digest, its `service_through`). NJ Transit's entry (`njt`)
+also carries its refresh's fields, which say what the last check did and when the
 next is due (`last_checked_at`, `last_check`, `last_check_trigger`, `last_refresh_error`,
 `consecutive_failures`, `next_check_at`, `held_back_since`, `held_back_content`,
 `interlock_counts`, `last_build_memory`, and since Step 2 `last_good_at`, `refresh_failing`
@@ -866,7 +866,7 @@ and `held_unjudged_since`, the end of the first of an unbroken run of holds no d
 judge (Q21's bound promotes one timer period after it; null where the hold on record was
 judged or there is none: ruling O, Claude's sixth pass on PR #165)); the other archives carry
 those fields null
-until the design's Step 4. Beside it, `python_version` is the interpreter serving
+until the design's Step 4b. Beside it, `python_version` is the interpreter serving
 (`degraded_members`: the
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
 named at the promotion that took them degraded and at the cached check of a cache that

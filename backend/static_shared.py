@@ -41,7 +41,7 @@ import tempfile
 import time
 import zipfile
 import zlib
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
@@ -643,13 +643,18 @@ def publication_facts(raw: bytes) -> PublicationFacts:
     design's 3.1, and "Open at the build" item 46): what is absent or cannot be read is
     None, and the build goes on.
 
-    feed_version is feed_info.txt's. The span runs from the first to the last day the two
-    calendar members name: the start and end dates of calendar.txt's rows that run on some
-    weekday, and the days calendar_dates.txt adds. It is None at both ends when either
-    member is there and cannot be read, since half a span would be a wrong one stated as
-    fact, and when neither names a day. NJ Transit's is its own gate's (njt_static)."""
+    feed_version is feed_info.txt's. The span is 3.1's, read as NJ Transit's build reads its
+    own (njt_static.ServiceCalendar.first_day and service_span): service_from is the first
+    day some service runs, which for a weekly pattern is the first of its range on one of
+    its weekdays and not among its removals, and service_through the later of the last
+    pattern's end_date and the last day calendar_dates.txt adds. Every service_id counts
+    here, where NJ Transit's build counts those some trip uses.
+
+    It is None at both ends when either calendar member is there and cannot be read, since
+    half a span would be a wrong one stated as fact, and when neither names a day."""
     version: str | None = None
-    days: set[str] = set()
+    firsts: list[date] = []
+    lasts: list[date] = []
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             present = set(zf.namelist())
@@ -658,16 +663,25 @@ def publication_facts(raw: bytes) -> PublicationFacts:
                     version = parse_member(zf, "feed_info.txt", _parse_feed_version)
             except Exception:  # noqa: BLE001 - identity only: it names no version
                 version = None
-            for member, parse in (
-                ("calendar.txt", _parse_week_bounds),
-                ("calendar_dates.txt", _parse_added_days),
-            ):
-                if member in present:
-                    days |= parse_member(zf, member, parse)
+            patterns: list[_WeeklyPattern] = []
+            if "calendar.txt" in present:
+                patterns = parse_member(zf, "calendar.txt", _parse_weekly_patterns)
+            added: set[date] = set()
+            removed: dict[str, set[date]] = {}
+            if "calendar_dates.txt" in present:
+                added, removed = parse_member(zf, "calendar_dates.txt", _parse_exceptions)
+            firsts.extend(added)
+            lasts.extend(added)
+            for pattern in patterns:
+                first = pattern.first_day(removed.get(pattern.service_id, set()))
+                if first is not None:
+                    firsts.append(first)
+                    lasts.append(pattern.end)
     except Exception:  # noqa: BLE001 - identity only: the span is unknown
-        days = set()
-    named = sorted(day for day in days if _is_calendar_day(day))
-    return PublicationFacts(version, named[0] if named else None, named[-1] if named else None)
+        firsts, lasts = [], []
+    if not firsts:
+        return PublicationFacts(version)
+    return PublicationFacts(version, _written(min(firsts)), _written(max(lasts)))
 
 
 def _parse_feed_version(raw: IO[bytes]) -> str | None:
@@ -680,46 +694,107 @@ def _parse_feed_version(raw: IO[bytes]) -> str | None:
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
-def _parse_week_bounds(raw: IO[bytes]) -> set[str]:
-    """calendar.txt -> the start and end dates of every row that runs on some weekday."""
-    bounds: set[str] = set()
-    for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig")):
-        if any((row.get(day) or "").strip() == "1" for day in _WEEKDAYS):
-            bounds.add((row.get("start_date") or "").strip())
-            bounds.add((row.get("end_date") or "").strip())
-    return bounds
+class _WeeklyPattern(NamedTuple):
+    """One calendar.txt row that runs on some weekday."""
+
+    service_id: str
+    start: date
+    end: date
+    weekdays: tuple[bool, ...]  # Monday first, as date.weekday() counts
+
+    def first_day(self, removed: Set[date]) -> date | None:
+        """The first day of the range it runs on, or None where it runs on none of them. By
+        ordinal, which ends at the range's last day and never steps past the calendar's; with
+        a weekday flagged, the walk ends within a week of each removed day."""
+        for ordinal in range(self.start.toordinal(), self.end.toordinal() + 1):
+            day = date.fromordinal(ordinal)
+            if self.weekdays[day.weekday()] and day not in removed:
+                return day
+        return None
 
 
-def _parse_added_days(raw: IO[bytes]) -> set[str]:
-    """calendar_dates.txt -> every date some service is ADDED on (exception_type 1)."""
-    return {
-        (row.get("date") or "").strip()
-        for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
-        if (row.get("exception_type") or "").strip() == "1"
-    }
+def _calendar_rows(raw: IO[bytes], *columns: str) -> csv.DictReader:
+    """A calendar member's rows. A HEADER WITHOUT ONE OF `columns` IS A MEMBER THAT CANNOT BE
+    READ: every row would read as blank there, and a table saying nothing looks like a table
+    naming no day, which leaves the other member to state the whole span."""
+    rows = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+    if missing := [name for name in columns if name not in (rows.fieldnames or ())]:
+        raise KeyError(f"no column {', '.join(missing)}")
+    return rows
 
 
-def _is_calendar_day(text: str) -> bool:
-    """Is `text` a real day written YYYYMMDD? A malformed one bounds nothing."""
+def _parse_weekly_patterns(raw: IO[bytes]) -> list[_WeeklyPattern]:
+    """calendar.txt -> its rows that run on some weekday. ONE WITHOUT TWO REAL DATES GIVES
+    NEITHER, as NJ Transit's parser has it: taken alone, the readable one would be both ends of
+    a one-day schedule. Where every such row is without them, the member cannot be read."""
+    patterns: list[_WeeklyPattern] = []
+    unread = 0
+    for row in _calendar_rows(raw, "service_id", *_WEEKDAYS, "start_date", "end_date"):
+        weekdays = tuple((row[day] or "").strip() == "1" for day in _WEEKDAYS)
+        if not any(weekdays):
+            continue
+        start, end = _service_day(row["start_date"]), _service_day(row["end_date"])
+        if start is None or end is None:
+            unread += 1
+            continue
+        patterns.append(_WeeklyPattern((row["service_id"] or "").strip(), start, end, weekdays))
+    if unread and not patterns:
+        raise ValueError("no row of the calendar has a start and an end that are dates")
+    return patterns
+
+
+def _parse_exceptions(raw: IO[bytes]) -> tuple[set[date], dict[str, set[date]]]:
+    """calendar_dates.txt -> (every day some service is ADDED on, each service's REMOVED days):
+    exception_type 1 and 2. A row whose date is no day says nothing, and where every added
+    row's is not, the member cannot be read."""
+    added: set[date] = set()
+    removed: dict[str, set[date]] = {}
+    unread = 0
+    for row in _calendar_rows(raw, "service_id", "date", "exception_type"):
+        kind, day = (row["exception_type"] or "").strip(), _service_day(row["date"])
+        if kind == "1" and day is None:
+            unread += 1
+        elif kind == "1" and day is not None:
+            added.add(day)
+        elif kind == "2" and day is not None:
+            removed.setdefault((row["service_id"] or "").strip(), set()).add(day)
+    if unread and not added:
+        raise ValueError("no added row of calendar_dates.txt has a date")
+    return added, removed
+
+
+def _service_day(text: str | None) -> date | None:
+    """The day written YYYYMMDD in `text`, or None where it is not one."""
+    text = (text or "").strip()
     if len(text) != 8 or not (text.isascii() and text.isdigit()):
-        return False
+        return None
     try:
-        date(int(text[:4]), int(text[4:6]), int(text[6:]))
+        return date(int(text[:4]), int(text[4:6]), int(text[6:]))
     except ValueError:
-        return False
-    return True
+        return None
+
+
+def _written(day: date) -> str:
+    """`day` as the feed writes it, YYYYMMDD: isoformat, which pads a year below 1000 where
+    strftime does not."""
+    return day.isoformat().replace("-", "")
 
 
 def degraded_members_of(
-    raw: bytes, gate: Callable[[zipfile.ZipFile], None] | None
+    archive: IO[bytes], gate: Callable[[zipfile.ZipFile], None] | None
 ) -> dict[str, str]:
-    """The decorative members `raw` lacks, by the loader's own decorative gate, with the
-    gate's words: for the same bytes, the entry staged_fetch or cached_archive_draws
-    records. Empty where the loader has no such gate (PATH, the ferry)."""
+    """The decorative members `archive` lacks, by the loader's own decorative gate, with the
+    gate's words: for the same file, the entry staged_fetch or cached_archive_draws records.
+    Empty where the loader has no such gate (PATH, the ferry).
+
+    THE OPEN FILE, NOT ITS BYTES IN MEMORY: the gate names some faults by the type of the
+    error, and past a damaged header offset a file and a BytesIO raise different ones (a
+    ValueError or an OSError against an OverflowError or a BadZipFile), so asked of the bytes
+    it would publish words the download's record never carries."""
     if gate is None:
         return {}
     try:
-        validate_archive(io.BytesIO(raw), gate)
+        validate_archive(archive, gate)
     except StaticValidationError as exc:
         return {exc.member or "archive": str(exc)}
     return {}
@@ -755,11 +830,12 @@ def build_generation(
     """THE PURE BUILD every archive but NJ Transit shares (the design's 3.1, `build(archive,
     path, *, now)`): one generation from the archive at `path`.
 
-    The file is read ONCE, and the identity, the degraded members and every table come from
-    those bytes, so a file replaced meanwhile can never pair one publication's identity with
-    another's tables. It writes no app.state, opens no socket, reads no module-path constant
-    and unlinks nothing; `clock` stamps built_at when the tables are done. It runs in a
-    worker thread (build_off_the_loop).
+    The file is opened ONCE and read whole. The identity and every table come from those
+    bytes, and the decorative gate, where it is asked, reads the same open file, so a file
+    replaced meanwhile (staged_fetch renames over the path) can never pair one publication's
+    identity with another's tables. It writes no app.state, opens no socket, reads no
+    module-path constant and unlinks nothing; `clock` stamps built_at when the tables are
+    done. It runs in a worker thread (build_off_the_loop).
 
     `read` turns the bytes into the loader's parsed tables, and raises what the parse raises
     (UNREADABLE_AT_LOAD for bytes that changed after their gate). `derive` builds the
@@ -770,20 +846,21 @@ def build_generation(
     the parse share one reader, so a layer that is there is one the gate passes. (Asked
     always, the subway's second read of shapes.txt held the serving loop longer at every
     start: A09's 1d arm measures the stall.)"""
-    raw = path.read_bytes()
-    data = read(raw)
-    facts = publication_facts(raw)
-    unstamped = archive_identity(
-        archive,
-        raw,
-        built_at=0.0,
-        feed_version=facts.feed_version,
-        service_from=facts.service_from,
-        service_through=facts.service_through,
-    )
-    with deriving(f"{archive} generation"):
-        generation = derive(data, unstamped)
-    degraded = {} if decorated(generation) else degraded_members_of(raw, decorative_gate)
+    with path.open("rb") as opened:
+        raw = opened.read()
+        data = read(raw)
+        facts = publication_facts(raw)
+        unstamped = archive_identity(
+            archive,
+            raw,
+            built_at=0.0,
+            feed_version=facts.feed_version,
+            service_from=facts.service_from,
+            service_through=facts.service_through,
+        )
+        with deriving(f"{archive} generation"):
+            generation = derive(data, unstamped)
+        degraded = {} if decorated(generation) else degraded_members_of(opened, decorative_gate)
     return replace(
         generation, identity=replace(unstamped, degraded_members=degraded, built_at=clock())
     )

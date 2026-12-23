@@ -1152,12 +1152,14 @@ class BuildMemory(BaseModel):
 
 
 class StaticArchiveStatus(BaseModel):
-    """One GTFS static archive's download honesty (C5).
+    """One GTFS static archive's honesty: the schedule held from it, and its downloads (C5).
 
-    Answers "is what I am serving current, and if not why". last_promoted_at is
-    when a download last passed validation and replaced the cache; a null with a
-    nonzero failed_downloads means every publication seen this process has been
-    rejected and the cache predates them all. last_download_error is sanitized at
+    Answers "is what I am serving current, and if not why". generation names the
+    publication readers hold and last_promoted_at is when it was assigned, both null
+    while none is held; it may come from a cache older than this process.
+    failed_downloads counts the downloads that have failed or been refused since one
+    last replaced the cache (since the process started, where none has), and
+    last_download_error is the last one's reason. It is sanitized at
     the source (static_shared.describe_failure): a validation failure names the
     file shape we rejected, anything else is a type name only, never raw upstream
     text that could carry a URL or a key.

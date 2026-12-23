@@ -663,9 +663,15 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     raises on a single-system failure even though placement consumes it. The
     systems load concurrently to keep cold-start under the healthcheck window;
     _load_one turns its own archive's failures into None, so a plain gather (no
-    return_exceptions) preserves the per-system None semantics. What it raises is an
-    environment fault, which fails the attempt for both systems on purpose (see
-    _load_one): the warmup retries it with both caches kept.
+    return_exceptions) preserves the per-system None semantics. What it raises fails the
+    attempt for both systems on purpose (see _load_one): the warmup retries it with both
+    caches kept.
+
+    AN ENVIRONMENT FAULT IS RAISED AT ONCE, and leaves the other system's load to end by
+    itself, as before Step 4a. A BUILD'S RAISE, OR A CANCELLATION (the attempt's deadline, a
+    shutdown), IS RAISED ONCE THE OTHER'S LOAD HAS ENDED TOO: the derivations ran after both
+    loads until they moved into the builds, and a load left running here would have the
+    retry's build of the same archive beside its own ("Open at the build", item 45).
 
     NOTE the caller now reads the AGGREGATE (warmups._warm_railroad_static, R3): a
     result where EVERY system came back unusable (None, or parsed but carrying no
@@ -678,5 +684,13 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     moved, from "ready, fully degraded, never retried" to "failed, retry".
     """
     systems = list(RAILROAD_STATIC_URLS)
-    results = await asyncio.gather(*(_load_one(system, build) for system in systems))
+    loads = [asyncio.ensure_future(_load_one(system, build)) for system in systems]
+    try:
+        results = await asyncio.gather(*loads)
+    except OSError:
+        raise  # the environment's: every OSError of a download is _load_one's to turn to None
+    except BaseException:
+        # Cancelled again while it waits, this gather cancels whatever load is still running.
+        await asyncio.gather(*loads, return_exceptions=True)
+        raise
     return dict(zip(systems, results))

@@ -9,9 +9,11 @@ documents over the names, CRCs and sizes `unzip -v` prints.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -311,7 +313,8 @@ ONE = {
 }
 # What each archive says of its own version and days.
 FACTS = {
-    "subway": ("subway-one", "20261101", "20270131"),
+    # 2026-11-01, where the pattern's range starts, is a Sunday, and it runs on weekdays.
+    "subway": ("subway-one", "20261102", "20270131"),
     "railroad_LIRR": (None, "20261201", "20261224"),
     "railroad_MNR": (None, "20261201", "20261224"),
     "path": (None, None, None),
@@ -454,9 +457,63 @@ def test_the_identity_and_the_tables_come_from_one_read(archive, tmp_path, monke
     assert _build(archive, path).identity.sha256 == KNOWN[archive, "two"].sha256
 
 
+@pytest.mark.parametrize(
+    ("archive", "member"),
+    [("subway", "shapes"), ("railroad_LIRR", "stop_times"), ("railroad_MNR", "stop_times")],
+)
+def test_the_degraded_members_are_of_the_same_file_as_the_tables(
+    archive, member, tmp_path, monkeypatch
+):
+    """The decorative gate is asked after the tables are built, and by then the path may name
+    another publication. It reads the file the build opened, so a build of the one without the
+    layer says so though the newer one has it."""
+    path = _write(tmp_path / "cache.zip", archive, **{member: None})
+    newer = _write(tmp_path / "newer.zip", archive, "two")
+    real_open = io.open
+
+    def opening(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        if isinstance(file, (str, os.PathLike)) and Path(file) == path and newer.exists():
+            newer.replace(path)
+        return handle
+
+    monkeypatch.setattr(io, "open", opening)
+    assert list(_build(archive, path).identity.degraded_members) == [f"{member}.txt"]
+    assert not newer.exists()
+    assert _build(archive, path).identity.degraded_members == {}
+
+
 # ---------------------------------------------------------------------------
 # What a builder keeps of the loaders' rules
 # ---------------------------------------------------------------------------
+
+
+async def _recorded(archive: str, path: Path, tmp_path: Path, monkeypatch) -> dict[str, str]:
+    """The degraded members the archive's record carries once a cold start has downloaded and
+    promoted the file at `path` (static_shared.archive_status)."""
+    gates = {
+        "subway": (static_data.validate_subway_archive, static_data.validate_subway_geometry),
+        "railroad": (
+            railroad_static.validate_railroad_archive,
+            railroad_static.validate_railroad_stop_times,
+        ),
+    }[archive.split("_")[0]]
+    monkeypatch.setattr(static_shared, "_ARCHIVE_STATUS", {})
+
+    async def publish(url, dest, deadline_s):
+        dest.write_bytes(path.read_bytes())
+
+    await static_shared.staged_fetch(
+        "https://invalid.example/a.zip",
+        tmp_path / "cache.zip",
+        gates[0],
+        key=archive,
+        label=archive,
+        download=publish,
+        validate_when_replacing=gates[1],
+        cache_serves=False,
+    )
+    return static_shared.archive_status()[archive]["degraded_members"]
 
 
 @pytest.mark.parametrize(
@@ -493,31 +550,61 @@ async def test_a_degraded_member_is_named_as_the_download_names_it(
     else:
         assert generation.station_routes == {}
         assert generation.stops == ONE[archive]["stops"]
+    assert await _recorded(archive, path, tmp_path, monkeypatch) == {member: reason}
 
-    gates = {
-        "subway": (static_data.validate_subway_archive, static_data.validate_subway_geometry),
-        "railroad": (
-            railroad_static.validate_railroad_archive,
-            railroad_static.validate_railroad_stop_times,
-        ),
-    }[archive.split("_")[0]]
-    monkeypatch.setattr(static_shared, "_ARCHIVE_STATUS", {})
 
-    async def publish(url, dest, deadline_s):
-        dest.write_bytes(path.read_bytes())
+async def test_lines_of_one_point_each_draw_nothing_and_are_named_so(tmp_path, monkeypatch):
+    """The loader keeps a line of a single point, so `routes` is not empty and still there is
+    nothing to draw: the member is degraded, as the download's gate has it."""
+    path = _write(tmp_path / "points.zip", "subway", shapes=_table(SHAPES, "1..N03R,1,40.87,-73.9"))
+    generation = _build("subway", path)
+    assert [route["polylines"] for route in generation.routes] == [[[[40.87, -73.9]]]]
+    named = {
+        "shapes.txt": "shapes.txt yielded no usable drawable route shapes "
+        "(two points of one shape whose id names a route)"
+    }
+    assert generation.identity.degraded_members == named
+    assert await _recorded("subway", path, tmp_path, monkeypatch) == named
 
-    await static_shared.staged_fetch(
-        "https://invalid.example/a.zip",
-        tmp_path / "cache.zip",
-        gates[0],
-        key=archive,
-        label=archive,
-        download=publish,
-        validate_when_replacing=gates[1],
-        cache_serves=False,
-    )
-    recorded = static_shared.archive_status()[archive]["degraded_members"]
-    assert recorded == {member: reason}
+
+def _misplaced(raw: bytes, member: str, offset: int) -> bytes:
+    """`raw` with its central directory placing `member` at `offset`, in a zip64 field."""
+    name = member.encode()
+    at = raw.rfind(name)  # the central directory's own copy of the name, the last in the file
+    entry = at - 46
+    assert raw[entry : entry + 4] == b"PK\x01\x02" and raw[entry + 30 : entry + 34] == bytes(4)
+    field = struct.pack("<HHQ", 1, 8, offset)
+    out = bytearray(raw)
+    out[entry + 30 : entry + 32] = struct.pack("<H", len(field))
+    out[entry + 42 : entry + 46] = b"\xff" * 4
+    out[at + len(name) : at + len(name)] = field
+    end = out.rfind(b"PK\x05\x06")
+    size = int.from_bytes(out[end + 12 : end + 16], "little") + len(field)
+    out[end + 12 : end + 16] = struct.pack("<I", size)
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    ("offset", "error"),
+    [(2**63 + 5, "ValueError"), (2**62, None)],
+    ids=["past what a seek takes", "past what a file system holds"],
+)
+@pytest.mark.parametrize(
+    ("archive", "member"), [("subway", "shapes.txt"), ("railroad_LIRR", "stop_times.txt")]
+)
+async def test_a_fault_named_by_its_type_is_named_as_the_download_names_it(
+    archive, member, offset, error, tmp_path, monkeypatch
+):
+    """A file and a BytesIO raise different types past a damaged header offset, and the gate's
+    message carries the type. The second offset's is the file system's own to choose, so there
+    only the two answers are compared."""
+    path = tmp_path / "misplaced.zip"
+    path.write_bytes(_misplaced(_zip(TABLES[archive]("one")), member, offset))
+    held = _build(archive, path).identity.degraded_members
+    assert list(held) == [member]
+    if error is not None:
+        assert held[member] == f"{member} is not readable ({error})"
+    assert held == await _recorded(archive, path, tmp_path, monkeypatch)
 
 
 def test_the_lenient_subway_loaders_empty_result_is_built_and_the_strict_ones_raise(tmp_path):
@@ -559,16 +646,25 @@ DERIVATIONS = {
     "path": (path_static, "build_path_station_order"),
     "ferry": (ferry_static, "build_ferry_route_shapes"),
 }
+# And every other one, each with a guard of its own to lose.
+EVERY_DERIVATION = [
+    *((archive, *named) for archive, named in DERIVATIONS.items()),
+    ("subway", static_data, "derive_subway_station_routes"),
+    ("railroad_LIRR", railroad_static, "derive_railroad_stop_routes"),
+    ("railroad_MNR", railroad_static, "build_railroad_route_shapes"),
+    ("path", path_static, "build_path_route_shapes"),
+    ("path", path_static, "derive_path_station_routes"),
+    ("ferry", ferry_static, "derive_ferry_stop_routes"),
+]
 
 
-@pytest.mark.parametrize("archive", ARCHIVES)
+@pytest.mark.parametrize(("archive", "module", "name"), EVERY_DERIVATION)
 def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
-    archive, tmp_path, monkeypatch
+    archive, module, name, tmp_path, monkeypatch
 ):
     """A KeyError is one of the classes every loader takes for a file it cannot parse, and
     discards the cache for; the railroads' would then serve the other system and never retry
     this one. From a derivation it is raised as what it is."""
-    module, name = DERIVATIONS[archive]
 
     def raises(*args, **kwargs):
         raise KeyError("a derivation's own fault")
@@ -598,7 +694,7 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
         # Neither calendar member, no feed_info: nothing named, the build goes on.
         ({"calendar": None, "feed_info": None}, (None, None, None)),
         # A blank version names none.
-        ({"feed_info": _table("feed_version,feed_lang", ",en")}, (None, "20261101", "20270131")),
+        ({"feed_info": _table("feed_version,feed_lang", ",en")}, (None, "20261102", "20270131")),
         # Both members: from the earliest day either names to the latest.
         (
             {"calendar_dates": _table(CALENDAR_DATES, "wk,20261031,1", "wk,20270202,1")},
@@ -607,23 +703,79 @@ def test_a_derivation_that_raises_never_reads_as_an_unreadable_archive(
         # A removed day (exception_type 2) names no day of service.
         (
             {"calendar_dates": _table(CALENDAR_DATES, "wk,20250101,2")},
-            ("subway-one", "20261101", "20270131"),
+            ("subway-one", "20261102", "20270131"),
         ),
-        # A row that runs on no weekday bounds nothing, and neither does a malformed date.
+        # A row that runs on no weekday bounds nothing, and neither does one without two real
+        # dates, whose one good end would otherwise be the first day or the last.
         (
             {
                 "calendar": _table(
                     CALENDAR,
                     "none,0,0,0,0,0,0,0,20200101,20300101",
                     "bad,1,1,1,1,1,1,1,20261399,tomorrow",
+                    "late,1,1,1,1,1,1,1,,20280101",
+                    "early,1,1,1,1,1,1,1,20200101,2028-01-01",
                     "wk,1,0,0,0,0,0,0,20261102,20261130",
                 )
             },
             ("subway-one", "20261102", "20261130"),
         ),
-        # A member that is there and cannot be read leaves NO span, not half of one.
+        # THE FIRST DAY SERVICE RUNS, not the start of the range: 2026-11-01 is a Sunday and
+        # the pattern is Mondays, whose first is a holiday taken out for this service (and one
+        # taken out for another service is not).
+        (
+            {
+                "calendar": _table(CALENDAR, "wk,1,0,0,0,0,0,0,20261101,20270131"),
+                "calendar_dates": _table(CALENDAR_DATES, "wk,20261102,2", "sat,20261109,2"),
+            },
+            ("subway-one", "20261109", "20270131"),
+        ),
+        # A pattern whose every day is taken out, or whose range is backwards, runs on none.
+        (
+            {
+                "calendar": _table(
+                    CALENDAR,
+                    "wk,1,0,0,0,0,0,0,20261102,20261108",
+                    "back,1,1,1,1,1,1,1,20270131,20261101",
+                ),
+                "calendar_dates": _table(CALENDAR_DATES, "wk,20261102,2"),
+            },
+            ("subway-one", None, None),
+        ),
+        # A year below 1000 is written as the feed writes it, and a range to the calendar's
+        # last day is not walked past it.
+        (
+            {"calendar": _table(CALENDAR, "wk,1,1,1,1,1,1,1,00010101,99991231")},
+            ("subway-one", "00010101", "99991231"),
+        ),
+        # A member that is there and cannot be read leaves NO span, not half of one: bytes
+        # that decode to nothing, a column renamed or spaced, and not one row with its dates.
         ({"calendar_dates": "service_id,date\n\udcff"}, ("subway-one", None, None)),
-        ({"feed_info": "feed_version\n\udcff"}, (None, "20261101", "20270131")),
+        *(
+            (
+                {
+                    "calendar": calendar,
+                    "calendar_dates": _table(CALENDAR_DATES, "wk,20261224,1"),
+                },
+                ("subway-one", None, None),
+            )
+            for calendar in (
+                _table(CALENDAR.replace("end_date", "until"), "wk,1,1,1,1,1,0,0,20261101,20270131"),
+                _table(CALENDAR.replace(",", ", "), "wk,1,1,1,1,1,0,0,20261101,20270131"),
+                _table(CALENDAR, "wk,1,1,1,1,1,0,0,20261101,2027-01-31"),
+                _table(CALENDAR, "wk,1,1,1,1,1,0,0,,20270131"),
+                "",
+            )
+        ),
+        (
+            {"calendar_dates": _table("service_id,day,exception_type", "wk,20261224,1")},
+            ("subway-one", None, None),
+        ),
+        (
+            {"calendar_dates": _table(CALENDAR_DATES, "wk,2026-12-24,1")},
+            ("subway-one", None, None),
+        ),
+        ({"feed_info": "feed_version\n\udcff"}, (None, "20261102", "20270131")),
     ],
 )
 def test_the_facts_are_read_leniently_and_never_stop_a_build(replaced, expected, tmp_path):
@@ -733,13 +885,17 @@ async def test_a_torn_subway_archive_is_discarded_and_fails_the_attempt(caches, 
     assert not static_data.SUBWAY_GTFS_ZIP.exists()
 
 
-@pytest.mark.parametrize("archive", ARCHIVES)
+@pytest.mark.parametrize(
+    ("archive", "module", "name"),
+    # Not the subway's routes index: its publication gate derives that index too, so a fault
+    # there is met at the cached check, one step before the build.
+    [named for named in EVERY_DERIVATION if named[2] != "derive_subway_station_routes"],
+)
 async def test_a_derivation_that_raises_keeps_the_file_and_fails_the_whole_load(
-    archive, caches, monkeypatch
+    archive, module, name, caches, monkeypatch
 ):
     """For the railroads the load fails for BOTH systems, so the warmup's rungs retry it
     (item 49), where a None would leave one system out until the next deploy."""
-    module, name = DERIVATIONS[archive]
 
     def raises(*args, **kwargs):
         raise KeyError("a derivation's own fault")
@@ -748,6 +904,123 @@ async def test_a_derivation_that_raises_keeps_the_file_and_fails_the_whole_load(
     with pytest.raises(static_shared.GenerationBuildError):
         await _load(archive)
     assert CACHES[archive]().exists()
+
+
+class Held:
+    """Metro-North's build, held in its worker thread until `release`, beside an LIRR build
+    that does `lirr` instead. Every build in progress is counted."""
+
+    def __init__(self, lirr) -> None:
+        self.lirr = lirr
+        self.entered, self.release = threading.Event(), threading.Event()
+        self.running = self.most = self.ended = 0
+
+    def __call__(self, system: str, path: Path):
+        if system == "LIRR":
+            return self.lirr(system, path)
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            self.entered.set()
+            assert self.release.wait(30)
+            return railroad_static.build_railroad_generation(system, path)
+        finally:
+            self.running -= 1
+            self.ended += 1
+
+
+def _raising(error: BaseException):
+    def build(system: str, path: Path):
+        raise error
+
+    return build
+
+
+async def _still_running(task: asyncio.Task) -> bool:
+    """Whether `task` is unfinished after the loop has had every chance to finish it."""
+    await asyncio.sleep(0.05)
+    return not task.done()
+
+
+async def test_a_railroads_failed_build_is_raised_once_the_others_load_has_ended(caches):
+    """The derivations ran after both loads until Step 4a. Raised while Metro-North's build
+    still ran, the attempt would end and its retry build the same archive beside it."""
+    held = Held(_raising(static_shared.GenerationBuildError("the LIRR's own")))
+    load = asyncio.create_task(railroad_static.load_railroad_static(held))
+    try:
+        await asyncio.to_thread(held.entered.wait, 30)
+        assert await _still_running(load)
+        held.release.set()
+        with pytest.raises(static_shared.GenerationBuildError, match="the LIRR's own"):
+            await asyncio.wait_for(load, 30)
+    finally:
+        held.release.set()
+    assert (held.running, held.ended) == (0, 1)
+
+
+async def test_a_deadline_over_both_railroads_waits_for_the_one_that_is_building(
+    caches, monkeypatch
+):
+    """The LIRR's download ends at the cancellation and Metro-North's build cannot, so the
+    attempt ends with the build, and the next one starts with neither running."""
+    CACHES["railroad_LIRR"]().unlink()
+    downloading = asyncio.Event()
+
+    async def hangs(url, dest, deadline_s):
+        downloading.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(static_shared, "_stream_to_file", hangs)
+    held = Held(_raising(AssertionError("no archive to build the LIRR's from")))
+    load = asyncio.create_task(railroad_static.load_railroad_static(held))
+    try:
+        await asyncio.wait_for(downloading.wait(), 30)
+        await asyncio.to_thread(held.entered.wait, 30)
+        load.cancel()
+        assert await _still_running(load)
+        held.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(load, 30)
+    finally:
+        held.release.set()
+    assert (held.running, held.ended) == (0, 1)
+
+
+async def test_a_deadline_ends_the_wait_a_failed_build_is_making(caches, monkeypatch):
+    """The LIRR's build has raised and Metro-North's download never answers. The attempt's
+    deadline still ends it, and the download with it."""
+    CACHES["railroad_MNR"]().unlink()
+    ended = []
+
+    async def hangs(url, dest, deadline_s):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(url)
+
+    monkeypatch.setattr(static_shared, "_stream_to_file", hangs)
+    raising = _raising(static_shared.GenerationBuildError("the LIRR's own"))
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await railroad_static.load_railroad_static(raising)
+    assert ended == [railroad_static.RAILROAD_STATIC_URLS["MNR"]]
+
+
+async def test_an_environment_fault_fails_both_railroads_at_once_as_before(caches):
+    """An OSError is the environment's, and the attempt fails with it while the other
+    system's load runs on, as at the fork point: the group reads `failed`, and NJ Transit's
+    first check is let go, at the same instant they were."""
+    held = Held(_raising(OSError(24, "Too many open files")))
+    load = asyncio.create_task(railroad_static.load_railroad_static(held))
+    try:
+        await asyncio.to_thread(held.entered.wait, 30)
+        with pytest.raises(OSError, match="Too many open files"):
+            await asyncio.wait_for(load, 30)
+        assert (held.running, held.ended) == (1, 0)
+    finally:
+        held.release.set()
+        while held.running:
+            await asyncio.sleep(0.005)
 
 
 @pytest.mark.parametrize("archive", [a for a in ARCHIVES if a != "subway"])

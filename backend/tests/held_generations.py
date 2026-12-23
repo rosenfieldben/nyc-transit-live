@@ -33,7 +33,11 @@ from static_shared import ArchiveIdentity
 
 _BUILT = itertools.count(1)
 # The parse each fake load's generation was built from, by the generation's sha256: the whole
-# parse was a field too (railroad_static, path_static, ferry_static), until Q14 dropped it.
+# parse was a field too (railroad_static, path_static), until Q14 dropped it. SO WHAT held()
+# ANSWERS UNDER THOSE TWO NAMES IS THE TEST'S OWN PARSE, which says that the generation held
+# was built from it and nothing of what the app keeps: the app keeps no trips table for a
+# railroad and no child_to_parent for PATH. ferry_static is read off the generation, which
+# holds the two tables of it the poll joins through.
 _PARSES: dict[str, dict] = {}
 
 
@@ -191,9 +195,13 @@ class held:
                 for system, archive in static_generations.RAILROADS.items()
                 if archive in self._static
             } or None
-        if name in ("path_static", "ferry_static"):
-            archive = name.removesuffix("_static")
-            return self._parse(archive) if archive in self._static else None
+        if name == "path_static":
+            return self._parse("path") if "path" in self._static else None
+        if name == "ferry_static":
+            ferry = self._static.get("ferry")
+            if ferry is None:
+                return None
+            return {"stops": ferry.stops, "trips": ferry.trips, "routes": ferry.route_records}
         raise AttributeError(name)
 
     def _parse(self, archive: str) -> dict:
@@ -261,8 +269,9 @@ class SubwayArchive:
             archive.writestr("stops.txt", table.getvalue())
         self._raw = body.getvalue()
 
-    def read_bytes(self) -> bytes:
-        return self._raw
+    def open(self, mode: str = "r") -> io.BytesIO:
+        assert mode == "rb", mode
+        return io.BytesIO(self._raw)
 
     def exists(self) -> bool:
         return True

@@ -9,7 +9,7 @@ answers bodies this module writes, and the boards are asked over HTTP.
 
 Every place a row or a board could take from the wrong edition differs between the two: a
 name ends in "one" or "two", a latitude begins 40 or 41, PATH's line runs the other way, and
-the ferry's trip is another route's.
+the subway's and the ferry's trips are another route's.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ FAMILY = {"subway": "subway", LIRR: "railroads", MNR: "railroads", "path": "path
 
 # What edition two changes besides the names test_static_builders changes.
 ALSO = {
+    "subway": {"trips": _table(TRIPS, "A,wk,s1,,0,1..N03R")},
     "path": {"stop_times": _table(STOP_TIMES, "p1,781719,1", "p1,781718,2")},
     "ferry": {
         "routes": _table(ROUTES, "SB,SB,South Brooklyn,FFD100,000000"),
@@ -325,6 +326,47 @@ async def test_a_ferry_poll_joins_its_trips_and_routes_from_the_generation_it_to
     assert await board("ferry") == ("E 34 two", {"South Brooklyn": [900.0]})
 
 
+async def test_a_subway_poll_judges_a_swap_by_the_generation_it_took(stage):
+    """Rows are held under edition one, a poll is out, and edition two is assigned while it
+    waits. The poll decoded under the generation its rows were decoded under, so for it nothing
+    has been swapped: its train keeps its anchor and the failing group its retained trains.
+    The next poll is the first under another, and drops both."""
+    ace = {"ACE": [under_way("a1", "A", ("103N", 50), ("101N", 700))]}
+    stage.assign("one")
+    await stage.poll("subway", **two_calls(30, 900), **ace)
+    trains = await stage.poll(
+        "subway",
+        40,
+        failing=("ACE",),
+        during=lambda: stage.assign("two", "subway"),
+        **one_call(900),
+    )
+    assert {train["trip_id"]: drawn(train) for train in trains} == {
+        "s1": ("Van Cortlandt one", 40.88, 40.87),
+        "a1": ("238 St one", 40.87, None),
+    }
+    assert await board("subway") == ("Van Cortlandt one", {"Northbound": [700.0, 900.0]})
+    (train,) = await stage.poll("subway", 60, failing=("ACE",))
+    assert (train["trip_id"], *drawn(train)) == ("s1", "Van Cortlandt two", 41.88, None)
+
+
+async def test_a_railroad_poll_judges_a_swap_by_the_generations_it_took(stage):
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(30, 900))
+    trains = await stage.poll(
+        "railroads", 40, during=lambda: stage.assign("two", LIRR, MNR), **one_call(900)
+    )
+    assert {train["system"]: drawn(train) for train in trains} == {
+        "LIRR": ("Jamaica one", 40.6, 40.7),
+        "MNR": ("Jamaica MNR one", 40.6, 40.7),
+    }
+    trains = await stage.poll("railroads", 60)
+    assert {train["system"]: drawn(train) for train in trains} == {
+        "LIRR": ("Jamaica two", 41.6, None),
+        "MNR": ("Jamaica MNR two", 41.6, None),
+    }
+
+
 # ---------------------------------------------------------------------------
 # The live-state rule: a board between a swap and the next poll
 # ---------------------------------------------------------------------------
@@ -346,6 +388,26 @@ async def test_a_board_names_its_rows_from_the_rows_generation(stage, archive):
     await stage.poll(FAMILY[archive], 20)
     after = await board(archive)
     assert after[0] == named(archive, "two") and sum(after[1].values(), []) == [900.0]
+
+
+async def test_a_subway_board_asks_the_rows_generation_which_feeds_it_expects(stage):
+    """A board names every feed group its station's routes belong to and is only as fresh as
+    the oldest. By edition one 101 is the 1's; by edition two it is the A's, whose group has
+    not decoded since. Until a poll decodes under two, the rows held are the 1's alone."""
+    path = BOARDS["subway"][0]
+
+    async def expected() -> tuple[list[str], float]:
+        body = (await get(path)).json()
+        return sorted(body["systems"]), body["fetched_at"] - NOW
+
+    stage.assign("one")
+    await stage.poll("subway", **one_call(900))
+    await stage.poll("subway", 20, failing=("ACE",))
+    assert await expected() == (["1-7+S"], 20)
+    stage.assign("two", "subway")
+    assert await expected() == (["1-7+S"], 20)
+    await stage.poll("subway", 40, failing=("ACE",))
+    assert await expected() == (["1-7+S", "ACE"], 0)
 
 
 @pytest.mark.parametrize("archive", FAMILY)
@@ -468,6 +530,7 @@ async def test_a_failed_subway_groups_trains_do_not_cross_a_swap(stage):
     assert not stage.state.subway_arrivals_by_system.get("ACE")
     # The group still reads as failing, for as long as it has been.
     assert entry["systems"]["ACE"]["ok"] is False
+    assert entry["systems"]["ACE"]["retained_since"] == NOW + 20
 
     trains = await stage.poll("subway", 60)
     assert {train["trip_id"]: drawn(train)[1:] for train in trains} == {

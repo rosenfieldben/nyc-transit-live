@@ -34,6 +34,7 @@ from test_static_builders import (  # noqa: F401  (caches is a fixture)
 )
 
 import bus_static
+import ferry_static
 import main
 import njt_static
 import static_data
@@ -62,7 +63,8 @@ WARMUPS = {
     "path_static_status": warmups._warm_path_static,
     "ferry_static_status": warmups._warm_ferry_static,
 }
-# The key each group has on /api/status, and one endpoint that answers by its status.
+# The key each group has on /api/status, and one endpoint that answers by its status; the
+# other is the same path with "-routes".
 SERVED = {
     "subway_static_status": ("subway_static", "/api/subway-stops"),
     "railroad_static_status": ("railroad_static", "/api/railroad-stops"),
@@ -267,14 +269,17 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
 ):
     """`ready` exactly when a generation is held, whatever the stored string says, and with
     none held `failed` where the last attempt failed and `loading` otherwise: a stored
-    "ready" with nothing held is `loading`. On /api/status and at the group's endpoint."""
-    key, path = SERVED[group]
+    "ready" with nothing held is `loading`. On /api/status and at both the group's
+    endpoints."""
+    key, stops = SERVED[group]
 
     async def reads() -> tuple:
         status = (await get("/api/status")).json()[key]
-        response = await get(path)
         assert static_generations.static_status(served.state, group) == status
-        return status, response.status_code, response.headers.get("cache-control")
+        answers = [await get(path) for path in (stops, stops.replace("-stops", "-routes"))]
+        (one, other) = [(a.status_code, a.headers.get("cache-control")) for a in answers]
+        assert one == other
+        return status, *one
 
     for stored, expected in (
         ("loading", ("loading", 503, None)),
@@ -400,13 +405,43 @@ async def test_a_warm_caches_archives_are_published_with_the_generation_held(
         assert [name for name in REFRESH_FIELDS if entry[name] is not None] == []
 
 
+async def test_the_instant_is_the_assignments_and_not_the_renames(
+    served,
+    caches,  # noqa: F811
+    monkeypatch,
+):
+    """An ordinary cold start: the download takes the cache's place, the build takes seven
+    seconds, and the generation is assigned. The entry says when readers began to hold it."""
+    CACHES["ferry"]().unlink()
+    clock = [NOW]
+    monkeypatch.setattr(warmups.time, "time", lambda: clock[0])
+
+    async def publish(url, dest, deadline_s):
+        _write(dest, "ferry")
+
+    real = ferry_static.build_ferry_generation
+
+    def slow(path):
+        clock[0] += 7
+        return real(path)
+
+    monkeypatch.setattr(static_shared, "_stream_to_file", publish)
+    monkeypatch.setattr(ferry_static, "build_ferry_generation", slow)
+    await warm(served, "ferry_static_status")
+    assert static_shared.archive_status()["ferry"]["last_promoted_at"] == NOW
+    entry = (await get("/api/status")).json()["static_archives"]["ferry"]
+    assert entry["last_promoted_at"] == entry["generation"]["promoted_at"] == NOW + 7
+
+
 async def test_an_entry_is_the_generation_held_and_not_the_newest_file(
     served,
     caches,  # noqa: F811
+    monkeypatch,
 ):
     """After a download is promoted onto the cache path, the entry still names what readers
     hold, and its instant is the assignment's and not the rename's."""
     await warm(served, "ferry_static_status")
+    monkeypatch.setattr(warmups.time, "time", lambda: NOW + 60)
 
     async def publish(url, dest, deadline_s):
         _write(dest, "ferry", "two")
@@ -419,6 +454,7 @@ async def test_an_entry_is_the_generation_held_and_not_the_newest_file(
         label="ferry",
         download=publish,
     )
+    assert static_shared.archive_status()["ferry"]["last_promoted_at"] == NOW + 60
     entry = (await get("/api/status")).json()["static_archives"]["ferry"]
     assert entry["generation"]["sha256"] == KNOWN["ferry", "one"].sha256
     assert entry["last_promoted_at"] == entry["generation"]["promoted_at"] == NOW

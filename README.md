@@ -871,8 +871,8 @@ until the design's Step 4b. Beside it, `python_version` is the interpreter servi
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
 named at the promotion that took them degraded and at the cached check of a cache that
 fails its decorative gate; PATH and the ferry have none and report it empty).
-A group state answers "can I serve this system"; these answer "how old is the
-archive I am serving it from, and why", which together make the deliberate
+A group state answers "can I serve this system"; these answer "which schedule am I
+serving it from, since when, and why no newer one", which together make the deliberate
 ready-but-stale state legible. The `alerts` entry reports the alert poll's `age_s`, its
 last error if any, the `active` alert count in the index, and `suppressed_planned`
 (not-yet-active planned work the last poll held back), so upcoming service work is

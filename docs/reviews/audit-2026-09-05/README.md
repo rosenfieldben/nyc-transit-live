@@ -110,7 +110,14 @@ Step 4b, a third for every other publisher, below):
    ones, and passes. Three did, the first times these scripts ran on that code: F07 and F13
    once each a run, and A06c several hundred times a run (347 attempts counted under this
    wall), all of them read-only GETs. `contain()` now refuses, at the socket, every name and
-   every address that is not this machine's, as a publisher that is down refuses.
+   every address that is not this machine's, as a publisher that is down refuses. **Since
+   2026-12-25 a refusal fails the script**: the app takes it for an upstream that is down and
+   goes on, so F13 had gone on trying once a run behind this wall and passed. A process that
+   was refused anything exits 1 and names the host, whatever its own verdict, and `run_all.sh`
+   counts it failed. **And a proxy does not open it**: a client given a proxy on this machine
+   connects to that, which is loopback, so `contain()` blanks the proxy variables and the
+   client connects for itself. `backend/tests/test_walls.py` tests both, for these scripts and
+   for the backend suite, whose own wall is `backend/tests/conftest.py`.
 
 `verify()` then asserts, on the far side of the imports, that `is_configured()` is
 false (or that the credentials are the script's own fabricated pair) and that no
@@ -120,9 +127,10 @@ Remove `contain()` from any script and it exits 1 with a breach message rather t
 quietly reaching the vendor.
 
 **Prove it, do not assume it.** `_hermetic_selftest.py` measures the containment
-against a fake in four subprocesses: it reproduces the leak, refutes the shell
-workaround, contains the unconfigured path, and drives a real `njt_auth.mint()` on
-the configured path to show it lands on the discard port. Run it after touching
+against a fake in six subprocesses: it reproduces the leak, refutes the shell
+workaround, contains the unconfigured path, drives a real `njt_auth.mint()` on
+the configured path to show it lands on the discard port, and asks for a real
+archive twice: on purpose, and not, with a proxy in the environment. Run it after touching
 `_hermetic.py`:
 
 ```
@@ -227,6 +235,15 @@ states, recorded here so a script's history tells the two apart (the form of the
   - F08 aged its cache 40 days so that the loader would download over it, which none does now.
     It drives the refresh, where a publication meets lines that draw since Step 4b, and
     `staged_fetch` by name beside it; its claims and its FIXED stand.
+- **F13, and a note in F09, on `claude/release2-step4b-refresh`, 2026-12-25.** F13's world
+  answers the refresh's transfer with a 304 and refuses the cold start's download, as A06c's
+  does. Its canned subway archive is on the cache path and no download of its process put it
+  there, so it reads as a start over a cache and the worker checks it at once: the script had
+  tried the MTA's archive host once a run since Step 4b, for real until the containment refused
+  it, and passed. **No check, count or `DISPOSITION` line changed** (VERIFIED). F09's note says
+  what the refresh's own finite check is and why its count does not see it; one check's label
+  says "no call of math's finite checks" where it said "no finite check", and nothing else
+  moved (PARTLY, as before).
 - **F01, F02, F03, F06, F07, F08, F09, F10 and F13, on `claude/release2-step4a-generations`, 2026-12-22.** The
   facts these record are unchanged. Release 2, Step 4a holds the subway's, each railroad's,
   PATH's and the ferry's tables in one generation per archive, `app.state.static[...]`,

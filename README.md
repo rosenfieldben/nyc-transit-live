@@ -832,13 +832,19 @@ nothing has changed it costs headers and no body. A changed publication goes thr
 cold start's own gates and the refusals only a refresh makes (bytes after the archive's end
 or before its start, a member named twice, a decorative member that does not draw over one
 that does, a build that serves no station or makes nothing of a decorative member its gate
-passed), is built off the serving loop, and is swapped in by one assignment, with no
-restart. A check that is refused or fails leaves the schedule serving and the cache file
-untouched, and the next comes an hour later. So a corrected publication of theirs is picked
-up within about an hour with no deploy. A railroad system whose archive failed at the cold
-start, the other's loaded, is tried again alone on the warmups' backoff schedule until it
-loads. The bus route index is still built only when a process starts, until the design's
-Step 4d.
+passed, and a build that would leave riders none of something they are being served), is built
+off the serving loop, and is swapped in by one assignment, with no restart. **What is serving
+is never replaced by nothing:** a table with no entry left; an attribute no entry of it has any
+more, such as every station's name or place or every line's colour; no station with a route; no
+line that can be drawn; no two subway stations joined by a transfer; or for the ferry no trip
+whose route is on record. Those are counted and no more, and it is about loss alone. A table
+cut to half is taken, and so is a value that is there and wrong; and where the schedule serving
+has none of it either, nothing is lost and the publication is taken too. A check that is refused
+or fails leaves the schedule serving and the cache file untouched, and the next comes an hour
+later. So a corrected publication of theirs is picked up within about an hour with no deploy. A
+railroad system whose archive failed at the cold start, the other's loaded, is tried again alone
+on the warmups' backoff schedule until it loads. The bus route index is still built only when a
+process starts, until the design's Step 4d.
 
 The cached check is the loader's own verdict on the cache at the start of that attempt,
 read once with each gate. That verdict does not tell a bad archive from a bad machine:
@@ -856,8 +862,9 @@ check before it trusts the mode. Every other table (stations, trips, calls, tran
 routes, the service calendar) refuses in every mode when the load cannot read it, and the
 floors past that differ by loader: the subway also refuses an empty calls table and one that
 does not join (one call of a routed trip at a stop that folds to a station), NJ Transit an
-empty one, and PATH and the ferry only ask that theirs read, so a calls table that reads and
-joins nothing is promoted there with an empty routes-per-station index.
+empty one, and PATH and the ferry only ask that theirs read, so a start promotes a calls table
+that reads and joins nothing there, with an empty routes-per-station index, and a refresh
+refuses it over a schedule whose index serves.
 
 That makes one state deliberate and worth recognizing: a group can be `ready`
 while its schedule is behind its publisher's. That lasts until the next check, at most about
@@ -1323,7 +1330,7 @@ section 3.2 of `docs/design/freshness-contract.md`.
 ### The runbook: the read before a deploy, and the Redeploy
 
 Release 2's design, 4.10, with Step 2's rulings of 2026-12-10 and Step 4b's ("Open at the
-build", item 69). A deploy is a cold start: it downloads all six archives again and keeps
+build", items 69 and 74). A deploy is a cold start: it downloads all six archives again and keeps
 nothing it held, and it has no interlock to judge an NJ Transit publication by the trains.
 So **before any merge Railway deploys, and before a hand Redeploy**, read `GET /api/status`
 and `GET /healthz` and go ahead only when all six hold:
@@ -1344,19 +1351,20 @@ and `GET /healthz` and go ahead only when all six hold:
 6. each of `static_archives.subway`, `.railroad_LIRR`, `.railroad_MNR`, `.path` and `.ferry`
    that holds a generation reads `last_check` `unchanged` or `promoted`, and `/healthz`'s
    `degraded` does not name `static-refresh-failing` (a refused check means the publisher is
-   serving something the gates keep out, which a cold start would load without the member a
-   refresh refuses it for, or not load at all; a failed one means the publisher is not
-   answering this process). This one holds from Step 4b's own merge on, so the read before
-   that merge is the first five.
+   serving something a refresh keeps out, which a cold start would load whole, load with less
+   than is serving now, or not load at all; a failed one means the publisher is not answering
+   this process). This one holds from Step 4b's own merge on, so the read before that merge
+   is the first five.
 
 Otherwise wait: for a check that reads so, and under a mint hold for its end, the next
 Eastern midnight plus 60 s. If the deploy cannot wait, it goes ahead as a choice, and the
 values read and the choice are recorded in that merge's pull request.
 
-**The read is the merge's own.** It is taken in the minutes before the merge, and taken again
-if `static_archives.njt.next_check_at`, as the read gave it, has passed before the merge: a
-check the read did not see can have started a hold or promoted a publication that the read's
-values do not show.
+**The read is the merge's own**, or the Redeploy's. It is taken in the minutes before it, and
+taken again if any archive's `next_check_at`, as the read gave it, has passed before the merge
+or the Redeploy: a check the read did not see can have started a hold, promoted a publication
+that the read's values do not show, or been refused. From Step 4b's merge on that is six
+clocks, `static_archives.njt`'s and the other five's, which come round every hour.
 
 **The Redeploy for NJ Transit's refresh** (Railway's Redeploy, not Restart, whose keeping of
 the data directory is not measured), by ruling L (Ben's decision, 2026-12-11; Claude's fifth
@@ -1414,10 +1422,13 @@ for the decision and not as clauses:
 - and a held-back check alone ("the trains are not on this publication yet") is never the
   case: a Redeploy would load the very publication the interlock is keeping out (Q21).
 
-Two rules stay rules. Conditions 4 and 5 of the read before a deploy apply to it (its first
+Two rules stay rules. Conditions 4, 5 and 6 of the read before a deploy apply to it (its first
 three are read, recorded and weighed above, not applied): under a mint hold it waits for the
-hold's end, and while a publisher refuses, NJ Transit's usage limit included
-(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits. And
+hold's end; while a publisher refuses, NJ Transit's usage limit included
+(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits; and while one
+of the other five archives reads `refused` or `failed`, or its `refresh_failing` names an arm,
+it waits. `static-refresh-failing` named for NJ Transit's refresh alone, each of the five's
+`refresh_failing` empty, is the question this Redeploy answers and does not stop it. And
 what is recorded, in a day-one record in the ledger (`docs/reviews/audit-2026-10-12.md`) on a
 docs-only close-out branch: the values of the reads, the run (its number, databaseId and
 `created_at`), the decision either way, and the day-one read after a Redeploy. A Redeploy has
@@ -1426,9 +1437,34 @@ no pull request; "that merge's pull request" is a deploying merge's place only.
 **For another archive** (the subway, the railroads, PATH, the ferry, whose publications a
 running process checks every hour and takes itself since Step 4b; and the bus index, which
 it does not refresh until the design's Step 4d): if its publication is good and the process
-will not take it, the Redeploy is the cure, under the same read before a deploy, and it is
-recorded where NJ Transit's is: a day-one record that opens a docs-only close-out branch,
-with the read's values and the choice.
+will not take it, the Redeploy is the cure, under the same read before a deploy, its sixth
+condition read so:
+
+- **for the archive being cured** the sixth is read, recorded and weighed, not applied, as NJ
+  Transit's first three are at NJ Transit's Redeploy: its `last_check`, `last_refresh_error`,
+  `consecutive_failures` and `refresh_failing`;
+- **for every other archive** it applies. `static-refresh-failing` on `/healthz` is one code
+  for six archives, so read each archive's `refresh_failing` before saying whose it is: the
+  code stops the Redeploy only where another archive's names an arm;
+- **the publication is checked independently first**: the newest scheduled monitor run's static
+  line for that archive downloaded it and passed the app's gate;
+- **what is weighed is `last_refresh_error`**, because a cold start has only its own gates. A
+  publication a refresh refused for its framing (bytes after the archive's end or before its
+  start, a member named twice) a cold start loads whole; the framing is judged first, so that
+  refusal says nothing of what else is wrong with it. One refused for a decorative member
+  that does not draw, or for having none of something the schedule serving has ("the build has
+  none of these, and the schedule serving has:" and their names), a cold start loads with less
+  than is serving now, so the Redeploy is a loss there and not a cure, though the monitor's
+  static line may pass it; where the publisher dropped the thing on purpose and the publication
+  is right, that Redeploy is how it is taken, as Ben's recorded choice. One the always-gate
+  refuses a cold start does not load at all;
+- **a `failed` check is not a publication the process will not take.** It means the publisher is
+  not answering this process, and a cold start that meets the same answer serves nothing of
+  that system. There the Redeploy waits for a check that reads `unchanged` or `promoted`, or
+  goes ahead as Ben's recorded choice.
+
+It is recorded where NJ Transit's is: a day-one record that opens a docs-only close-out
+branch, with the read's values and the choice.
 
 ### Live upstream contract monitor
 

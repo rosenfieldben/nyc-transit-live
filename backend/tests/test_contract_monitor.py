@@ -7530,6 +7530,13 @@ def _run_beside_refreshes(
 
 # The line's detail up to the archives it names, and the words its WARN opens with.
 _FAILING_REFRESH = "degraded: static-refresh-failing; " + _REFRESH_FAILING_NOTE
+
+
+def _raised_for(raised: str) -> str:
+    """The line's detail where /api/status names whose refresh is failing: the names first."""
+    return f"degraded: static-refresh-failing; raised for {raised}; {_REFRESH_FAILING_NOTE}"
+
+
 _WARNED_REFRESH = "static-refresh-failing is a WARN in this run, whose "
 
 
@@ -7578,7 +7585,7 @@ def test_a_failing_refresh_of_an_archive_this_run_did_not_take_warns(
     ] == [line]
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.WARN,
-        f"{_FAILING_REFRESH}; raised for {archive} (failures); "
+        _raised_for(f"{archive} (failures)") + "; "
         f"{_WARNED_REFRESH}{line} line refused or could not download it",
     )
     assert reading.failing == ()
@@ -7599,7 +7606,7 @@ def test_a_failing_refresh_of_an_archive_this_run_took_fails(monkeypatch, archiv
     )
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
-        f"{_FAILING_REFRESH}; raised for {archive} (failures)",
+        _raised_for(f"{archive} (failures)"),
     )
     assert reading.failing == ("static-refresh-failing",)
 
@@ -7628,7 +7635,7 @@ def test_a_static_line_that_reports_without_refusing_excuses_no_refresh(
     assert reason in lines[line].detail
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
-        f"{_FAILING_REFRESH}; raised for {archive} (age)",
+        _raised_for(f"{archive} (age)"),
     )
     assert reading.failing == ("static-refresh-failing",)
 
@@ -7648,7 +7655,7 @@ def test_one_railroads_download_does_not_excuse_the_others_refresh(monkeypatch, 
     assert lines["railroad-static"].detail.startswith("LIRR ")
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
-        f"{_FAILING_REFRESH}; raised for railroad_MNR (failures)",
+        _raised_for("railroad_MNR (failures)"),
     )
     assert reading.failing == ("static-refresh-failing",)
 
@@ -7691,7 +7698,7 @@ def test_two_failing_refreshes_warn_only_where_the_run_took_neither(
     monkeypatch, failing, taken_ill, raised, clause
 ):
     lines, reading = _run_beside_refreshes(monkeypatch, _refreshed_archives(**failing), **taken_ill)
-    detail = f"{_FAILING_REFRESH}; raised for {raised}"
+    detail = _raised_for(raised)
     if clause is not None:
         detail += f"; {_WARNED_REFRESH}{clause}"
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
@@ -7739,7 +7746,7 @@ def test_an_archive_or_an_arm_the_monitor_does_not_know_is_counted_and_fails(
     )
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
-        f"{_FAILING_REFRESH}; raised for {raised}",
+        _raised_for(raised),
     )
     assert reading.failing == ("static-refresh-failing",)
 
@@ -7752,7 +7759,7 @@ def test_an_unknown_archive_that_is_not_failing_is_not_counted(monkeypatch):
     )
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.WARN,
-        f"{_FAILING_REFRESH}; raised for subway (failures); "
+        _raised_for("subway (failures)") + "; "
         f"{_WARNED_REFRESH}subway-static line refused or could not download it",
     )
 
@@ -7840,9 +7847,19 @@ def test_a_run_that_asked_for_no_archive_excuses_no_njt_refresh(monkeypatch, why
     assert lines["njt-static"].status == (cm.WARN if why == "a re-run" else cm.FAIL)
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
-        f"{_FAILING_REFRESH}; raised for njt (age)",
+        _raised_for("njt (age)"),
     )
     assert reading.failing == ("static-refresh-failing",)
+
+
+def test_the_phone_push_says_whose_refresh_is_failing(monkeypatch):
+    """The push keeps a detail's first 600 characters, and the code's note alone is longer."""
+    lines, _reading = _run_beside_refreshes(
+        monkeypatch, _refreshed_archives(ferry=["failures", "age"])
+    )
+    detail = lines["production:healthz"].detail
+    assert len(detail) > 600
+    assert "raised for ferry (failures and age)" in mp._cut(detail)
 
 
 def test_an_excused_refresh_excuses_nothing_beside_it(monkeypatch):
@@ -7858,7 +7875,7 @@ def test_an_excused_refresh_excuses_nothing_beside_it(monkeypatch):
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
         "degraded: subway-groups-down, static-refresh-failing; "
-        f"{_REFRESH_FAILING_NOTE}; raised for ferry (failures); "
+        f"raised for ferry (failures); {_REFRESH_FAILING_NOTE}; "
         f"{_WARNED_REFRESH}ferry-static line refused or could not download it",
     )
     assert reading.failing == ("subway-groups-down",)

@@ -214,17 +214,22 @@ async def test_a_failed_transfer_is_failed_and_on_the_record(archive, fault, pro
 
 
 async def test_a_deadline_is_failed_and_on_the_record(process, monkeypatch):
-    """The transfer's own (DOWNLOAD_DEADLINE_S), which staged_fetch's record would skip as the
-    cancellation it arrives as."""
+    """The transfer's own (DOWNLOAD_DEADLINE_S, 120 s), which staged_fetch's record would skip as
+    the cancellation it arrives as. THE CHECK GIVES IT NONE OF ITS OWN, so what is read here is
+    the deadline a check in production has: without one, a publisher that trickles its body
+    holds the one worker, and every archive's refresh with it."""
     live = process.held("path")
-    real = static_shared.conditional_get
+    given = []
+    real = asyncio.timeout
 
-    async def hurried(url, held):
-        return await real(url, held, deadline_s=0.01)
+    def hurried(seconds):
+        given.append(seconds)
+        return real(0.01 if seconds == 120 else seconds)
 
-    monkeypatch.setattr(static_shared, "conditional_get", hurried)
+    monkeypatch.setattr(static_shared.asyncio, "timeout", hurried)
     process.publishers.serving["path"].before = asyncio.Event().wait
-    assert await process.check("path") == "failed"
+    ended = await asyncio.wait_for(process.worker.check_public("path", "timer"), 10)
+    assert (ended, given) == ("failed", [120])
     assert process.record("path").last_refresh_error == "TimeoutError"
     assert static_shared.archive_status()["path"]["last_download_error"] == "TimeoutError"
     untouched(process, "path", live)
@@ -658,6 +663,65 @@ async def test_no_gate_and_no_build_starts_before_the_cold_start_has_settled(pro
     process.app.state.static["path"] = path  # its warmup's assignment settles the cold start
     assert await check == "promoted"
     assert gated == [True]
+
+
+async def test_the_decorative_gate_run_alone_waits_for_the_cold_start_too(process, monkeypatch):
+    """Arm (c)'s, over a generation serving without its lines: it reads every shape, and is a
+    gate as much as the stage's are (Q25)."""
+    damaged = hold_without_its_member(process, "subway")
+    process.app.state.path_static_status = "loading"
+    path = process.app.state.static.pop("path")
+    gated = []
+    real = public_archives.decorative_failure
+
+    def watched(*args):
+        gated.append(process.app.state.static.get("path") is path)
+        return real(*args)
+
+    monkeypatch.setattr(public_archives, "decorative_failure", watched)
+    process.publishers.serve("subway", repacked(damaged), etag='"two"')
+    check = asyncio.create_task(process.check("subway"))
+    for _ in range(2000):
+        if len(process.slept) >= 5 or check.done():
+            break
+        await asyncio.sleep(0.001)
+    assert gated == []
+    process.app.state.static["path"] = path
+    assert await check == "unchanged"
+    assert gated == [True]
+
+
+@pytest.mark.parametrize(
+    "fault,said",
+    [
+        ("503", "HTTPStatusError: Server error '503 Service Unavailable' for url "),
+        ("a builder's raise", "GenerationBuildError: PATH's trips table could not be built"),
+        ("a gate's", None),
+    ],
+)
+async def test_the_log_says_what_the_status_leaves_out(fault, said, process, monkeypatch, caplog):
+    """/api/status publishes a fault's type and never its text; the log has the text, as the
+    cold start's does, so a moved url is told from a block and a builder's fault has a name."""
+    if fault == "503":
+        process.publishers.serve("path", b"", status=503)
+    elif fault == "a gate's":
+        process.publishers.serve("path", b"not a zip", etag='"x"')
+    else:
+        process.publishers.serve("path", body("path", "two"), etag='"two"')
+
+        def broken(path, **more):
+            raise static_shared.GenerationBuildError("PATH's trips table could not be built")
+
+        entry = static_refresh.replace(public_archives.PUBLIC["path"], build=broken)
+        monkeypatch.setitem(public_archives.PUBLIC, "path", entry)
+    caplog.set_level("INFO")
+    await process.check("path")
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    if said is None:
+        assert warned == []  # our own words, which last_refresh_error publishes whole
+    else:
+        assert len(warned) == 1 and f"check (timer): {said}" in warned[0]
+        assert process.record("path").last_refresh_error == said.partition(":")[0]
 
 
 async def test_an_unchanged_check_waits_for_no_cold_start(process):

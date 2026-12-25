@@ -1330,7 +1330,14 @@ async def check_public(
         return None
     body_bytes: int | None = None
 
-    def done(outcome: str, error: str | None = None) -> str:
+    def done(outcome: str, error: str | None = None, fault: Exception | None = None) -> str:
+        if fault is not None and not isinstance(fault, StaticValidationError):
+            # WHAT /api/status DOES NOT SAY (describe_failure publishes a type, never a fault's
+            # text) the log does, as the cold start's does: the HTTP status, or the table a
+            # builder could not read.
+            logger.warning(
+                "%s check (%s): %s: %s", archive.label, trigger, type(fault).__name__, fault
+            )
         if outcome in (REFUSED, FAILED):
             # By the worker and for every way a check ends short, a cut transfer included,
             # where staged_fetch's own record skips a cancellation (3.3, 4.2).
@@ -1356,7 +1363,7 @@ async def check_public(
     try:
         answer = await io.ask(archive.url(), record.validators)
     except Exception as exc:  # noqa: BLE001 - every transfer failure is this check's `failed`
-        return done(FAILED, describe_failure(exc))
+        return done(FAILED, describe_failure(exc), exc)
     if answer.raw is None:
         # THE PUBLISHER'S OWN WORD, and nothing held changes with it.
         body_bytes = 0
@@ -1370,7 +1377,7 @@ async def check_public(
         except StaticValidationError as exc:
             return done(REFUSED, describe_failure(exc))
         except _BuildRaised as raised:
-            return done(REFUSED, describe_failure(raised.fault))
+            return done(REFUSED, describe_failure(raised.fault), raised.fault)
         except Exception as exc:  # noqa: BLE001 - see check_njt, whose rule this is
             logger.exception("%s check (%s): fault after the download", archive.label, trigger)
             return done(FAILED, f"the check could not finish: {describe_failure(exc)}")
@@ -1550,9 +1557,14 @@ class RefreshWorker:
         NJ TRANSIT'S FIRST AMONG THOSE DUE, read as due when the worker looks: with one check in
         flight and several falling due behind it, NJ Transit's waits for that one to end and
         for no other. Among the five, the one due earliest, and at one instant in
-        static_generations.ARCHIVES' order."""
-        now = self.io.clock()
+        static_generations.ARCHIVES' order.
+
+        THE CLOCK IS READ AFTER next_action HAS READ IT, never before: a check of NJ Transit's
+        that something starts at once (a deferred check's re-run, a run of the evidence, a
+        crossing) is due at the instant next_action read, which an earlier reading would call
+        still to come, and every overdue archive would go ahead of it (the review's F1)."""
         njt = self.next_action()
+        now = self.io.clock()
         if njt is not None and njt[0] <= now:
             return njt[0], NJT, njt[1]
         queue = [(njt[0], -1, NJT, njt[1])] if njt is not None else []
@@ -1664,6 +1676,8 @@ class RefreshWorker:
             generation = await self.io.load(system)
         except Exception as exc:  # noqa: BLE001 - a try that raises is a try that failed
             error = describe_failure(exc)
+            # The loader words a failed download in the log itself, and not what it raises.
+            logger.warning("%s static GTFS retry failed (%s: %s)", system, error, exc)
         if generation is not None and generation.stops:
             promoted = static_generations.assign(self.app, generation, now=self.io.clock())
             self.cold_start_assigned(*promoted, memory=build_memory(before, self.io.memory()))

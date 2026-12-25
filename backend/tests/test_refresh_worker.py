@@ -24,6 +24,7 @@ from test_static_builders import (
 )
 
 import main
+import models
 import njt_auth
 import njt_static
 import public_archives
@@ -32,6 +33,7 @@ import static_generations
 import static_refresh
 import static_shared
 import warmups
+from feeds import njt as njt_feed
 from routes import status as status_routes
 
 pytestmark = pytest.mark.anyio
@@ -184,6 +186,23 @@ async def test_the_validity_trigger_fires_once_at_each_crossing(process):
         await process.check("subway")
 
 
+@pytest.mark.parametrize("outcome", ["refused", "failed"])
+async def test_a_crossing_whose_check_ends_badly_does_not_fire_again(outcome, process):
+    """One request at the crossing and then the timer's: marked fired by the check that answers
+    it, whatever its end, or a publisher down that day would be asked without a pause."""
+    known = {"status": 503} if outcome == "failed" else {"etag": '"x"', "conditional": False}
+    process.publishers.serve("subway", b"not a zip", **known)
+    process.clock.now = BAND - 5
+    process.record("subway").next_check_at = BAND + 50 * HOUR
+    made = await run_until(process, BAND + 3 * HOUR)
+    assert [m for m in made if m[1] == "subway"] == [
+        (BAND, "subway", "validity", outcome),
+        (BAND + HOUR, "subway", "timer", outcome),
+        (BAND + 2 * HOUR, "subway", "timer", outcome),
+        (BAND + 3 * HOUR, "subway", "timer", outcome),
+    ]
+
+
 async def test_a_crossing_and_a_timer_due_together_are_one_validity_check(process):
     process.record("subway").next_check_at = BAND - 30
     process.clock.now = BAND + 30
@@ -281,6 +300,78 @@ async def test_nj_transits_waits_for_the_check_in_flight_and_for_no_other(njt_be
     process.publishers.serving["subway"].before = takes_ten_seconds
     made = await run_until(process, NOW + 11)
     assert [m[1] for m in made] == ["subway", "njt", "path", "ferry", "railroad_LIRR"]
+
+
+@pytest.mark.parametrize(
+    "asked_by,trigger",
+    [("a decode", "timer"), ("a crossing", "validity"), ("the evidence", "behind")],
+)
+async def test_what_starts_nj_transits_check_at_once_goes_ahead_of_the_overdue(
+    asked_by, trigger, njt_beside
+):
+    """ON A CLOCK THAT MOVES BETWEEN TWO READINGS, as a real one does. These checks are due at
+    the instant the worker reads, not at a time written down before, and read against an
+    earlier instant each was still to come: the five overdue went first, one after another."""
+    process = njt_beside
+    with_njt(process, due=NOW + 6 * HOUR)
+    for archive in ARCHIVES:
+        process.record(archive).next_check_at = NOW - 10
+    state, record = process.app.state, process.worker.njt
+    if asked_by == "a decode":
+        record.waiting, record.next_check_at, record.next_trigger = "decode", None, "timer"
+    elif asked_by == "a crossing":
+        live = state.static["njt"]
+        identity = static_refresh.replace(live.identity, service_through="20270110")
+        state.static["njt"] = static_refresh.replace(live, identity=identity)
+    else:
+        record.last_check = "unchanged"
+        state.njt_behind_run = njt_feed.BehindRun(since=NOW - 1, latest=NOW - 1)
+
+    def ticking():
+        process.clock.now += 1e-3
+        return process.clock.now
+
+    process.io.clock = ticking
+    chosen = process.worker.next_check()
+    assert chosen is not None and chosen[1:] == ("njt", trigger)
+
+
+async def test_a_token_of_another_mint_is_looked_for_while_the_fives_timers_run(
+    njt_beside, monkeypatch
+):
+    """NJ Transit's check waiting for a new mint, no train decoding and nothing due for an hour
+    among the five: the cache is read again each MINT_RECHECK_S, and not at the next check."""
+    monkeypatch.setattr(static_refresh, "MINT_RECHECK_S", 0.02)
+    process = njt_beside
+    with_njt(process, due=NOW)
+    token = {"value": njt_auth.BorrowedToken("tok-1", 1)}
+    posts: list = []
+
+    async def fetch(borrowed):
+        posts.append(borrowed.token)
+        if borrowed.token == "tok-1":
+            raise njt_auth.NjtTokenRefused("refused")
+        return njt_world.archive()
+
+    process.io.borrow = lambda: token["value"]
+    process.io.fetch = fetch
+    loop = asyncio.create_task(process.worker.run())
+    try:
+        for _ in range(500):
+            if process.worker.njt.waiting == "mint":
+                break
+            await asyncio.sleep(0.01)
+        assert process.worker.next_check()[:2] == (NOW + HOUR, "subway")
+        token["value"] = njt_auth.BorrowedToken("tok-2", 2)  # minted by a poll; nothing wakes
+        for _ in range(500):
+            if process.worker.njt.last_check == "unchanged":
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+    assert posts == ["tok-1", "tok-2"]
+    assert process.clock.now == NOW  # and no timer had to come due for it
 
 
 async def test_nj_transits_wait_for_a_token_holds_no_other_archive_back(njt_beside):
@@ -557,6 +648,13 @@ async def test_a_system_that_failed_at_boot_is_tried_on_the_rungs_until_it_loads
         held.identity.promoted_at + HOUR * (0.9 + 0.2 * jitter)
     )
     assert record.retry_at is None
+    # The memory at each end of the load that built it: the five tries before it read once each.
+    assert record.last_build_memory == {
+        "vm_rss_kb_before": 6,
+        "vm_rss_kb_after": 7,
+        "vm_hwm_kb_before": 6,
+        "vm_hwm_kb_after": 7,
+    }
     assert process.held("railroad_LIRR") is before
     # A first assignment ends no sleep: its first rows arrive on the next cycle.
     assert not process.app.state.poll_wake.is_set()
@@ -614,8 +712,9 @@ async def test_a_retry_waits_for_the_cold_start_to_settle_and_holds_no_other_che
     ],
     ids=["a fault", "a build", "the attempt's deadline", "a torn file", "no station"],
 )
-async def test_a_try_that_ends_any_way_but_loaded_is_on_the_record(ends, error, process):
-    """staged_fetch records a download that failed. What else can end a try, the worker does."""
+async def test_a_try_that_ends_any_way_but_loaded_is_on_the_record(ends, error, process, caplog):
+    """staged_fetch records a download that failed. What else can end a try, the worker does,
+    and the log has the text of a fault the record names by its type."""
     process.app.state.static.pop("railroad_MNR")
     live = process.held("railroad_LIRR")
 
@@ -635,6 +734,9 @@ async def test_a_try_that_ends_any_way_but_loaded_is_on_the_record(ends, error, 
     assert (record["last_download_error"], record["failed_downloads"]) == (error, 1)
     assert process.held("railroad_MNR") is None
     assert process.worker.next_public("railroad_MNR") == (NOW + 45, "cold-start")
+    said = [r.getMessage() for r in caplog.records if "retry failed" in r.getMessage()]
+    raised = f"MNR static GTFS retry failed ({error}: {ends})"
+    assert said == ([raised] if isinstance(ends, Exception) else [])
 
 
 async def test_a_retry_is_under_the_cold_starts_attempt_deadline(process, monkeypatch):
@@ -861,7 +963,8 @@ async def test_healthz_names_the_code_when_any_one_archive_has_an_arm(archive, n
     live = process.app.state.static["njt"]
     identity = static_refresh.replace(live.identity, service_through="20270601")
     main.app.state.static["njt"] = static_refresh.replace(live, identity=identity)
-    assert "static-refresh-failing" not in (await get("/healthz")).json()["degraded"]
+    before = await get("/healthz")
+    assert "static-refresh-failing" not in before.json()["degraded"]
     record = process.worker.njt if archive == "njt" else process.record(archive)
     record.consecutive_failures = 3
     answer = await get("/healthz")
@@ -871,8 +974,10 @@ async def test_healthz_names_the_code_when_any_one_archive_has_an_arm(archive, n
         name: ["failures"] if name == archive else [] for name in entries
     }
     assert len(entries) == 6
-    # Never gating: the reasons that decide the status code do not name it.
-    assert "static-refresh-failing" not in answer.json().get("reasons", [])
+    # Never gating: it is said, and moves neither the status nor a reason for one.
+    assert "static-refresh-failing" not in models.HEALTH_GATING_CODES
+    said = [(a.status_code, a.json()["status"], a.json().get("reasons")) for a in (before, answer)]
+    assert said[0] == said[1]
 
 
 # ---------------------------------------------------------------------------

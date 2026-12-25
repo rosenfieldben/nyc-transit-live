@@ -24,7 +24,9 @@ naming:
   - path_rt_dup_a.pb / path_rt_dup_b.pb: a duplicate pair, two polls with
     identical entity content but differing header timestamps.
   - path_stops.json: the 13a parent stops table (load_path_static()["stops"]),
-    mirroring railroad_lirr_stops.json, so the decode goldens are network-free.
+    mirroring railroad_lirr_stops.json, so the decode goldens are network-free. A
+    cached archive is read whatever its age: delete data/gtfs_static/gtfs_path.zip
+    first to take the table from today's.
   - path_rt_gen_a_expected.json: the decoder's expected output for gen_a
     ({now, trains, arrivals} with `now` frozen to gen_a's header timestamp),
     to be verified MANUALLY against the printed counts and sample rows before

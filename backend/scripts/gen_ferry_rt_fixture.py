@@ -179,8 +179,9 @@ def main() -> int:
     if join_misses:
         print(
             f"FAILED: {join_misses} boats did not join the static route map captured this "
-            "session; the static and realtime disagree right now. Re-run (the static may be "
-            "mid-refresh) rather than committing a fixture that fails its own join golden."
+            "session; the static and realtime disagree right now. A cached archive is read "
+            f"whatever its age: delete {ferry_static.FERRY_STATIC_ZIP} to download today's, and "
+            "re-run, rather than committing a fixture that fails its own join golden."
         )
         return 1
 

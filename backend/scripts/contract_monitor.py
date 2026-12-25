@@ -3590,6 +3590,11 @@ def _production_health(
             clause = _stale_clause(stale, unnamed)
             if clause is not None:
                 parts.append(clause)
+            # WHOSE REFRESH, BEFORE THE NOTE THAT SAYS WHAT A FAILING ONE MEANS: the phone push
+            # keeps a detail's first monitor_push.DETAIL_CHARS characters, and after the note
+            # the archive's name was past them.
+            if "static-refresh-failing" in known and refreshes is not None:
+                parts.append(_refresh_raised_for(refreshes))
             # A code whose name reads like an outage and is not one gets its
             # sentence, so the job summary answers "what do I do about this"
             # without the reader having to know the vocabulary.
@@ -3598,8 +3603,8 @@ def _production_health(
                 parts.append(_unmapped_route_names(unmapped_routes))
             if "njt-schedule-behind" in known:
                 parts.append(_schedule_witness_clause(status))
-            if "static-refresh-failing" in known:
-                parts += _refresh_clauses(refreshes, excused)
+            if "static-refresh-failing" in known and excused:
+                parts.append(_refresh_excuse(refreshes))
         if unknown:
             # Counted, never quoted. See the docstring.
             parts.append(f"{unknown} unrecognized code(s), newer than this monitor")
@@ -3683,14 +3688,8 @@ def _refresh_excused(refreshes: FailingRefreshes, untaken: frozenset[str]) -> bo
     )
 
 
-def _refresh_clauses(refreshes: FailingRefreshes | None, excused: bool) -> list[str]:
-    """What production:healthz says of static-refresh-failing after its note: the archives it
-    is raised for with their arms, and, where it is a WARN, the lines of this run that
-    refused or could not download them. Where /api/status names none, nothing beside a FAIL,
-    and beside a WARN that njt-static refused its download."""
-    warned = "static-refresh-failing is a WARN in this run, whose "
-    if refreshes is None:
-        return [warned + "njt-static line refused its download"] if excused else []
+def _refresh_raised_for(refreshes: FailingRefreshes) -> str:
+    """The archives static-refresh-failing is raised for, each with its arms."""
     names = []
     for archive, (arms, more) in refreshes.archives.items():
         words = list(arms)
@@ -3700,14 +3699,21 @@ def _refresh_clauses(refreshes: FailingRefreshes | None, excused: bool) -> list[
     raised = [", ".join(names)] if names else []
     if refreshes.unknown:
         raised.append(f"{_plural(refreshes.unknown, 'archive')} this monitor does not know")
-    clauses = ["raised for " + "; and ".join(raised)]
-    if excused:
-        lines = list(dict.fromkeys(_REFRESHED_ARCHIVES[key] for key in refreshes.archives))
-        clauses.append(
-            f"{warned}{' and '.join(lines)} line{'s' if len(lines) > 1 else ''} refused or "
-            f"could not download {'them' if len(refreshes.archives) > 1 else 'it'}"
-        )
-    return clauses
+    return "raised for " + "; and ".join(raised)
+
+
+def _refresh_excuse(refreshes: FailingRefreshes | None) -> str:
+    """Why static-refresh-failing is a WARN in this run: the lines of it that refused or could
+    not download the archives it is raised for; and where /api/status names none, that
+    njt-static refused its download."""
+    warned = "static-refresh-failing is a WARN in this run, whose "
+    if refreshes is None:
+        return warned + "njt-static line refused its download"
+    lines = list(dict.fromkeys(_REFRESHED_ARCHIVES[key] for key in refreshes.archives))
+    return (
+        f"{warned}{' and '.join(lines)} line{'s' if len(lines) > 1 else ''} refused or "
+        f"could not download {'them' if len(refreshes.archives) > 1 else 'it'}"
+    )
 
 
 # A subway route id as the feeds and routes.txt spell them ("1", "6X", "GS", "SI"). The

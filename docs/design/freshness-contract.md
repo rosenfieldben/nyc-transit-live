@@ -2435,7 +2435,9 @@ is re-measured on the build branch and bears on Q7's envelope clock and on
 **It does not decide F06/A05 or F07/A06**, which stay Release 2 design work (the 2026-10-12
 record, Section 4 item 6). One consequence touches this amendment and is stated so it is not
 mistaken for a decision: Q1's static index is loaded once per process (F07/A06), so a station
-whose routes change in a publication keeps its old expected contributors until a restart.
+whose routes change in a publication keeps its old expected contributors until a restart. **Amended
+2026-12-24 (Release 2, Step 4b):** until the running process's hourly check takes that
+publication; no restart is needed (`docs/design/static-refresh.md`, 3.2).
 
 **It does not decide H1 or H3.** Each rides the branch that next edits its file (Section 4,
 the closing notes): H1 the railroad decoder, H3 the popup controller. A build of this

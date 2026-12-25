@@ -5843,6 +5843,173 @@ Added 2026-12-23, `claude/release2-step4a-generations`; Claude's, as Claude's br
 
 **Amended 2026-12-24 (`claude/release2-step4a-close-out`): Step 4a merged, in production, and the watch closed.** Step 4a merged at 18:17:48 UTC on 2026-12-23 (13:17:48 Eastern) as `4ce75cb` ([PR #174](https://github.com/rosenfieldben/nyc-transit-live/pull/174)), its tree the tip's, `b7a9da7`'s. Its deployment record, 8799669777, went `in_progress` at 18:17:55 and `success` at 18:18:31 UTC (13:17:55 and 13:18:31 Eastern). Every production value here is Claude's read, as the ledger records it. **The cold start** assigned each of the five as one generation: the ferry's at 18:18:24.476, PATH's at 18:18:33.052, the LIRR's and Metro-North's together at 18:18:44.561 and the subway's at 18:18:49.117 UTC (13:18:24.476 to 13:18:49.117 Eastern; each one's `promoted_at`), and NJ Transit's at 18:18:43.880 UTC (13:18:43.880 Eastern), the publication production already held by its `content`. **Day one** (18:19:54 to 18:20:04 UTC, 13:19:54 to 13:20:04 Eastern; Claude's Read 2) read PR #174's list as built: six entries in `static_archives`, each of the five naming a generation whose `sha256` was that of the publisher's archive as Claude downloaded it then; the eleven static tables byte for byte as before the merge, with their headers; and every GET route and the page answering. One clause was read short: `/api/bus-route/{route_id}`'s headers were read after the merge and not with the read before it, though Claude's pass on `8471489`, in the ledger's record, set Read 2's capture of the route beside the one kept from PR #172's day one, on the code the merge replaced, and found the body and each header compared the same. Of the refresh's thirteen fields on the five entries, null until 4b, each read null on each of the five, eight as Claude's brief for the record named them and five as the same pass read them in Read 2's capture of `/api/status`. **The watch is closed** on runs 532 and 533, the first two scheduled runs created after the merge, first attempts, 4 h 52 min 29 s and 12 h 0 min 55 s after it (arithmetic): each `production:statics`, `production:healthz` and `production:njt-schedule` PASS, 0 of 106 and 0 of 37, with no dispatch and no re-run between the merge and run 533. NJ Transit's first two timer checks behind the derived statuses each read `unchanged`. The Watch above is the whole step's: its good check on each archive and its stamps are 4b's and 4c's (item 41). **What production has not shown:** Step 4a replaces no archive, so no swap of any of the five has happened and the reader rule and the live-state rule have met none there; item 42's exception (b), an entry for an archive held from a warm cache, cannot show at a deploy, which downloads every archive, and the one start that could show it is a restart that keeps the disk, which is unmeasured (3.9 and 4.10); and exception (c), a builder's raise retried, was not seen. **The read before the merge** began 17 min 48 s before the merge commit (arithmetic), with the check due next, 22:38:05.915 UTC (17:38:05.915 Eastern), not yet passed, so Open at the build's item 40 was met, and the runbook's conditions 1 to 4 and the first half of 5 held at it. The second half of 5, the newest scheduled run's static lines, Claude could not read, and it was met two ways: Ben read run 531's lines before the merge, and Claude's own GETs at 18:01:07 UTC (13:01:07 Eastern) found every public publisher answering. Known gaps at merge, above, stands as written, with one row added 2026-12-24, on A02's witness. Each of its sixteen rows is carried to the ledger's live list as a row of its own with its owed branch. Every value and its source are in the ledger's record "PR #174's merge and Release 2's Step 4a in production" (`docs/reviews/audit-2026-10-12.md`, under its live list).
 
+### Step 4b: what was built, 2026-12-24 (`claude/release2-step4b-refresh`)
+
+**Amended 2026-12-24 (Step 4b built):** built on `claude/release2-step4b-refresh`, forked from `main` at `31ee2d5` (PR #175's merge), which deploys on its merge: a cold start and one NJ Transit mint. By "Open at the build" items 58 to 73. The bus index is not on it (item 58), and neither is a stamp or a change to the page (4c). Where each piece is:
+
+- **The transfer.** `static_shared.Validators` is a response's `ETag` and `Last-Modified` as sent; `conditional_get` is the refresh's GET, which reads the status before anything raises for it. The cold start's `staged_fetch` keeps the validators of the response it promotes beside the sha256 of its bytes, and `arrived` has a generation's identity name them only where the bytes it was built from are those bytes.
+- **What each archive's check is made of** is `backend/public_archives.py`: its URL, its cache, its loader's gate and builder, its decorative member; `refuse_the_stage` and `refuse_the_build` are 3.3's rules for all five (item 62).
+- **The check** is `static_refresh.check_public`, in item 60's order, over the seam NJ Transit's has (`RefreshIO`, which gains `ask`, `load` and `retry_delay`). `finish_public` writes its record; `public_failing_arms` its two arms (item 67).
+- **The worker** is the one there was. `RefreshWorker.public` is the five's records, `next_public` one archive's next check, `next_check` the queue's choice (item 59), `cold_start_assigned` the handoff (items 65 and 66), `take_over` and `retry` the railroad system a cold start left without (item 64). `check_njt`, `finish`, `next_action` and every rule of NJ Transit's are as they were.
+- **Q10.** `MAX_AGE_DAYS` and the age test are gone from five loaders, and with them each one's arm for a failed download over a usable cache, which no start can reach now. `cache_is_fresh` is the bus index's.
+- **The surfaces.** `static_refresh.archive_entries`, `routes/status.py`'s `_any_refresh_failing`, `models.StaticArchiveStatus.last_check_body_bytes`; `static_generations._board` (item 70); the monitor's `Result.untaken`, `_failing_refreshes` and `_refresh_excused` (item 68); the README and its runbook (items 68 and 69).
+
+#### Step 4b: nothing else changed
+
+- **The pin** (item 72) passes with its literals untouched on every commit.
+- **The comparison** (outside the repository). The fork point and the tip, each in a process of its own over one copy of a data directory and one simulator an app, on one shared clock that moves only when both are at rest, with every source of chance held alike, so that NO field and no header is masked. Four worlds (cold; held from a warm cache; Metro-North refused at boot and throughout; one subway group failing after a good poll), each at the app's own hour and again at a two-second period, in which each archive was found unchanged at least fifty times. All 26 GET routes, the boards of every station the publications name and one no system has, the page and every file under `frontend/`, each parameterless route again with gzip accepted and each answer that carried an `ETag` again with `If-None-Match`: status, headers in order, and body bytes. **28,378 responses compared, 0 differing.** The fork point against itself reads 0 of 28,378 too, `/api/status` included.
+- **On `/api/status`**, compared at 46 instants key path by key path, what differs is item 72's list, and two more that another item names: `static_archives.njt.last_check_body_bytes`, absent at the fork point and null here (item 67), in every world; and, with Metro-North refused throughout, its `failed_downloads`, 1 against 4 at t = 120 s, the worker's tries at 15, 45 and 105 s (item 64). In the warm-cache world NJ Transit's `last_check` and `last_check_trigger` read `unchanged` and `timer` where they read `promoted` and `cold-start` (item 65). `/openapi.json` differs in the new field and in the endpoints' descriptions that said a table holds for the session.
+- **Two worlds the fork point cannot pass.** Metro-North refused at boot and answering from t = 60 s: at t = 120 s the fork point serves the LIRR's 128 stations and none of Metro-North's, its board of Grand Central a 404, having asked once; this branch serves 128 and 114, both systems' lines and that board, Metro-North promoted at t = 105 s. PATH republished at t = 60 s with Newark renamed, a 25 s period: at t = 120 s the fork point says Newark; this branch says the new name on the stations and the board, promoted at t = 75 s, the check after it `unchanged` with 0 body bytes. At the app's own hour both say Newark at t = 120 s, and this branch the new name from t = 3,600 s.
+- **Over real archives** (copies of July's, from a developer's cache; no request made), one check each on this machine: a 304 in about 1 ms; the same members in other bytes in 1 to 39 ms, `unchanged`; one station renamed, promoted in 4.6 s for the subway, 4.2 s for LIRR, 6.9 s for Metro-North, 2.6 s for PATH and 33 ms for the ferry, the longest gap in a 5 ms heartbeat on the serving loop 143 ms.
+
+#### Step 4b: the gates, at the fork point and on each commit
+
+Every tier was run locally under `CI=true`, on a Mac, CPython 3.12.13 from `backend/.venv`, on every commit. The contract API tier fails two scenarios here at the fork point too (`test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines`, `test_most_subway_groups_down_reaches_healthz`): macOS drops connections past the simulator's listen backlog of 5. The counts are with that backlog raised to 128 from outside the tree, where the fork point passes 48 of 48.
+
+| Gate | `31ee2d5` | `3b486c3` (validators) | `8374004` (the switch) | `124c594` (F06) | `27c7f78` (4a's debts) | `c243179` (the monitor) | `5b08a63` (README, runbook) | `486f4fe` (the rulings) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ruff, ruff format, contract lint, mypy (32 files; 33 from `8374004`) | clean | clean | clean | clean | clean | clean | clean | clean |
+| pytest (one more is skipped here, a Linux-only read of `/proc`) | 3742 | 3774 | 3971 | 3971 | 4028 | 4087 | 4087 | 4087 |
+| node | 459 | 459 | 459 | 459 | 459 | 459 | 459 | 459 |
+| 2026-09-05 harness | A | A | A | B | B | B | B | B |
+| 2026-10-12 harness | C | C | C | C | C | C | C | C |
+| e2e | 445 | 445 | 445 | 445 | 445 | 445 | 445 | 445 |
+| contract API | 48 | 48 | 53 | 53 | 53 | 53 | 53 | 53 |
+| contract browser | 6 | 6 | 6 | 6 | 6 | 6 | 6 | 6 |
+
+A is `15 passed: 4 VERIFIED, 2 PARTLY, 0 REFUTED, 8 FIXED, 1 MEASURED`; B, item 58's, `15 passed: 3 VERIFIED, 3 PARTLY, 0 REFUTED, 8 FIXED, 1 MEASURED`; C `13 passed: 5 VERIFIED, 1 PARTLY, 0 REFUTED, 7 FIXED`. A09's check 1d.1 passed on every run. The review's fixes read 4098 on pytest; the tip's counts are in the pull request's body.
+
+#### Step 4b: the witnesses
+
+Each edited script was run at the fork point and at the tip, and the two outputs diffed.
+
+- **F06.** Fork: Metro-North asked once and never recovered, across 100 shortened intervals; VERIFIED. Tip: asked at 0, 15, 45, 105 and 405 s, its publisher answering from 120 s, and serving from 405 s with no restart, LIRR loaded once and serving one generation throughout; the old arm, the warmup with no worker, still measures one attempt. PARTLY. The fork point's script passes unamended on this branch, since its bare app has no worker, so it would have gone on recording a repaired defect as open.
+- **F07.** Fork: each of the five loaded once, checked never. Tip, per archive: 5 checks, 2 answered 304, about 3,600 body bytes in the other three, 2 promotions (a timer tick and the crossing of the last service day), 1 refusal with the old one serving. PARTLY, for the bus index.
+- **F08** drives the refresh, where a publication meets lines that draw now, and `staged_fetch` by name beside it. **A02** and **A02b** start over a month-old cache with no download and meet the publication at the first check; A02 reads only `last_promoted_at` off the download's record (item 71). **A06c** has the five checked in its world; no number of NJ Transit's moved. **A13** names the new seam. Every one keeps its disposition.
+- **The scripts could reach real publishers, and did.** A running app asks five publishers by itself now, at once after a start over a cache. Before that was noticed, this branch's own runs of unamended scripts sent read-only GETs to them: A06c three times (347 attempts a run, counted later under a wall: 225 to the MTA's S3 host, 61 to PATH's, 61 to the ferry's), F07 twice and F13 once (one each). No mint, nothing to production. `_hermetic.contain()` now refuses at the socket any host that is not this machine's, `backend/tests/conftest.py` does the same for the suite, and both harnesses and the suite were run again under a recorder: no outside host reached. The suite's own lifespan smoke test had been asking five real alert feeds at every run, on `main` too; it no longer does.
+
+#### Step 4b: the mutations
+
+Each in a scratch copy of the tree, the runner outside the repository. Numbered as 6.4 and Step 4b's prompt number them; a letter is one of several ways to make the same mistake; R is the review round's, by its finding.
+
+| # | The mutant | Killed by |
+| --- | --- | --- |
+| 1 | the railroad warmup never hands the missing system over, so it is never retried | `test_refresh_worker::test_a_system_that_failed_at_boot_is_tried_on_the_rungs_until_it_loads[0.0-tries0]` and 4 more |
+| 2 | the conditional headers dropped | `test_public_refresh::test_a_304_is_unchanged_with_no_body_read_and_nothing_built[ferry]` and 36 more |
+| 5 | a second refresh worker started beside the first | `test_refresh_worker::test_a_token_of_another_mint_is_looked_for_while_the_fives_timers_run` and 1 more |
+| 8 | a lenient loader's empty result promoted | `test_public_refresh::test_a_lenient_loaders_empty_result_is_refused_in_a_refresh[the subway's stations-once]` and 9 more |
+| 8b | the subway's empty stations promoted | `test_public_refresh::test_a_lenient_loaders_empty_result_is_refused_in_a_refresh[the subway's stations-once]` |
+| 26 | a 200 of the live content gated and built | `test_public_refresh::test_a_200_of_the_live_content_is_unchanged_and_its_validators_are_sent_next[ferry]` and 15 more |
+| 27a | new bytes under the stored tag read as unchanged | `test_public_refresh::test_a_publisher_that_sends_no_validator_is_asked_plainly` and 1 more |
+| 27b | the live bytes under another tag read as a change | `test_public_refresh::test_a_200_of_the_live_content_is_unchanged_and_its_validators_are_sent_next[ferry]` and 15 more |
+| 28 | the decorative gate in its cold mode in a refresh | `test_public_refresh::test_a_layer_that_serves_is_kept_over_a_candidate_whose_member_fails[subway]` and 2 more |
+| 29 | trailing bytes accepted in a refresh of one of the five | `test_public_refresh::test_a_publications_framing_is_refused_in_a_refresh[ferry-trailing bytes]` and 2 more |
+| 30a | the stage renamed over the cache before the assignment | `test_public_refresh::test_a_rename_that_fails_changes_nothing_else` and 1 more |
+| 30b | the stage renamed over the cache on a refusal | `test_public_refresh::test_a_gates_failure_is_refused_with_its_reason[ferry]` and 38 more |
+| 31a | a refused check assigning | `test_public_refresh::test_a_lenient_loaders_empty_result_is_refused_in_a_refresh[the subway's stations-once]` and 9 more |
+| 31b | a failed check assigning (the live generation dropped) | `test_public_refresh::test_a_failed_transfer_is_failed_and_on_the_record[ferry-a transport fault]` and 20 more |
+| 32a | a refused check's next on a rung and not the timer | `test_refresh_worker::test_the_next_check_is_the_timers_whatever_the_outcome[refused-0.0-3240.0]` and 9 more |
+| 32b | a system with no generation waiting an hour and not its rungs | `test_refresh_worker::test_a_system_that_failed_at_boot_is_tried_on_the_rungs_until_it_loads[0.0-tries0]` and 4 more |
+| 33 | the validity trigger firing at every tick for a generation past its span | `test_refresh_worker::test_a_span_already_past_or_none_or_endless_fires_nothing[20260601]` and 11 more |
+| 33b | a crossing never marked answered, so it fires at every tick | `test_refresh_worker::test_the_validity_trigger_fires_once_at_each_crossing` and 3 more |
+| 34 | the expired arm read for one of the five | `test_refresh_worker::test_no_public_archive_has_an_expired_arm` |
+| 35a | a public archive's age judged at NJ Transit's period | `test_refresh_worker::test_the_age_arm_holds_past_three_hours_and_not_at_them[ferry]` and 4 more |
+| 35b | NJ Transit's age judged at the public period | `test_refresh_worker::test_nj_transits_age_is_judged_at_its_own_period` |
+| 36-static_data | the 30-day rule left in static_data | `test_static_shared::test_no_loader_reads_a_usable_caches_date[subway-a day ahead of the clock]` and 2 more |
+| 36-railroad_static | the 30-day rule left in railroad_static | `test_static_shared::test_no_loader_reads_a_usable_caches_date[railroad-a day ahead of the clock]` and 2 more |
+| 36-path_static | the 30-day rule left in path_static | `test_static_shared::test_no_loader_reads_a_usable_caches_date[path-a day ahead of the clock]` and 2 more |
+| 36-ferry_static | the 30-day rule left in ferry_static | `test_static_shared::test_no_loader_reads_a_usable_caches_date[ferry-a day ahead of the clock]` and 2 more |
+| 36-njt_static | the 30-day rule left in njt_static | `test_static_shared::test_no_loader_reads_a_usable_caches_date[njt-a day ahead of the clock]` and 4 more |
+| 36b | a start over a cache waiting a period for its first check | `test_refresh_worker::test_a_start_over_a_cache_checks_each_archive_at_once_and_plainly` and 1 more |
+| 36c | NJ Transit's start over a cache waiting its six hours | `test_refresh_worker::test_nj_transits_start_over_a_cache_is_checked_after_the_first_decode` |
+| 37 | a gate and a build started before the cold start settled | `test_public_refresh::test_no_gate_and_no_build_starts_before_the_cold_start_has_settled` and 1 more |
+| 37b | a retry started before the cold start settled | `test_refresh_worker::test_a_retry_waits_for_the_cold_start_to_settle_and_holds_no_other_check` |
+| 38 | a cut transfer leaving no record | `test_public_refresh::test_a_failed_transfer_is_failed_and_on_the_record[ferry-a transport fault]` and 25 more |
+| 39 | one of the four NJ Transit fields set on a public entry | `test_refresh_worker::test_an_entry_says_what_the_last_check_did[ferry]` and 4 more |
+| 40 | the validators left as they were after a 200 of the same content | `test_public_refresh::test_a_200_of_the_live_content_is_unchanged_and_its_validators_are_sent_next[ferry]` and 10 more |
+| 41a | one railroad system's promotion replacing the other's generation | `test_public_refresh::test_a_200_of_other_content_is_promoted_whole[railroad_LIRR]` and 2 more |
+| 41b | a retry's first assignment dropping the other system's rows | `test_refresh_worker::test_the_recovered_system_drops_none_of_the_others_live_state` |
+| 42a | the identity's validators taken from the last response, whatever its bytes | `test_static_validators::test_a_file_put_in_the_downloads_place_names_none_of_the_downloads_validators` |
+| 42b | a promotion's identity keeping the validators the request carried | `test_public_refresh::test_a_200_of_other_content_is_promoted_whole[ferry]` and 4 more |
+| 43a | ruling 70 reversed: the 404 kept | `test_static_live_state::test_a_station_only_the_live_generation_names_is_answered_from_it[by hand-subway]` and 9 more |
+| 43b | ruling 70 reversed: an id both generations name answered from the live one | `test_static_live_state::test_a_subway_poll_held_across_a_swap_finishes_under_the_generation_it_took[by hand]` and 47 more |
+| 44 | _new_path_epoch unbounded, under a swap detector that reads true on every poll | `test_static_live_state::test_a_new_epoch_is_never_the_old_one_and_always_comes[draws1-tx]` |
+| 44-pin | a swap detector that reads true on every poll: the pin fails and does not hang | `test_static_answers_pin::test_every_answer_with_one_subway_group_failing_after_a_good_poll` |
+| 45 | the monitor's WARN given whatever archive is failing | `test_contract_monitor::test_a_failing_refresh_of_an_archive_this_run_took_fails[subway-subway-static-refused]` and 28 more |
+| 45b | the monitor's WARN given where the run refused any of the failing archives | `test_contract_monitor::test_two_failing_refreshes_warn_only_where_the_run_took_neither[one of two]` and 1 more |
+| 46 | a second check started while one is in flight, by a wake | `test_refresh_worker::test_two_archives_due_at_once_are_built_one_after_the_other` |
+| R1 | the queue's clock read before NJ Transit's own (F1) | `test_refresh_worker::test_what_starts_nj_transits_check_at_once_goes_ahead_of_the_overdue[a decode-timer]` and 2 more |
+| R3a | a check's fault named by its type alone in the log (F3) | `test_public_refresh::test_the_log_says_what_the_status_leaves_out` and 1 more |
+| R3b | a retry's raise left out of the log (F3) | `test_refresh_worker::test_a_try_that_ends_any_way_but_loaded_is_on_the_record[a fault]` and 2 more |
+| R5 | the archive's name after the note, past what the phone push keeps (F5) | `test_contract_monitor::test_a_failing_refresh_of_an_archive_this_run_did_not_take_warns[subway-subway-static-refused]` and 45 more |
+| R6 | the look for a new mint left to the next public check (F6) | `test_refresh_worker::test_a_token_of_another_mint_is_looked_for_while_the_fives_timers_run` |
+| R7 | a refresh's transfer with no deadline (F7) | `test_public_refresh::test_a_deadline_is_failed_and_on_the_record` |
+| R8 | a crossing marked fired only by a good check (F8) | `test_refresh_worker::test_a_crossing_whose_check_ends_badly_does_not_fire_again[refused]` and 1 more |
+| R12 | arm (c)'s gate run before the cold start has settled (F12) | `test_public_refresh::test_the_decorative_gate_run_alone_waits_for_the_cold_start_too` |
+| R13 | a recovered system's build memory left out (F13) | `test_refresh_worker::test_a_system_that_failed_at_boot_is_tried_on_the_rungs_until_it_loads[0.0-tries0]` and 2 more |
+| R14 | static-refresh-failing made a gating code (F14) | `test_refresh_worker::test_healthz_names_the_code_when_any_one_archive_has_an_arm[ferry]` and 5 more |
+
+54 of 54 killed. From 6.4's list, 7 is Step 4c's and 4 and 10 are Step 4d's (item 58).
+
+#### Step 4b: the review round
+
+One round of the `adversarial-review` workflow on `486f4fe`: five finders, a triage and three verifiers, each in a worktree of its own at that commit. Fifteen findings, fourteen confirmed and one plausible, none refuted. Sorted by section 9 of the prompt:
+
+| Finding | What it was | What was done |
+| --- | --- | --- |
+| F1 | NJ Transit's checks that are due at once (a deferred re-run, the evidence, a crossing) lost their place to every overdue public archive: the queue read the clock before `next_action` did. The tests' clock stood still | **Fixed**, against item 59, and the one finding about what the code does that held the merge. `test_what_starts_nj_transits_check_at_once_goes_ahead_of_the_overdue`, on a clock that moves; R1 |
+| F2 | A publication whose `shapes.txt` is only a header is promoted for LIRR, Metro-North, PATH and the ferry, and a header-only `trips.txt` or `stop_times.txt` for the last two | As ruled: item 62 names the empty-layer refusal for the subway, and a cold start on it serves the same. Known gaps, for a ruling |
+| F3 | A failed check's log line named the fault's type and not its text | **Fixed**: the log says the text, as the cold start's does, and `/api/status` still the type. R3a, R3b |
+| F4 | The runbook's sixth condition fails in the state whose cure is a Redeploy "under the same read" | Item 69's words, not changed here. Known gaps, a question for Ben |
+| F5 | The phone push cut the monitor's line before the archive's name | **Fixed**: the name goes first. R5 |
+| F6, F7, F8, F12, F13 | Behaviour no test held: the look for a new mint beside the five's timers; a transfer's deadline; a crossing whose check ends badly; arm (c)'s wait for the cold start; a recovered system's build memory | **Tested**: R6, R7, R8, R12, R13 |
+| F14 | An assertion that could not fail ("never gating") | **Fixed**: R14 |
+| F9 | A generation emptied by a local fault at the cold start is read as `unchanged` every hour | `main` has the fault; the refresh does not mend it. Known gaps |
+| F10 | A 304 comes before arm (c), so damage in transit under a good tag is kept | Items 60 and 61 as ruled. Known gaps |
+| F11 | `last_download_error` stays after a later `unchanged` check | 3.5's table: the last download that failed, until a promotion; NJ Transit's reads the same. Known gaps |
+| F15 | Two fixture scripts now join a live capture to a cache of any age | **Fixed** in their words: each says to delete the cached archive |
+
+#### Step 4b: choices made where the prompt is silent, each named so it can be rejected by name
+
+- **"Due together" is read when the worker looks**: NJ Transit's check goes before every other that is already due, whatever their instants, so it waits for the one in flight and for no other.
+- **An identity names a response's validators by its bytes**: the sha256 of the file the build read against that of the last promoted response. A second attempt that builds the first attempt's download names them and is no start over a cache.
+- **What is sent**: a validator that is not ASCII is not sent, and an empty header is none.
+- **A status other than 200 and 304**, a 206 included, is recorded as `HTTPStatusError`. A 304 to a request that carried no validator is `unchanged`, by item 60's letter.
+- **`last_check_body_bytes`** is the decoded body's length, and is kept on a refused check and on a fault after the download.
+- **An empty decorative layer** the gate passed is refused for the railroads' index as for the subway's lines, by 3.3's general sentence.
+- **The framing refusals come first** for the five (item 62) and last for NJ Transit, as Step 1 has them.
+- **A railroad's retry waits for the cold start by looking again each second**, not inside the try, so nothing due waits on it; and a try that ends with no download recorded is recorded by the worker.
+- **A check sweeps the orphan stages** a hard kill left beside its cache, since a start over a cache downloads nothing and so sweeps none.
+- **Memory is read around each warmup's whole attempt**, not each build.
+- **The seam is `PUBLIC_REFRESH_PERIOD_S`**, strict as NJ Transit's is; the contract tier pins both at their defaults.
+- **PATH's epoch** falls back to the old one with an `x` after eight equal draws.
+- **The monitor**: a failed mint does not excuse NJ Transit's refresh; an archive or an arm it does not know keeps the FAIL; where production names no archive, the rule before Step 4b holds.
+- **The walls** against real hosts, above, in the suite and in the audit scripts.
+- **Two amendments outside the list**: `freshness-contract.md`'s sentence that a static index is loaded once per process, and `mypy.ini` naming the new module.
+
+#### Step 4b: known gaps at merge
+
+| Gap | Owed by | Its first test |
+| --- | --- | --- |
+| No stamp is served for the five, so an open tab does not follow a swap of theirs until it is reloaded, and such swaps happen from this merge on. Two comments in `frontend/systems/railroad.js` (`:78`, `:286`) say the backend will not try a missing system again, which is false now; the page is not edited here | Step 4c | `reload.spec.js` R1 for those systems against the real server |
+| The bus index is untouched: it builds once, a failed borough is not retried, and `/api/bus-route/{route_id}` reads its status before an await and its partial flag after it | Step 4d | a rebuild assigned while the route's request is held at that await |
+| NJ Transit's board keeps the 404 of item 70's case | Step 4c | item 70's test, for NJ Transit |
+| Nothing compares what production holds with what a publisher serves | Step 5 | an identity on `/api/status` that differs from the run's own download |
+| A publisher that answers a conditional request with the whole body costs that body every hour. `last_check_body_bytes` shows it and nothing bounds it | the watch | that field above 0 on an `unchanged` check, twice |
+| A start over a cache makes one unconditional download per archive, no validator being kept with the file | a volume, if Railway is given one | a second start over one cache whose first request carries the tag |
+| A check of NJ Transit's that falls due while another archive's is in flight waits for it, by at most that check's length: a transfer of up to 120 s, its gates and its build | item 59, as ruled | `test_nj_transits_waits_for_the_check_in_flight_and_for_no_other` pins it |
+| **A layer emptied by the publisher is promoted** (the review's F2): LIRR's, Metro-North's, PATH's or the ferry's `shapes.txt` cut to its header, and PATH's or the ferry's `trips.txt` or `stop_times.txt`. A cold start on it serves the same; `main` kept the old one until its next deploy | a ruling: whether 5.1's item 39 is every archive's | edition two with a header-only `shapes.txt` over a generation whose lines draw, for each |
+| **The runbook's sixth condition and its Redeploy** (F4): "For another archive" names a Redeploy under the read as the cure where a process will not take a good publication, and that read's sixth condition always fails then. NJ Transit's Redeploy meets it too, where its question comes from `static-refresh-failing` | Ben, on item 69 | `test_runbook.py`, on the sentence ruled |
+| A live generation emptied by a local fault at the cold start, or damaged in transit under a good tag, reads `unchanged` at every check until the publisher uploads again or a deploy (F9, F10) | a ruling, with the row above | a subway generation with no `stations` and no degraded member, its publisher answering 304 |
+| `last_download_error` and `failed_downloads` keep an earlier fault through later `unchanged` checks (F11), as NJ Transit's do | 3.5, if it is changed | a fault, then a 304: both fields |
+| A railroad system the worker keeps failing to load raises no `/healthz` code: its retries are read off `failed_downloads` | Step 5 | the monitor's line over an entry with `generation` null and `failed_downloads` above 3 |
+| A publication whose decorative member fails is refused by the refresh while the monitor's own static line only WARNs of it, so `production:healthz` can be the run's one FAIL | Step 5 | that run, both lines |
+| The monitor's `subway-route-unmapped` note says a running process holds a route for its life, false now of a route the static index alone lists | the next branch that touches the monitor | the note's pin |
+| NJ Transit's start over an old cache can wait a further period where the trains are too few to judge by. Not production's, which starts over none | none proposed | the contract tier's three lifetimes that compress the period |
+| The contract tier fails two scenarios on macOS (the gates, above), and six of its NJ Transit lines still read `last_promoted_at` for "a generation is held" | a tests-only branch | the simulator with a backlog of 128, with no shim |
+| A09's check 1d.1 and the e2e scan A1w, as Step 4a recorded them | a tests-only branch | as there |
+| No swap of one of the five has been seen in production | the watch, after the merge | the day-one list's last line |
+
 ### 6.5 Step 5: the monitor's held-versus-upstream check for every archive
 
 **What it builds.** 4.6's third item: one production line comparing, per archive, the identity

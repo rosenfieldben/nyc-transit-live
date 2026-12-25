@@ -49,10 +49,12 @@ shapes.txt in the archive's degraded_members, so the lost lines are reported rat
 than silent; over a cache that draws, the same publication is refused and the lines
 riders have keep drawing; over a cache already without lines it is promoted, nothing
 being lost (section 6); and a start over the degraded archive names shapes.txt too,
-with no download (section 5). WHAT REMAINS, measured and recorded rather than fixed:
-the lines stay gone for the cache's life, because the age policy, not the parse,
-decides when the archive is fetched again (a start 29 days later downloads nothing and
-draws no lines; one 30 days and an hour later re-fetches and the lines return). A CACHE
+with no download (section 5). WHAT REMAINED ENDS SINCE RELEASE 2, STEP 4b: the lines
+stayed gone for the cache's life, because the age policy, not the parse, decided when
+the archive was fetched again (a start 29 days later downloaded nothing and drew no
+lines; one 30 days and an hour later re-fetched and the lines returned). Now a start
+over that cache serves it without lines at either age, and the refresh's first check,
+due at once, brings the healthy copy and the lines (section 5). A CACHE
 WHOSE REQUIRED stop_times.txt CARRIES THE SAME DAMAGE: since claude/static-rule-siblings
 (D2) the cached check runs the publication gate, which parses that member, so such a
 cache is refused at the check, named by member, and attempt 1 downloads and reaches
@@ -78,19 +80,44 @@ rename instant of this process's last download and None with none, and they asse
 /api/status's field at its new meaning beside it (BEFORE: null; AFTER: the held
 generation's promoted_at).
 
+AMENDED ON claude/release2-step4b-refresh (Release 2, Step 4b; "Open at the build", item
+65), and the finding stays FIXED. The 30-day rule (MAX_AGE_DAYS and the age test) left
+njt_static: a start serves a usable cache whatever its age and sends NJ Transit nothing,
+and the archive's first check, the refresh worker's, is due at once, on the token the
+trains poll is being served, so after that poll's first decode. So a start past the old
+window no longer downloads, and the drives that used one to put a publication in front of
+a cache put it there as the app now does, or ask for what they measure by name:
+  * Section 5's third check said the restart 30 days and an hour on re-fetches. It says
+    now that the restart serves the cache with no download and the refresh's first check
+    brings the healthy copy, read off /api/status and /api/njt-routes. Its first check's
+    reason for the 29-day start is a usable cache's, where it was the age policy's.
+  * Section 6's two checks are about the staged download's two modes, and keep their words
+    and their numbers. No load makes that download over a usable cache now, so it is asked
+    for by name (njt_static._download_zip) with the verdict the loader handed it, the
+    cache's own against the geometry gate, and the warmup then starts over what it left.
+  * Three checks are new, on what the refresh does over the generation held: the DAMAGED
+    copy of the publication serving reads unchanged, a damaged NEXT publication is refused
+    by member over lines that draw, and one is promoted, still named, over a generation
+    without them.
+
 WHAT IS PRODUCTION CODE HERE (unmodified, called as the app calls it):
   * warmups._warm_njt_static: the real retry loop, its `except Exception` arm,
     _fail_and_wait, _retry_delay (main.STATIC_RETRY_SCHEDULE_S), the one assignment
     (static_refresh.assign_njt) and the group status it publishes.
-  * njt_static.load_njt_static: the cached-archive validity test, the freshness test,
-    _download_zip, build_njt_generation (the parse and the six builders, in a worker
-    thread) and the residual arm under the build.
+  * njt_static.load_njt_static: the cached-archive validity test, _download_zip,
+    build_njt_generation (the parse and the six builders, in a worker thread) and the
+    residual arm under the build.
   * The staged publication path: njt_static._download_zip ->
     static_shared.staged_fetch -> njt_static._download_via_token (real) ->
     static_shared.validate_archive -> njt_static.validate_njt_publication, then
     njt_static.validate_njt_geometry in the mode the loader's verdict on the cache
     sets -> promote or refuse, with static_shared's real per-archive record.
   * njt_static._parse_open and its shapes.txt parse, reached through the load.
+  * static_refresh.RefreshWorker, handed the generation by the warmup: its own loop (run)
+    making the check due, static_refresh.check_njt over njt_static.fetch_borrowed, the
+    refresh's gates (njt_static.refresh_gates), the builder, the interlock and the one
+    assignment (sections 5 and 6); and the trains poll whose decode it waits for,
+    pollers._refresh_njt, once.
   * The served surfaces, through the real ASGI app (httpx.ASGITransport, no
     lifespan): GET /api/njt-stops, GET /api/njt-routes and GET /api/status (its
     njt_static group state and its static_archives.njt record), all three reading the
@@ -105,10 +132,14 @@ WHAT IS INJECTED (and nothing else):
      environment and from the .env its load_dotenv reads, are compared with env_seams'
      own registry defaults, and an override stops the run with a message naming the
      variable (exit 1, no DISPOSITION line) instead of a red that blames the finding.
-  2. njt_auth.njt_post, the ONE call _download_via_token makes, is replaced by a fake
-     RailData static endpoint that returns the publication staged for the phase,
+  2. njt_auth.njt_post, the ONE call _download_via_token makes, and
+     njt_auth.njt_post_borrowed, the one njt_static.fetch_borrowed makes, are replaced by
+     a fake RailData static endpoint that returns the publication staged for the phase,
      counts every request (a request here IS a download attempt), and hard-fails on
-     any URL naming njtransit or raildata. njt_auth._httpx_post, the transport
+     any URL naming njtransit or raildata. The trains poll's own njt_post gets the
+     committed capture backend/tests/fixtures/njt_tu.pb, whose trains are in step with
+     the fixture, and leaves a made-up token to borrow, as the real one leaves the token
+     it was served; before it there is none. njt_auth._httpx_post, the transport
      beneath every mint, is replaced by one that hard-fails if it is ever called, so
      no mint can be attempted at all (and none is: the count is checked). That is a
      private seam; if it ever moved, its count would read 0 vacuously, and the
@@ -138,6 +169,10 @@ WHAT IS INJECTED (and nothing else):
      grace escaped it.) Moving asyncio's clock is safe here because no timer is
      pending across the retry sleep: the warmup's attempt deadline is entered and
      left inside each attempt. random is seeded, so the +-10% jitter is reproducible.
+     Since Release 2, Step 4b the wall clock starts each drive at item 4's instant, not
+     at the real one, because a refresh judges the schedule's service dates on it; a
+     cache a drive starts over is dated that instant, so its age is the drive's offset;
+     and the surfaces are read before the clock is put back.
      Not moved: datetime.now(), and a clock captured in a default argument or a
      closure; nothing on this path reads time that way at 1e3e73d.
      THE HORIZON. The audit's three attempts run at the warmup's own cadence. The
@@ -148,10 +183,10 @@ WHAT IS INJECTED (and nothing else):
      retries in between are not run, so 34 attempts stand for about 8,600, and the one
      repair this horizon cannot see is one that waits for more than 33 consecutive
      failures rather than for time. 30 days is the freshness window load_njt_static
-     applies at 1e3e73d; it is written here as a number, the record, not read from the
-     code by name, so renaming the constant cannot turn this script red and changing
-     the window is a change of the record.
-  6. The publications. All three are the committed fixture backend/tests/fixtures/
+     applied from 1e3e73d until Release 2, Step 4b; it is written here as a number, the
+     record, not read from the code by name, so renaming the constant could not turn this
+     script red and changing the window was a change of the record.
+  6. The publications. Each is the committed fixture backend/tests/fixtures/
      njt_gtfs/ (seven members) zipped with ZIP_DEFLATED, byte for byte, except:
        DAMAGED (the finding): ONE byte of shapes.txt's DEFLATE stream, its first
          block header, rewritten so the block type bits read 11, which RFC 1951
@@ -169,6 +204,10 @@ WHAT IS INJECTED (and nothing else):
          than flipped at random. The control shows the degradation the loader
          promises for an unreadable shapes.txt does fire for that exception type.
        GOOD (the baseline): no damage.
+       DAMAGED_NEXT (Release 2, Step 4b): another publication, one station renamed in
+         stops.txt, with DAMAGED's damage in its shapes.txt. DAMAGED records the same
+         members, CRCs and sizes as GOOD, so the refresh reads it as the publication
+         GOOD is; this one it cannot.
      Position is immaterial to the mechanism: whatever inflate rejects surfaces as
      zlib.error wherever it sits in the stream, and the first block header is the one
      position where every inflate implementation must reject it.
@@ -182,9 +221,9 @@ shapes.txt parse's degradation arm nor load_njt_static's residual arm handled
 zlib.error, so it left load_njt_static as an exception; the warmup's generic `except
 Exception` caught it and retried the same cached bytes, fresh by mtime, for 30 days.
 Now the drive of the damaged publication ends at ready on attempt 1, and the 30-day
-window is measured by process starts instead (section 5): a start inside it reads the
-same degraded archive without a download, and the start past it re-fetches, which is
-also the witness that the moved clock reaches the loader's own age test.
+window is measured by process starts instead (section 5): a start inside it and a start
+past it both read the same degraded archive without a download, which is the witness
+that no age test is left in the loader.
 
 HERMETIC: _hermetic.contain() before the first backend import and _hermetic.verify()
 after; every socket connect and DNS lookup raises (the count is printed and must be
@@ -270,6 +309,7 @@ sys.path.insert(0, str(BACKEND))
 # main before warmups: warmups imports main, and main imports names back out of
 # warmups, so importing warmups first hits the half-built module (f09's note).
 import main  # noqa: E402
+import pollers  # noqa: E402
 import warmups  # noqa: E402
 
 import env_seams  # noqa: E402
@@ -278,6 +318,7 @@ import njt_auth  # noqa: E402
 import njt_static  # noqa: E402
 import static_refresh  # noqa: E402
 import static_shared  # noqa: E402
+from feeds import njt as njt_feed  # noqa: E402
 
 _hermetic.verify()
 
@@ -322,7 +363,7 @@ ATTEMPTS_TO_DRIVE = 3  # the audit's "three local attempts"
 
 # The rest of the cached archive's life, as the drive samples it after those three
 # (docstring item 5). FRESH_DAYS is the record, measured at 1e3e73d: the age at
-# which load_njt_static stops treating a valid cache as fresh.
+# which load_njt_static stopped treating a valid cache as fresh, until Release 2, Step 4b.
 DAY = 86400.0
 FRESH_DAYS = 30
 IN_WINDOW_AT = [d * DAY for d in range(1, FRESH_DAYS)] + [FRESH_DAYS * DAY - 3600]
@@ -334,7 +375,8 @@ CACHE = njt_static.NJT_STATIC_ZIP
 
 
 class VirtualClock:
-    """Real time plus an offset that only a warmup drive moves (docstring item 5).
+    """Real time plus an offset that only a warmup drive moves (docstring item 5), the wall
+    clock from FIXED_NOW at each install.
 
     Installed on the time module for the duration of a drive, and on any backend
     module attribute that IS one of the real clock functions (a `from time import
@@ -349,14 +391,18 @@ class VirtualClock:
 
     def __init__(self) -> None:
         self.offset = 0.0
+        self.base = 0.0  # FIXED_NOW less the real wall clock, as the drive began
 
     def _fake(self, name: str):
-        real = self.REAL[name]
+        real, wall = self.REAL[name], name in ("time", "time_ns")
         if name.endswith("_ns"):
-            return lambda: real() + int(self.offset * 1_000_000_000)
-        return lambda: real() + self.offset
+            return lambda: real() + int(
+                (self.offset + (self.base if wall else 0.0)) * 1_000_000_000
+            )
+        return lambda: real() + self.offset + (self.base if wall else 0.0)
 
     def install(self) -> list[tuple[object, str, object]]:
+        self.base = FIXED_NOW - self.REAL["time"]()
         fakes = {name: self._fake(name) for name in self.REAL}
         by_id = {id(real): fakes[name] for name, real in self.REAL.items()}
         undo: list[tuple[object, str, object]] = []
@@ -437,7 +483,7 @@ class LogCapture(logging.Handler):
 # not propagated, so the log lands in order on stdout instead of on the root handler
 # main.py installs at import.
 LOG = LogCapture()
-for _name in ("njt_static", "static_shared", "main"):
+for _name in ("njt_static", "static_shared", "static_refresh", "main"):
     logging.getLogger(_name).addHandler(LOG)
     logging.getLogger(_name).setLevel(logging.INFO)
     logging.getLogger(_name).propagate = False
@@ -451,16 +497,16 @@ FIXTURE = {p.name: p.read_bytes() for p in sorted(FIXTURE_DIR.iterdir()) if p.is
 SHAPES = "shapes.txt"
 
 
-def zip_fixture() -> bytes:
-    """The fixture as a publication. Every member carries one fixed timestamp, so the
-    archive is byte-identical on every run (writestr with a bare name would stamp
-    each member with the current local time)."""
+def zip_fixture(**replaced: bytes) -> bytes:
+    """The fixture as a publication, with any member replaced (stops= for stops.txt).
+    Every member carries one fixed timestamp, so the archive is byte-identical on every
+    run (writestr with a bare name would stamp each member with the current local time)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, data in FIXTURE.items():
             info = zipfile.ZipInfo(name, date_time=(2026, 10, 12, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            zf.writestr(info, data)
+            zf.writestr(info, replaced.get(name.removesuffix(".txt"), data))
     return buf.getvalue()
 
 
@@ -500,6 +546,13 @@ _damaged = bytearray(GOOD)
 _damaged[SHAPES_START] = (_damaged[SHAPES_START] & 0b11111001) | 0b00000110
 DAMAGED = bytes(_damaged)
 DAMAGED_OFFSET = 0
+
+# DAMAGED_NEXT: the same damage in another publication, one station renamed in it.
+_renamed = FIXTURE["stops.txt"].replace(b",Absecon,", b",Absecon Station,")
+_damaged_next = bytearray(zip_fixture(stops=_renamed))
+_next_start, _ = stream_span(bytes(_damaged_next), SHAPES)
+_damaged_next[_next_start] = (_damaged_next[_next_start] & 0b11111001) | 0b00000110
+DAMAGED_NEXT = bytes(_damaged_next)
 
 # DAMAGED_STOP_TIMES: the same block-type damage in stop_times.txt, a REQUIRED member
 # the light validator never opens and the publication gate parses: since D2 the cached
@@ -541,16 +594,31 @@ class FakeRailDataStatic:
         self.publication: bytes | None = None
         self.requests = 0
         self.urls: list[str] = []
+        self.trains_polls = 0
+        # The token the trains poll is being served, there to borrow once it has polled.
+        self.token: njt_auth.BorrowedToken | None = None
 
     async def njt_post(self, url: str, form: dict | None = None, **_: object) -> bytes:
         guard(url)
+        if url == njt_feed.NJT_TU_URL:
+            self.trains_polls += 1
+            self.token = njt_auth.BorrowedToken("a02b-made-up-token", 1)
+            return TRAINS
         self.urls.append(url)
         if self.publication is None:
             raise AssertionError("no publication is staged for this phase")
         self.requests += 1
         return self.publication
 
+    async def njt_post_borrowed(
+        self, url: str, form: dict | None, borrowed: object, **_: object
+    ) -> bytes:
+        if self.token is None or borrowed != self.token:
+            raise AssertionError(f"a refresh posted a token nothing lent it: {borrowed!r}")
+        return await self.njt_post(url, form)
 
+
+TRAINS = (BACKEND / "tests" / "fixtures" / "njt_tu.pb").read_bytes()
 UPSTREAM = FakeRailDataStatic()
 MINT_TRANSPORT_CALLS: list[str] = []
 
@@ -563,6 +631,7 @@ async def _forbidden_transport(url: str, form: dict, timeout_s: float, **_: obje
 
 
 njt_auth.njt_post = UPSTREAM.njt_post
+njt_auth.njt_post_borrowed = UPSTREAM.njt_post_borrowed
 njt_auth._httpx_post = _forbidden_transport
 njt_auth.is_configured = lambda env=None: True  # no credential is set or read
 
@@ -614,12 +683,15 @@ def reset_world(cache: bytes | None = None, *, keep_cache: bool = False) -> None
     """A process start: no archive record, and the NJT fields as main.py's lifespan
     sets them before the warmup runs (the lifespan itself is not run). The cache is
     removed (a cold start), kept as it is (a restart over the archive the last process
-    left), or written from `cache` (an archive placed by hand)."""
+    left), or written from `cache` (an archive placed by hand); one a start finds is
+    dated FIXED_NOW, the drive's own zero, so `start_at` is its age."""
     if not keep_cache:
         CACHE.unlink(missing_ok=True)
     if cache is not None:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_bytes(cache)
+    if CACHE.exists():
+        os.utime(CACHE, (FIXED_NOW, FIXED_NOW))
     if CACHE.parent.exists():
         for orphan in CACHE.parent.glob("*.part"):
             orphan.unlink()
@@ -629,8 +701,95 @@ def reset_world(cache: bytes | None = None, *, keep_cache: bool = False) -> None
     # The old app.state.njt_* tables are read by nothing now and are not set.
     APP.state.static = {}
     APP.state.njt_static_status = "loading"
+    # The refresh worker, as the lifespan makes one, and the trains poll's fields it reads.
+    # Its token is the fake's to lend, and its random is its own, so the seeded one stays
+    # the warmup's alone.
+    APP.state.static_refresh = static_refresh.RefreshWorker(
+        APP,
+        static_refresh.RefreshIO(borrow=lambda: UPSTREAM.token, rand=lambda: 0.5),
+    )
+    APP.state.feed_cache = {
+        name: main._fresh_entry()
+        for name in ("buses", "subways", "railroads", "path", "ferry", "njt")
+    }
+    APP.state.njt_arrivals = {}
+    for name in ("rows_generation", "trip_update_body", "behind_run", "miss_run", "stop_run"):
+        setattr(APP.state, f"njt_{name}", None)
+    UPSTREAM.token = None
     ATTEMPTS.clear()
     LOG.drain()
+
+
+async def staged_by_name() -> dict:
+    """The staged download over the cache on disk, asked for by name with the verdict
+    load_njt_static handed it until Release 2, Step 4b: the cache's own, against the
+    geometry gate."""
+    draws = await static_shared.cached_archive_draws(
+        CACHE, njt_static.validate_njt_geometry, key="njt"
+    )
+    refusal = None
+    try:
+        await njt_static._download_zip(now=FIXED_NOW, cache_serves=draws)
+    except static_shared.StaticValidationError as exc:
+        refusal = str(exc)
+    return {"draws": draws, "refusal": refusal}
+
+
+async def first_check() -> dict:
+    """The refresh worker's first check, made by its REAL loop (RefreshWorker.run), and the
+    surfaces after it. main.lifespan starts that loop beside the warmup; here it starts once
+    the warmup has returned and been read, so what a start serves before the check is seen.
+    With no token to borrow yet the check is deferred, and it runs when the trains poll, the
+    real one, has decoded a body. A check that never comes ends at the bound below, and the
+    caller's check is red on what /api/status then says."""
+    record = APP.state.static_refresh.njt
+    clock = VirtualClock.REAL["monotonic"]
+
+    async def until(ended) -> None:
+        give_up = clock() + 10.0
+        while not ended() and not loop.done() and clock() < give_up:
+            await asyncio.sleep(0.001)
+
+    before = UPSTREAM.requests
+    loop = asyncio.create_task(APP.state.static_refresh.run())
+    await until(lambda: record.last_check == "deferred")
+    deferred = (record.last_check, UPSTREAM.requests - before)
+    await pollers._refresh_njt(APP, None)
+    await until(lambda: record.last_check not in ("deferred", None))
+    loop.cancel()
+    try:
+        await loop
+    except asyncio.CancelledError:
+        pass
+    return {
+        **await read_surfaces(), "deferred": deferred, "downloads": UPSTREAM.requests - before
+    }
+
+
+async def read_surfaces() -> dict:
+    """What the app serves, the download's record, the generation held and the cache."""
+    stops = await _get("/api/njt-stops")
+    routes = await _get("/api/njt-routes")
+    status = (await _get("/api/status")).json()
+    cached = CACHE.read_bytes() if CACHE.exists() else None
+    # The generation readers hold (taken once, by the readers' own accessor), and the
+    # download record /api/status's entry is built on: since Release 2, Step 1 that
+    # entry's last_promoted_at is the held generation's assignment instant, and the
+    # record's is still the rename instant of this process's last download.
+    held = static_refresh.njt_generation(APP.state)
+    return {
+        "held": None if held is None else held.identity.sha256[:16],
+        "held_promoted_at": None if held is None else held.identity.promoted_at,
+        "record": static_shared.archive_status().get("njt") or {},
+        "stops_status": stops.status_code,
+        "stations": len(stops.json()) if stops.status_code == 200 else None,
+        "routes_status": routes.status_code,
+        "route_lines": len(routes.json()) if routes.status_code == 200 else None,
+        "njt_static": status.get("njt_static"),
+        "archive": (status.get("static_archives") or {}).get("njt") or {},
+        "cache": "absent" if cached is None else digest(cached),
+        "log": LOG.drain(),
+    }
 
 
 async def drive(
@@ -639,12 +798,17 @@ async def drive(
     cache: bytes | None = None,
     keep_cache: bool = False,
     start_at: float = 0.0,
+    staged: bool = False,
+    refresh: bool = False,
 ) -> dict:
     """Start the real NJT warmup against `publication` and let the same task run until
     it reaches ready or has failed every attempt the horizon names: the audit's three
     at the warmup's own cadence, then one at each LATER_AT clock offset. A cold start
     unless `cache` places an archive or `keep_cache` restarts over the last one;
-    `start_at` is how far the clock has moved since the cache was written."""
+    `start_at` is how far the clock has moved since the cache was written. `staged` asks
+    for the staged download by name first (staged_by_name), and `refresh` lets the refresh
+    make its first check after the warmup has been read (first_check): "refresh" in what
+    this returns, whose other fields are the start's own."""
     reset_world(cache, keep_cache=keep_cache)
     UPSTREAM.publication = publication
     downloads_before = UPSTREAM.requests
@@ -667,6 +831,7 @@ async def drive(
 
     undo = CLOCK.install()
     try:
+        by_name = await staged_by_name() if staged else None
         with unittest.mock.patch.object(asyncio, "sleep", recording_sleep):
             task = asyncio.create_task(warmups._warm_njt_static(APP))
             spins = 0
@@ -680,35 +845,19 @@ async def drive(
                     await task
                 except asyncio.CancelledError:
                     pass
+        result = {
+            **await read_surfaces(),
+            "attempts": [dict(a) for a in ATTEMPTS],
+            "downloads": UPSTREAM.requests - downloads_before,
+            "delays": delays,
+            "clock_end": CLOCK.offset,
+            "still_retrying": still_running,
+            "by_name": by_name,
+        }
+        result["refresh"] = await first_check() if refresh else None
     finally:
         VirtualClock.uninstall(undo)
-    stops = await _get("/api/njt-stops")
-    routes = await _get("/api/njt-routes")
-    status = (await _get("/api/status")).json()
-    cached = CACHE.read_bytes() if CACHE.exists() else None
-    # The generation readers hold (taken once, by the readers' own accessor), and the
-    # download record /api/status's entry is built on: since Release 2, Step 1 that
-    # entry's last_promoted_at is the held generation's assignment instant, and the
-    # record's is still the rename instant of this process's last download.
-    held = static_refresh.njt_generation(APP.state)
-    return {
-        "held": None if held is None else held.identity.sha256[:16],
-        "held_promoted_at": None if held is None else held.identity.promoted_at,
-        "record": static_shared.archive_status().get("njt") or {},
-        "attempts": [dict(a) for a in ATTEMPTS],
-        "downloads": UPSTREAM.requests - downloads_before,
-        "delays": delays,
-        "clock_end": CLOCK.offset,
-        "still_retrying": still_running,
-        "stops_status": stops.status_code,
-        "stations": len(stops.json()) if stops.status_code == 200 else None,
-        "routes_status": routes.status_code,
-        "route_lines": len(routes.json()) if routes.status_code == 200 else None,
-        "njt_static": status.get("njt_static"),
-        "archive": (status.get("static_archives") or {}).get("njt") or {},
-        "cache": "absent" if cached is None else digest(cached),
-        "log": LOG.drain(),
-    }
+    return result
 
 
 def outcome(a: dict) -> str:
@@ -732,11 +881,26 @@ def is_assignment_instant(result: dict) -> bool:
     return result["archive"].get("last_promoted_at") == result["held_promoted_at"]
 
 
+def checked(after: dict) -> tuple[str | None, str | None, int]:
+    """The refresh's check as /api/status names it, and the downloads it made."""
+    archive = after["archive"]
+    return archive.get("last_check"), archive.get("last_check_trigger"), after["downloads"]
+
+
+def checked_word(after: dict) -> str:
+    outcome_, trigger, downloads = checked(after)
+    return f"{outcome_} ({trigger}, {downloads} download(s))"
+
+
 def assignment_word(result: dict) -> str:
     return "equal" if is_assignment_instant(result) else "NOT equal"
 
 
 def show(result: dict) -> None:
+    if result["by_name"] is not None:
+        refusal = result["by_name"]["refusal"]
+        print("    the staged download, by name    : the cache's own verdict, it draws: "
+              f"{result['by_name']['draws']}; {'refused' if refusal else 'promoted'}")
     # The audit's attempts one per line; later ones grouped where they look alike.
     rows = [
         (n, a, f"downloads {a['downloads']}, {outcome(a)}")
@@ -759,6 +923,18 @@ def show(result: dict) -> None:
     shown = delays if len(delays) <= 6 else delays[:6] + ["..."]
     print(f"    retry delays the warmup asked for : {shown} ({len(delays)} in all)")
     print(f"    warmup still retrying when stopped: {result['still_retrying']}")
+    show_surfaces(result)
+    after = result["refresh"]
+    if after is not None:
+        archive = after["archive"]
+        print(f"    THE REFRESH'S FIRST CHECK         : {after['deferred'][0]} with no token to "
+              f"borrow, {after['deferred'][1]} getGTFS POSTs; after the trains poll's first "
+              f"decode {archive.get('last_check')} ({archive.get('last_check_trigger')}), "
+              f"{after['downloads']} getGTFS POST")
+        show_surfaces(after)
+
+
+def show_surfaces(result: dict) -> None:
     print(f"    GET /api/status njt_static        : {result['njt_static']!r}")
     print(f"    GET /api/status static_archives.njt: "
           f"last_promoted_at={promoted_word(result['archive'].get('last_promoted_at'))}"
@@ -978,19 +1154,21 @@ async def amain() -> int:
         "BEFORE: a clean success, nothing named (on claude/a02-publication-validation too)",
     )
 
-    # ---- 5. what remains: the age policy -----------------------------------
-    rule("5  WHAT REMAINS: the degraded archive serves without lines for its cache life")
+    # ---- 5. what remained: the degraded cache's life ------------------------
+    rule("5  WHAT REMAINED: the degraded archive serves without lines until a check")
     print("  A restart over the damaged cache 29 days on, and one 30 days and an hour on,")
-    print("  with a readable publication (GOOD) now upstream.")
+    print("  with a readable publication (GOOD) now upstream; the second runs on into its")
+    print("  refresh's first check.")
     day29 = await drive(GOOD, keep_cache=True, start_at=29 * DAY)
     show(day29)
-    aged = await drive(GOOD, keep_cache=True, start_at=AGED_OUT_AT)
+    aged = await drive(GOOD, keep_cache=True, start_at=AGED_OUT_AT, refresh=True)
     show(aged)
+    lit = aged["refresh"]
     check(
         day29["downloads"] == 0 and day29["njt_static"] == "ready"
         and day29["stations"] == good_stations and day29["route_lines"] == 0,
-        "29 days on, a restart downloads nothing and still draws no lines (the age policy, "
-        "not the parse, decides when the archive is fetched again)",
+        "29 days on, a restart downloads nothing and still draws no lines (a usable cache "
+        "is served as it is, whatever its age)",
         f"{day29['downloads']} download(s), status {day29['njt_static']!r}, "
         f"{day29['stations']} stations, {day29['route_lines']} route lines",
         "not stated (what remains after the repair, by decision D4)",
@@ -1022,20 +1200,34 @@ async def amain() -> int:
         "generation's promoted_at, the instant it was assigned",
     )
     check(
-        aged["downloads"] == 1 and aged["njt_static"] == "ready"
-        and aged["route_lines"] == good_lines and aged["cache"] == digest(GOOD),
-        f"{FRESH_DAYS} days and an hour on, the restart re-fetches and the lines return (and "
-        "so the drive's clock does reach the loader's age test)",
-        f"{aged['downloads']} download(s), {aged['route_lines']} of {good_lines} route lines, "
-        f"cache {aged['cache']}",
-        "not stated",
+        aged["downloads"] == 0 and aged["njt_static"] == "ready"
+        and aged["stations"] == good_stations and aged["route_lines"] == 0
+        and aged["held_promoted_at"] is not None
+        and aged["archive"].get("next_check_at") == aged["held_promoted_at"]
+        and lit["deferred"] == ("deferred", 0)
+        and checked(lit) == ("promoted", "timer", 1) and lit["njt_static"] == "ready"
+        and lit["stations"] == good_stations and lit["route_lines"] == good_lines
+        and lit["held"] == digest(GOOD) and lit["cache"] == digest(GOOD)
+        and (lit["archive"].get("generation") or {}).get("sha256", "")[:16] == digest(GOOD)
+        and not lit["archive"].get("degraded_members"),
+        f"{FRESH_DAYS} days and an hour on, the restart serves that cache too, with no "
+        "download, and the refresh's first check, due at once and made on the token the "
+        "trains poll's first decode left to borrow, brings the healthy copy: the lines "
+        "return on /api/njt-routes and /api/status names it, nothing degraded",
+        f"the start {aged['downloads']} download(s), {aged['route_lines']} route lines; the "
+        f"check {checked_word(lit)}, {lit['route_lines']} of {good_lines} route lines, "
+        f"generation held {lit['held']}, cache {lit['cache']}, degraded_members="
+        f"{sorted(lit['archive'].get('degraded_members') or {})}",
+        "BEFORE (until Release 2, Step 4b): the restart's own load re-fetched here, 1 "
+        "download and 11 of 11 route lines, by the 30-day rule, and nothing before it did",
     )
 
     # ---- 6. the two-mode rule's other mode -----------------------------------
     rule("6  OVER A CACHE: refused over lines that draw, promoted over a cache without them")
-    print("  Starts past the age window, so each downloads, with DAMAGED upstream: one over a")
-    print("  GOOD cache (lines drawn), one over a DAMAGED cache (stations, no lines).")
-    over = await drive(DAMAGED, cache=GOOD, start_at=AGED_OUT_AT)
+    print("  The staged download asked for by name, with DAMAGED upstream, then a start over")
+    print("  what it left: one over a GOOD cache (lines drawn), one over a DAMAGED cache")
+    print("  (stations, no lines). No start makes that download over a usable cache now.")
+    over = await drive(DAMAGED, cache=GOOD, start_at=AGED_OUT_AT, staged=True)
     show(over)
     over_error = over["archive"].get("last_download_error") or ""
     # "The refused publication did not replace the cache" is read where it lives since
@@ -1068,7 +1260,7 @@ async def amain() -> int:
         "Release 2, Step 1): null; AFTER: the held generation's promoted_at, the instant it "
         "was assigned",
     )
-    same = await drive(DAMAGED, cache=DAMAGED, start_at=AGED_OUT_AT)
+    same = await drive(DAMAGED, cache=DAMAGED, start_at=AGED_OUT_AT, staged=True)
     show(same)
     same_error = same["archive"].get("last_download_error") or ""
     same_named = same["archive"].get("degraded_members") or {}
@@ -1092,6 +1284,63 @@ async def amain() -> int:
         "BEFORE (claude/static-rule-siblings before the ruling): refused, since that cache "
         "served by the always-gate's verdict, and every start past the window downloaded "
         "again",
+    )
+
+    # What the refresh does with the damage, over the generation held (Release 2, Step 4b).
+    print()
+    print("  The refresh's first check over each generation held, by its real loop: DAMAGED,")
+    print("  then DAMAGED_NEXT, over GOOD's lines; and DAMAGED_NEXT over a generation without.")
+    copy = await drive(DAMAGED, cache=GOOD, refresh=True)
+    show(copy)
+    copied = copy["refresh"]
+    check(
+        checked(copied) == ("unchanged", "timer", 1) and copied["held"] == digest(GOOD)
+        and copied["cache"] == digest(GOOD) and copied["stations"] == good_stations
+        and copied["route_lines"] == good_lines
+        and copied["held_promoted_at"] == copy["held_promoted_at"]
+        and copied["archive"].get("failed_downloads") == 0,
+        "the refresh reads the DAMAGED copy of the publication it already serves as "
+        "unchanged, and the lines riders have keep drawing",
+        f"the check {checked_word(copied)}, {copied['stations']} stations, "
+        f"{copied['route_lines']} of {good_lines} route lines, generation held "
+        f"{copied['held']}, cache {copied['cache']}",
+        "not stated (no process refreshed an archive when the audit was written)",
+    )
+    nxt = await drive(DAMAGED_NEXT, cache=GOOD, refresh=True)
+    show(nxt)
+    kept = nxt["refresh"]
+    kept_error = kept["archive"].get("last_download_error") or ""
+    check(
+        checked(kept) == ("refused", "timer", 1) and kept["held"] == digest(GOOD)
+        and kept["cache"] == digest(GOOD) and kept["stations"] == good_stations
+        and kept["route_lines"] == good_lines
+        and kept["record"].get("last_promoted_at") is None
+        and kept["archive"].get("failed_downloads") == 1
+        and kept_error.startswith("invalid archive: shapes.txt is not readable (error: ")
+        and not kept["archive"].get("degraded_members"),
+        "and it refuses the next publication, damaged the same way, by member: the lines "
+        "riders have keep drawing",
+        f"the check {checked_word(kept)}, {kept['stations']} stations, {kept['route_lines']} "
+        f"of {good_lines} route lines, generation held {kept['held']}, cache {kept['cache']}, "
+        f"failed_downloads={kept['archive'].get('failed_downloads')}, "
+        f"last_download_error={kept_error!r}",
+        "not stated (no process refreshed an archive when the audit was written)",
+    )
+    dark = await drive(DAMAGED_NEXT, cache=DAMAGED, refresh=True)
+    show(dark)
+    moved = dark["refresh"]
+    check(
+        dark["held"] == digest(DAMAGED) and checked(moved) == ("promoted", "timer", 1)
+        and moved["held"] == digest(DAMAGED_NEXT) and moved["cache"] == digest(DAMAGED_NEXT)
+        and moved["stations"] == good_stations and moved["route_lines"] == 0
+        and moved["archive"].get("last_download_error") is None
+        and list(moved["archive"].get("degraded_members") or {}) == [SHAPES],
+        "over a generation already without lines it promotes that next publication, still "
+        "named degraded: nothing is lost, and its other tables are taken",
+        f"the check {checked_word(moved)}, {moved['stations']} stations, "
+        f"{moved['route_lines']} route lines, generation held {moved['held']}, "
+        f"degraded_members={sorted(moved['archive'].get('degraded_members') or {})}",
+        "not stated (no process refreshed an archive when the audit was written)",
     )
 
     # ---- 7. a cache the check refuses ---------------------------------------
@@ -1150,6 +1399,7 @@ async def amain() -> int:
     print(f"  outbound connection attempts    : {len(_DIALS)} (must be 0)")
     print(f"  static requests the fake served : {UPSTREAM.requests}, "
           f"all to {sorted(set(UPSTREAM.urls))}")
+    print(f"  trains polls it answered        : {UPSTREAM.trains_polls}")
     if MINT_TRANSPORT_CALLS or _DIALS:
         failed.append(("the run stayed hermetic", f"mints {MINT_TRANSPORT_CALLS}, dials {_DIALS}"))
     shutil.rmtree(_TMP, ignore_errors=True)
@@ -1170,9 +1420,12 @@ async def amain() -> int:
         "promises, with shapes.txt named degraded on /api/status; over a cache that draws it "
         "is refused and the lines keep drawing, and over a cache already without lines it is "
         "promoted, still named (the two-mode rule, claude/static-rule-siblings, which refines "
-        "15c, its mode the cache's own geometry verdict); the lines of a degraded cache stay "
-        "gone for its life by the age policy (a start 29 days on downloads nothing and names "
-        "shapes.txt, one past 30 days re-fetches); and a cache whose required stop_times.txt "
+        "15c, its mode the cache's own geometry verdict); a start over a degraded cache "
+        "downloads nothing at 29 days or past 30 and names shapes.txt, and the refresh's "
+        "first check, due at once, brings the healthy copy and the lines (until Release 2, "
+        "Step 4b they stayed gone for the cache's life by the age policy); over a generation "
+        "that draws the refresh refuses a damaged publication by member; "
+        "and a cache whose required stop_times.txt "
         "carries the same damage is refused at the cached check, which is the publication "
         "gate since claude/static-rule-siblings, and re-fetched on attempt 1. The "
         "CRC-caught control degrades as before, to "

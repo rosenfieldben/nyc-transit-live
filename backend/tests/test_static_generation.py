@@ -3305,8 +3305,8 @@ async def test_each_check_that_builds_publishes_its_memory(live):
 
 async def test_api_status_serves_njt_s_refresh_fields_and_the_interpreter(live, monkeypatch):
     """3.5'S FIELDS ON static_archives.njt, from the cold start's assignment on, and the
-    interpreter's version (the rulings' item 12); the other archives' entries carry the
-    new fields null until Step 4."""
+    interpreter's version (the rulings' item 12); an archive that holds no generation, the
+    subway here, carries the new fields null."""
     state = app_module.app.state
     worker = static_refresh.RefreshWorker(app_module.app, io_for(Clock(TU_NOW)))
     monkeypatch.setattr(state, "static", {}, raising=False)

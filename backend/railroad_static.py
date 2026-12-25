@@ -34,7 +34,6 @@ from static_shared import (
     arrived,
     build_generation,
     build_off_the_loop,
-    cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
     read_as_loaded,
@@ -65,10 +64,6 @@ RAILROAD_STATIC_ZIPS = {
     "LIRR": _STATIC_DIR / "gtfs_lirr.zip",
     "MNR": _STATIC_DIR / "gtfs_mnr.zip",
 }
-
-# Re-download a system's static GTFS when the cached copy is older than this. The
-# MTA republishes it a few times a year; stop coordinates change rarely.
-MAX_AGE_DAYS = 30
 
 # Members a railroad system's load READS and cannot degrade around: stops place
 # every marker and every position-less train, trips and shapes draw the route
@@ -118,17 +113,16 @@ def validate_railroad_publication(zf: zipfile.ZipFile) -> None:
     stage, be renamed over the last-known-good, and then be deleted by _load_one's
     residual arm: one bad publication, both archives gone. The cached check had the
     same hole from the other side until D2: it ran the first stage alone, so a cache
-    that rotted in trips.txt or shapes.txt was "usable" and failed every load until
-    MAX_AGE_DAYS.
+    that rotted in trips.txt or shapes.txt was "usable" and failed every load.
 
     What it costs, measured by backend/scripts/measure_static_gates.py on the
     publications of 2026-10-14 (LIRR) and 2026-10-15 (Metro-North): 599 ms and 514 ms
     (medians of five), against about 1 ms for the first stage alone. It runs off the
-    serving loop (static_shared.cached_archive_is_usable), at each process start and
-    when the cache is re-checked, one system per thread. With stop_times.txt in it, as
-    D2 first had it, Metro-North's took 1,894 ms; that member now costs its own gate
-    (validate_railroad_stop_times), at a download and at the cached check of a usable
-    cache.
+    serving loop (static_shared.cached_archive_is_usable), at each process start, when
+    the cache is re-checked and on each changed publication a refresh downloads, one
+    system per thread. With stop_times.txt in it, as D2 first had it, Metro-North's took
+    1,894 ms; that member now costs its own gate (validate_railroad_stop_times), at a
+    download and at the cached check of a usable cache.
     """
     validate_railroad_archive(zf)
     _parse_required(zf, read=read_or_refuse)
@@ -144,8 +138,8 @@ def validate_railroad_stop_times(zf: zipfile.ZipFile) -> None:
         the load's own reader (_parse_stop_times) and the index's own join
         (derive_railroad_stop_routes: no stop time whose trip names a route in
         trips.txt, as when its trip_ids are foreign or its route_ids blank): refused
-        when a cache whose own index builds is there to keep, and otherwise (a cold
-        start, which is every deploy, or a cache that is itself without an index)
+        while there is an index that builds to keep, and otherwise (a cold
+        start, which is every deploy, or a schedule that is itself without an index)
         promoted with stop_times.txt named under degraded_members on /api/status, the
         system served without the index. Before D3 the publication gate parsed it
         strictly, so such a publication was refused in both modes and a cold start left
@@ -161,15 +155,17 @@ def validate_railroad_stop_times(zf: zipfile.ZipFile) -> None:
     Transit's geometry gate and the subway's always-gate already ask what their builders
     build.
 
-    THE MODE IS THE CACHE'S OWN VERDICT AGAINST THIS GATE (the operator's ruling of
-    2026-10-16): _load_one asks it of a usable cache at the cached check
-    (static_shared.cached_archive_draws) and hands staged_fetch the answer. So a cache
-    promoted without an index is no cache to keep, and a newer publication replaces it
-    whether or not its own index builds; and the cache's failure is recorded under
+    THE INDEX TO KEEP IS THE LIVE GENERATION'S since Release 2's Step 4b: a load downloads
+    only where no cache is usable (Q10), and a refresh refuses such a publication while the
+    generation it holds has its index (public_archives.refuse_the_stage), so one promoted
+    without an index is replaced by a newer publication whether or not its own index builds.
+    Until then the mode was the cache's own verdict against this gate (the operator's ruling of
+    2026-10-16), which _load_one still asks of a usable cache at the cached check
+    (static_shared.cached_archive_draws): a failure is recorded under
     degraded_members at every start, including a later one over a volume that persisted.
     Before the ruling the mode was the publication gate's verdict, which does not open
     this member, so such a cache "served", an equally broken publication was refused
-    over it, and the stale cache was downloaded again at every start.
+    over it, and the cache was downloaded again at every start past its age limit.
 
     The load reads it through _read_stop_times, which degrades on any read failure, so
     a promoted archive whose member cannot be read serves every station and train
@@ -587,50 +583,40 @@ async def _load_one(system: str, build: Build | None = None) -> dict | RailroadG
     AN ENVIRONMENT FAULT IS RAISED, NOT RETURNED AS None (the operator's ruling on
     claude/a02-publication-validation, kept here): an OSError while reading a cache
     says nothing about the archive, so the cache is kept and the attempt fails for both
-    systems, and the warmup's next rung reads both caches again. Returning None for it
-    would be worse, not kinder: a partial result reaches ready and the missing system is
-    never retried (F06, A05), so one EMFILE would drop a system until the next deploy.
-    A BUILD THAT RAISES is raised for the same reason: it says nothing about the archive
-    (static_shared.GenerationBuildError), and None for it would be never retried too.
+    systems, and the warmup's next rung reads both caches again. A BUILD THAT RAISES is
+    raised for the same reason: it says nothing about the archive
+    (static_shared.GenerationBuildError). None is for a system whose ARCHIVE failed, which
+    the warmup serves the other without and the refresh worker then loads by this same call,
+    alone, on the warmups' rungs, until it holds one (F06, A05; "Open at the build", item 64).
     """
     zip_path = RAILROAD_STATIC_ZIPS[system]
-    # FRESH NOW MEANS VALID AND RECENT (C5). R3's invalidate-on-empty-parse lived
+    # A USABLE CACHE IS SERVED, WHATEVER ITS AGE (Q10; "Open at the build", item 65): the
+    # refresh worker checks an archive that came from one at once.
+    #
+    # USABLE MEANS VALID, NOT RECENT ALONE (C5). R3's invalidate-on-empty-parse lived
     # here: it raised on a clean parse yielding zero stops and unlinked the cache,
-    # because a just-downloaded bad zip is fresh by mtime and every later attempt
-    # would otherwise re-parse the same bad bytes forever. That special case is now
-    # the general rule from two directions: validate_railroad_archive refuses to
-    # promote such a publication at all, and cached_archive_is_valid rejects one
+    # because every later attempt would otherwise re-parse the same bad bytes
+    # forever. That special case is now the general rule from two directions:
+    # validate_railroad_archive refuses to promote such a publication at all, and
+    # cached_archive_is_valid rejects one
     # already on disk before it is parsed, so the retry re-fetches by itself.
     # THE CACHED CHECK IS THE PUBLICATION GATE (D2), so "usable" means the load will
     # read every member it opens, and a cache that rotted anywhere the load reads is
     # treated as absent and re-downloaded rather than failing every attempt.
     usable = await cached_archive_is_usable(zip_path, validate_railroad_publication)
-    # AND ITS INDEX, against the gate that decides the two-mode rule's mode (the
-    # operator's ruling of 2026-10-16): a usable cache whose stop_times.txt builds no
-    # index (rotted, absent, joining nothing) is recorded degraded here, and is no cache
-    # to keep against a publication that is no worse.
-    indexes = usable and await cached_archive_draws(
-        zip_path, validate_railroad_stop_times, key=f"railroad_{system}"
-    )
-    fresh = cache_is_fresh(zip_path, usable=usable, max_age_days=MAX_AGE_DAYS)
-    if not fresh:
+    if usable:
+        # ITS INDEX TOO, for what is served (the operator's ruling of 2026-10-16): a usable
+        # cache whose stop_times.txt builds no index (rotted, absent, joining nothing) is
+        # recorded degraded here.
+        await cached_archive_draws(zip_path, validate_railroad_stop_times, key=f"railroad_{system}")
+    else:
         try:
-            # THE VERDICT THIS ATTEMPT ACTS ON, handed to the two-mode rule: a cache whose
-            # index builds keeps it through a bad stop_times.txt, and one whose index does
-            # not (or no usable cache at all) is no cache to keep, whatever a second read
-            # would say.
-            await _download_zip(system, cache_serves=indexes)
+            # NO CACHE TO KEEP is the verdict the two-mode rule is handed, whatever a second
+            # read of the file refused above would say.
+            await _download_zip(system, cache_serves=False)
         except Exception as exc:
-            if not usable:
-                logger.warning("%s static GTFS download failed (%s); no cached copy", system, exc)
-                return None
-            # Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age
-            # policy exists to pick up upstream's corrections, so it yields to
-            # validity rather than dropping a working system. staged_fetch recorded
-            # the reason for /api/status.
-            logger.warning(
-                "%s static GTFS re-download failed (%s); using the cached copy", system, exc
-            )
+            logger.warning("%s static GTFS download failed (%s); no cached copy", system, exc)
+            return None
     try:
         if build is not None:
             return arrived(await build_off_the_loop(build, system, zip_path))
@@ -669,14 +655,12 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     attempt for both systems on purpose (see _load_one): the warmup retries it with both
     caches kept.
 
-    A DERIVATION'S RAISE (GenerationBuildError), OR A CANCELLATION (the attempt's deadline, a
-    shutdown), IS RAISED ONCE THE OTHER SYSTEM'S LOAD HAS ENDED TOO: the derivations ran after
-    both loads until they moved into the builds, and a load left running here would have the
-    retry's build of the same archive beside its own ("Open at the build", item 45). ANY OTHER
-    FAULT IS RAISED AT ONCE (the environment's OSError, a MemoryError, no thread to be had)
-    and leaves the other's load to end by itself, as before Step 4a. Whichever is met first
-    decides. A derivation's raise is logged before that wait, and after it what the other's
-    load raised, unless a deadline has ended the wait.
+    WHATEVER A LOAD RAISES IS RAISED ONCE THE OTHER SYSTEM'S LOAD HAS ENDED TOO ("Open at the
+    build", items 45 and 64), and so is a cancellation (the attempt's deadline, a shutdown). A
+    load left running here would run beside the retry's of the same archive: until Step 4b an
+    environment's fault did leave one, and the retry swept the stage of the download still in
+    flight. The first fault met decides. It is logged before that wait, and after it what the
+    other's load raised, unless a deadline has ended the wait.
 
     NOTE the caller now reads the AGGREGATE (warmups._warm_railroad_static, R3): a
     result where EVERY system came back unusable (None, or parsed but carrying no
@@ -692,10 +676,16 @@ async def load_railroad_static(build: Build | None = None) -> dict:
     loads = [asyncio.ensure_future(_load_one(system, build)) for system in systems]
     try:
         results = await asyncio.gather(*loads)
-    except (GenerationBuildError, asyncio.CancelledError) as first:
+    except (Exception, asyncio.CancelledError) as first:
         if isinstance(first, GenerationBuildError):
             # Said here, because a deadline that ends the wait is what the attempt then raises.
             logger.warning("Railroad static build failed (%s); the attempt fails with it", first)
+        elif isinstance(first, Exception):
+            logger.warning(
+                "Railroad static load failed (%s: %s); the attempt fails with it",
+                type(first).__name__,
+                first,
+            )
         else:
             # A cancellation met just as a load failed finds the gather over, and reaches
             # neither load. ONCE EACH: a second would end build_off_the_loop's own wait.

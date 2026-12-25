@@ -17,9 +17,10 @@ ruling on that branch's review (geometry stays decorative). shapes.txt is read b
 promotion, through the one generator the route-shapes loader reads it with, by its own
 gate, static_data.validate_subway_geometry, which asks for one drawable shape. What its
 failure does depends on what the publication would replace (static_shared.staged_fetch,
-the two-mode rule):
-  - a cache that passes the always-gate is there: the publication is REFUSED and the
-    cache keeps drawing. This is F08's case, and the fix for it.
+the two-mode rule, and since Release 2, Step 4b the refresh, static_refresh.check_public):
+  - lines that draw are there, in the generation serving or in a cache that passes both
+    gates: the publication is REFUSED and they keep drawing. This is F08's case, and the
+    fix for it.
   - no such cache (a cold start, which is every deploy: the data directory does not
     persist): the publication is PROMOTED, every station serves, the lines are empty,
     and /api/status names shapes.txt as a degraded member with the parser's reason.
@@ -48,7 +49,10 @@ the gate's reason, with no download error.
 WHAT THIS SCRIPT MEASURES, AND HOW.
 
   PRODUCTION CODE, unmodified and called directly:
+    static_refresh.RefreshWorker       its check_public: one check of the subway's archive,
+                                       the transfer's answer through to the assignment
     static_data.load_subway_stops      the loader the subway warmup awaits
+    static_data.load_subway_generation the build the warmup awaits next
     static_data._download_zip          its staged publication call
     static_shared.staged_fetch         sweep, stage, validate, promote
     static_shared.validate_archive     the zip-open boundary
@@ -57,9 +61,16 @@ WHAT THIS SCRIPT MEASURES, AND HOW.
     static_data.load_subway_route_shapes the route-line loader the warmup calls next
     static_shared.archive_status       the operator surface /api/status reads
 
-  The staged path is driven end to end, not called in isolation: every archive in
-  this script arrives at the cache by way of load_subway_stops deciding the cache
-  is stale, calling _download_zip, and staged_fetch validating and promoting it.
+  ARM A IS DRIVEN TWICE, the same four archives over the same good one each time:
+    - by the refresh (phases A1 to A3), which is where a publication meets lines that
+      draw since Release 2, Step 4b: the worker checks the archive while a generation
+      serves, and what there is to keep is that generation's own lines;
+    - by staged_fetch's own two-mode rule (phases A4 to A6), asked for by name as
+      _download_zip(cache_serves=True): no loader downloads over a cache it can serve
+      from any more, and the rule is still the pipeline's.
+  A cold start (arm B, and the good archive's in each drive) is driven end to end, not
+  called in isolation: its archive arrives at the cache by way of load_subway_stops
+  finding none, calling _download_zip, and staged_fetch validating and promoting it.
   The mechanism is measured by behavior (which archives the real validator refuses),
   never by reading the source: the record used to parse static_data.py for the
   validator's member lists, which a behavior-preserving refactor could turn red.
@@ -71,10 +82,11 @@ WHAT THIS SCRIPT MEASURES, AND HOW.
     2. SUBWAY_GTFS_URL is pointed at http://127.0.0.1:9 (the discard port, nothing
        listens) so a transfer that somehow escaped the injection below would fail
        instantly rather than reach a real host.
-    3. static_shared._stream_to_file, the socket transfer and the ONLY networking
-       in the pipeline, is replaced by a fake fetcher that copies a local file into
-       the stage path. staged_fetch resolves that name at call time, which is the
-       seam its own docstring names ("`download` is injectable so tests can publish
+    3. static_shared._stream_to_file and static_shared.conditional_get, the pipeline's
+       two socket transfers (a cold start's and the refresh's) and the ONLY networking in
+       it, are each replaced by a fake fetcher that hands over a local file's bytes.
+       staged_fetch and the refresh resolve those names at call time, which is the seam
+       staged_fetch's docstring names ("`download` is injectable so tests can publish
        bytes without a socket"). Nothing else about the pipeline is touched.
     4. Five archives, built here: a GOOD one, one whose shapes.txt holds a lone
        0xFF byte (invalid UTF-8) with a byte-identical stops.txt, one whose
@@ -82,12 +94,25 @@ WHAT THIS SCRIPT MEASURES, AND HOW.
        drift from the route pattern (A-N01R for A..N01R), and one with no shapes.txt
        at all. Each carries one trip on route A calling at the platform under the one
        station, which the always-gate's join floor requires.
-    5. Between publications the cache's mtime is set 40 days back, past
-       static_data.MAX_AGE_DAYS, so the loader decides to re-download. That is a
-       clock nudge on a file this script wrote, not a dependence on today's date.
+    5. For the refresh, a bare app state holding the generation the real warmup's two
+       loader calls built, its cold start settled and NJ Transit not configured, and a
+       worker over it. This script makes each check itself; nothing waits for the timer.
 
-NO NJ TRANSIT ANYTHING. No NJT module is imported, no NJT function is called, and
-the NJT credential variables backend/.env may carry are blanked after the imports.
+AMENDED ON claude/release2-step4b-refresh (Release 2, Step 4b; "Open at the build", item 65).
+Arm A used to set the cache's mtime 40 days back, past static_data.MAX_AGE_DAYS, so that
+load_subway_stops downloaded each bad publication over a cache that draws, and phase B2 did the
+same for the clean one. Item 65 ended the 30 day rule: a start serves a usable cache whatever
+its age, and a publication meets geometry worth keeping in the refresh. So arm A drives the
+refresh, and then the rule staged_fetch still keeps, by name, and so do phases B2 and B3 for
+the clean one. Every check is made in both drives with its claim as it was, over what each
+drive serves from (the refresh's generation, which must match the cache file beside it, or the
+cache), but for the one that said the stale cache still triggers a download, which now says
+the publisher is asked once. The good archive's next load is still pinned to download nothing,
+now with no fresh mtime to earn it.
+
+NO NJ TRANSIT ANYTHING. The refresh worker's module imports NJ Transit's, but no NJT function
+that reaches its API is called, and the NJT credential variables backend/.env may carry are
+blanked after the imports.
 Nothing here can reach raildata.njtransit.com or spend a mint. Nothing here opens a
 socket at all.
 
@@ -115,6 +140,7 @@ import shutil
 import sys
 import tempfile
 import time
+import types
 import zipfile
 from pathlib import Path
 
@@ -142,6 +168,8 @@ _hermetic.contain()
 sys.path.insert(0, str(_BACKEND))
 
 import static_data  # noqa: E402
+import static_generations  # noqa: E402
+import static_refresh  # noqa: E402
 import static_shared  # noqa: E402
 
 # CONTAINMENT, ASSERTED NOW THAT THE BACKEND HAS BEEN IMPORTED. env_seams ran
@@ -152,8 +180,8 @@ import static_shared  # noqa: E402
 _hermetic.verify()
 
 
-# Belt and braces: this script imports no NJT module, but backend/.env is loaded
-# by env_seams at import time, so drop anything that could authenticate.
+# Belt and braces: this script calls nothing that reaches NJ Transit, but backend/.env is
+# loaded by env_seams at import time, so drop anything that could authenticate.
 # BLANKED, NOT POPPED. A pop deletes the key, and load_dotenv fills deleted keys:
 # this backend loads the .env twice (env_seams and feeds.shared), so a pop here was
 # undone by whichever import came next. See _hermetic.blank.
@@ -336,14 +364,14 @@ ARCHIVE_NO_SHAPES = write_zip(
 
 
 # ---------------------------------------------------------------------------
-# The fake fetcher: the only injected part of the pipeline
+# The fake fetchers: the only injected part of the pipeline
 # ---------------------------------------------------------------------------
 
 _UPSTREAM: dict[str, object] = {"publishing": None, "transfers": 0, "forbid": False}
 
 
-async def fake_stream_to_file(url: str, dest: Path, deadline_s: float) -> None:
-    """Stand-in for static_shared._stream_to_file. Copies bytes, opens no socket."""
+def publication_for(url: str) -> Path:
+    """The file standing for what `url` publishes now, its transfer counted."""
     if url != DEAD_URL:
         raise AssertionError(f"the pipeline asked for an unexpected URL: {url!r}")
     if "njtransit" in url:  # cannot happen; kept as an explicit tripwire
@@ -354,10 +382,22 @@ async def fake_stream_to_file(url: str, dest: Path, deadline_s: float) -> None:
     if source is None:
         raise AssertionError("no upstream publication was staged for this attempt")
     _UPSTREAM["transfers"] = int(_UPSTREAM["transfers"]) + 1
-    shutil.copyfile(source, dest)
+    return Path(source)
 
 
-static_shared._stream_to_file = fake_stream_to_file  # the injection, and all of it
+async def fake_stream_to_file(url: str, dest: Path, deadline_s: float) -> None:
+    """Stand-in for static_shared._stream_to_file. Copies bytes, opens no socket."""
+    shutil.copyfile(publication_for(url), dest)
+
+
+async def fake_conditional_get(url: str, held: object) -> static_shared.Answer:
+    """Stand-in for static_shared.conditional_get: a 200 with the whole body, whatever
+    validators the request carries, from a publisher that sends none. Opens no socket."""
+    return static_shared.Answer(publication_for(url).read_bytes())
+
+
+static_shared._stream_to_file = fake_stream_to_file  # the injection, and all of it:
+static_shared.conditional_get = fake_conditional_get  # the cold start's, and the refresh's
 
 
 # ---------------------------------------------------------------------------
@@ -384,19 +424,13 @@ class LogCapture(logging.Handler):
 
 
 CAPTURE = LogCapture()
-for _logger_name in ("static_data", "static_shared"):
+for _logger_name in ("static_data", "static_shared", "static_refresh"):
     logging.getLogger(_logger_name).addHandler(CAPTURE)
     logging.getLogger(_logger_name).setLevel(logging.INFO)
 
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16] if path.exists() else "(absent)"
-
-
-def age_cache(days: float) -> None:
-    """Backdate the cache mtime so load_subway_stops decides it is stale."""
-    old = time.time() - days * 86400
-    os.utime(CACHE, (old, old))
 
 
 def validator_verdict(path: Path, gate=None) -> tuple[str, str]:
@@ -415,6 +449,30 @@ def cold_start() -> None:
     static_shared.reset_archive_status()
 
 
+class Refreshing:
+    """A process whose subway generation is the cold start's, and its refresh worker: a bare
+    app state, everything the check reads of it settled."""
+
+    def __init__(self) -> None:
+        state = types.SimpleNamespace(
+            static={}, poll_wake=asyncio.Event(), njt_static_status="not-configured"
+        )
+        self.app = types.SimpleNamespace(state=state)
+        self.worker = static_refresh.RefreshWorker(self.app)
+
+    async def warm(self) -> None:
+        """The rest of the subway's warmup: the generation the promoted cache builds, assigned
+        and handed to the worker (warmups._warm_subway_static)."""
+        built = await static_data.load_subway_generation()
+        promoted = static_generations.assign(self.app, built, now=time.time())
+        self.worker.cold_start_assigned(*promoted, memory=None)
+
+    def held(self) -> static_data.SubwayGeneration:
+        generation = static_generations.subway(self.app.state)
+        assert generation is not None
+        return generation
+
+
 def route_census(routes: list[dict]) -> tuple[int, int, int]:
     """(route entries, polylines, points) from load_subway_route_shapes output."""
     polylines = sum(len(r["polylines"]) for r in routes)
@@ -422,14 +480,23 @@ def route_census(routes: list[dict]) -> tuple[int, int, int]:
     return len(routes), polylines, points
 
 
-async def publish_and_load(source: Path | None, *, forbid_download: bool = False) -> dict:
-    """Run the production loader pair the subway warmup runs (warmups.py L173-174).
+async def publish_and_load(
+    source: Path | None,
+    *,
+    forbid_download: bool = False,
+    process: Refreshing | None = None,
+    cache_serves: bool | None = None,
+) -> dict:
+    """Publish `source`, take it the way asked for, and measure what serves after it.
 
-    Everything here is production code: load_subway_stops decides whether the cache
-    is usable and fresh, calls _download_zip, which calls staged_fetch, which
-    stages, validates with validate_subway_archive and promotes. Then
-    load_subway_route_shapes reads the promoted cache, exactly as the warmup does
-    on the next line.
+    Everything here is production code. With `process`, its worker makes one check: the
+    download, the gates, the build and the assignment or the refusal, and what serves is
+    the generation it holds. With `cache_serves`, _download_zip is called by name with that
+    verdict, and a refusal it raises is kept as the outcome. With neither, the load below
+    decides for itself: it asks whether the cache is usable and downloads only where it is
+    not. In every case load_subway_stops then loads the cache, which after a publication
+    taken the first two ways must download nothing more, and load_subway_route_shapes reads
+    it, as the subway's build does.
     """
     _UPSTREAM["publishing"] = source
     _UPSTREAM["forbid"] = forbid_download
@@ -437,17 +504,33 @@ async def publish_and_load(source: Path | None, *, forbid_download: bool = False
     before_digest = digest(CACHE)
     promoted_before = static_shared.archive_status().get("subway", {}).get("last_promoted_at")
     error: str | None = None
+    outcome: str | None = None
     stops: dict = {}
+    if process is not None:
+        outcome = await process.worker.check_public("subway", static_refresh.TIMER)
+    elif cache_serves is not None:
+        try:
+            await static_data._download_zip(cache_serves=cache_serves)
+        except static_shared.StaticValidationError as exc:
+            outcome = f"{type(exc).__name__}: {exc}"
     try:
         stops = await static_data.load_subway_stops()
     except Exception as exc:  # a total failure is a legitimate outcome to report
         error = f"{type(exc).__name__}: {exc}"
     routes = static_data.load_subway_route_shapes(CACHE) if CACHE.exists() else []
     stations = static_data.load_subway_stations(CACHE) if CACHE.exists() else {}
+    if process is not None:
+        # What a request is answered from: the generation held, which the refresh assigns or
+        # leaves. The cache beside it has to agree, table for table.
+        held = process.held()
+        if (held.stops, held.routes, held.stations) != (stops, routes, stations):
+            error = error or "the generation serving and the cache file are not one publication"
+        stops, routes, stations = held.stops, held.routes, held.stations
     entries, polylines, points = route_census(routes)
     status = static_shared.archive_status().get("subway", {})
     return {
         "load_error": error,
+        "outcome": outcome,
         "stops": len(stops),
         "stations": len(stations),
         "route_entries": entries,
@@ -470,6 +553,8 @@ async def publish_and_load(source: Path | None, *, forbid_download: bool = False
 
 def show(label: str, result: dict) -> None:
     print(f"  {label}")
+    if result["outcome"]:
+        print(f"    the publication's outcome     : {result['outcome']}")
     print(f"    load_subway_stops              : "
           f"{result['stops']} stops, {result['stations']} station markers"
           + (f", RAISED {result['load_error']}" if result["load_error"] else ""))
@@ -518,6 +603,105 @@ def reason_matches(label: str, expected: str, actual: str | None) -> bool:
     return actual == expected
 
 
+async def arm_a(
+    title: str, drive: str, phases: tuple[str, str, str], *, refreshing: bool
+) -> tuple[dict[str, dict], int, int]:
+    """Arm A over one of its two drives: the good archive from a cold start, then each of the
+    four bad ones over it. Returns what each refusal measured, by variant, and the routes and
+    points the good archive drew."""
+    print("=" * 78)
+    print(title)
+    print(f"       {drive}")
+    print("=" * 78)
+    print("-" * 78)
+    print(f"PHASE {phases[0]}  cold start: publish the GOOD archive through the real staged path")
+    print("-" * 78)
+    cold_start()
+    good = await publish_and_load(ARCHIVE_GOOD)
+    process = Refreshing() if refreshing else None
+    if process is not None:
+        await process.warm()
+    over_it = {"process": process} if refreshing else {"cache_serves": True}
+    show("after load_subway_stops + load_subway_route_shapes:", good)
+    good_digest = good["cache_digest_after"]
+    routes_before = good["route_entries"]
+    points_before = good["points"]
+    check(good["transfers"] == 1, "the cold start no longer performs exactly one download")
+    check(
+        routes_before == 1 and good["routes"] == ["A"] and points_before == 5,
+        f"the good archive no longer yields exactly one route of 5 points (got {good['routes']})",
+    )
+    check(good["stops"] == 2, "the good archive no longer yields its two stops")
+    check(
+        good["promoted"] and good["degraded_members"] == {},
+        f"the good archive is not promoted clean ({good['degraded_members']!r})",
+    )
+    print()
+
+    print("-" * 78)
+    print(f"PHASE {phases[1]}  THE FINDING: a replacement whose shapes.txt alone is invalid UTF-8")
+    print("-" * 78)
+    print("  stops.txt in the replacement is byte identical to the good archive's;")
+    print("  the only difference is one 0xFF byte inside a shapes.txt latitude.")
+    refused: dict[str, dict] = {}
+    for n, (label, path, reason) in enumerate(BAD_VARIANTS, start=1):
+        if n == 2:
+            print("-" * 78)
+            print(f"PHASE {phases[2]}  the remedy's other half, and the rest: header only, format")
+            print("          drift, and no shapes.txt at all, each over the same cache")
+            print("-" * 78)
+        result = await publish_and_load(path, **over_it)
+        refused[label] = result
+        case = f"{phases[1] if n == 1 else phases[2]}, {label}"
+        show(f"after shapes.txt {label} was published:", result)
+        check(result["transfers"] == 1, f"[{case}] the publisher is no longer asked once")
+        check(
+            result["cache_digest_after"] == good_digest,
+            f"[{case}] the replacement overwrote the good cache again",
+        )
+        check(
+            result["route_entries"] == 1 and result["points"] == 5,
+            f"[{case}] the served geometry fell again ({result['route_entries']} routes, "
+            f"{result['points']} points)",
+        )
+        check(
+            result["load_error"] is None and result["stops"] == 2,
+            f"[{case}] load_subway_stops no longer serves the cached archive through the refusal "
+            f"({result['stops']} stops, {result['load_error']})",
+        )
+        check(not result["promoted"], f"[{case}] archive status reports a promotion again")
+        error = result["last_download_error"] or ""
+        check(
+            result["failed_downloads"] == n
+            and error.startswith("invalid archive: ")
+            and reason_matches(label, reason, error.removeprefix("invalid archive: ")),
+            f"[{case}] archive status no longer records the refusal by member "
+            f"({result['last_download_error']!r}, failed_downloads {result['failed_downloads']})",
+        )
+        check(
+            result["degraded_members"] == {},
+            f"[{case}] a refusal touched the serving archive's degraded members "
+            f"({result['degraded_members']!r})",
+        )
+        print()
+        if n == 1:
+            # ---- the next load -------------------------------------------------
+            print("  The next load, with the replacement withdrawn upstream (no download allowed):")
+            still_valid = static_shared.cached_archive_is_valid(
+                CACHE, static_data.validate_subway_archive
+            )
+            nxt = await publish_and_load(None, forbid_download=True)
+            print(f"    cached_archive_is_valid(cache)      : {still_valid}")
+            print(f"    downloads attempted on next load    : {nxt['transfers']}")
+            print(f"    route entries on next load          : {nxt['route_entries']}")
+            check(
+                still_valid and nxt["transfers"] == 0 and nxt["route_entries"] == 1,
+                "the good cache no longer serves its route on the next load",
+            )
+            print()
+    return refused, routes_before, points_before
+
+
 async def amain() -> int:
     print("=" * 78)
     print("F08  Bad subway geometry can replace known-good geometry (the repair)")
@@ -527,7 +711,8 @@ async def amain() -> int:
     print(f"cache path      : {CACHE}")
     print(f"upstream URL    : {static_data.SUBWAY_GTFS_URL}  (nothing listens; the")
     print("                  transfer is replaced by a local file copy)")
-    print(f"MAX_AGE_DAYS    : {static_data.MAX_AGE_DAYS}")
+    print("age rule        : none; a usable cache is served whatever its age (item 65), and")
+    print("                  the refresh worker checks the archive while its generation serves")
     print()
 
     # ---- the mechanism, by behavior ----------------------------------------
@@ -547,8 +732,8 @@ async def amain() -> int:
     print("  header only were ACCEPTED, because shapes.txt was never parsed.")
     print("  AFTER: the always-gate (validate_subway_archive) does not read shapes.txt, by")
     print("  the ruling that geometry is decorative; the geometry gate reads it through the")
-    print("  route loader's generator and refuses all four. staged_fetch decides what its")
-    print("  refusal does (the two arms below).")
+    print("  route loader's generator and refuses all four. staged_fetch, and the refresh by")
+    print("  the same rule, decide what its refusal does (the two arms below).")
     check(
         all(verdict == "ACCEPTED" for verdict, _ in always.values()),
         f"the always-gate refuses a publication for its geometry again: {always}",
@@ -563,92 +748,19 @@ async def amain() -> int:
         )
     print()
 
-    # ==== ARM A: a cache that draws is there ================================
-    print("=" * 78)
-    print("ARM A  a cache that draws is there: bad geometry is REFUSED (F08's case)")
-    print("=" * 78)
-    print("-" * 78)
-    print("PHASE A1  cold start: publish the GOOD archive through the real staged path")
-    print("-" * 78)
-    cold_start()
-    good = await publish_and_load(ARCHIVE_GOOD)
-    show("after load_subway_stops + load_subway_route_shapes:", good)
-    good_digest = good["cache_digest_after"]
-    routes_before = good["route_entries"]
-    points_before = good["points"]
-    check(good["transfers"] == 1, "the cold start no longer performs exactly one download")
-    check(
-        routes_before == 1 and good["routes"] == ["A"] and points_before == 5,
-        f"the good archive no longer yields exactly one route of 5 points (got {good['routes']})",
+    # ==== ARM A: geometry that draws is there ===============================
+    refused, routes_before, points_before = await arm_a(
+        "ARM A  lines that draw are serving: bad geometry is REFUSED (F08's case)",
+        "the refresh, which is where production's publications meet them",
+        ("A1", "A2", "A3"),
+        refreshing=True,
     )
-    check(good["stops"] == 2, "the good archive no longer yields its two stops")
-    check(
-        good["promoted"] and good["degraded_members"] == {},
-        f"the good archive is not promoted clean ({good['degraded_members']!r})",
+    await arm_a(
+        "ARM A, AGAIN  a cache that draws is there: staged_fetch's own rule, asked for by name",
+        "_download_zip(cache_serves=True), which no loader asks any more",
+        ("A4", "A5", "A6"),
+        refreshing=False,
     )
-    print()
-
-    print("-" * 78)
-    print("PHASE A2  THE FINDING: a replacement whose shapes.txt alone is invalid UTF-8")
-    print("-" * 78)
-    print("  stops.txt in the replacement is byte identical to the good archive's;")
-    print("  the only difference is one 0xFF byte inside a shapes.txt latitude.")
-    refused: dict[str, dict] = {}
-    for n, (label, path, reason) in enumerate(BAD_VARIANTS, start=1):
-        if n == 2:
-            print("-" * 78)
-            print("PHASE A3  the remedy's other half, and the rest: header only, format")
-            print("          drift, and no shapes.txt at all, each over the same cache")
-            print("-" * 78)
-        age_cache(days=40)  # past MAX_AGE_DAYS, so the loader re-downloads
-        result = await publish_and_load(path)
-        refused[label] = result
-        show(f"after shapes.txt {label} was published:", result)
-        check(result["transfers"] == 1, f"[{label}] the stale cache no longer triggers a download")
-        check(
-            result["cache_digest_after"] == good_digest,
-            f"[{label}] the replacement overwrote the good cache again",
-        )
-        check(
-            result["route_entries"] == 1 and result["points"] == 5,
-            f"[{label}] the served geometry fell again ({result['route_entries']} routes, "
-            f"{result['points']} points)",
-        )
-        check(
-            result["load_error"] is None and result["stops"] == 2,
-            f"[{label}] load_subway_stops no longer serves the cached archive through the refusal",
-        )
-        check(not result["promoted"], f"[{label}] archive status reports a promotion again")
-        error = result["last_download_error"] or ""
-        check(
-            result["failed_downloads"] == n
-            and error.startswith("invalid archive: ")
-            and reason_matches(label, reason, error.removeprefix("invalid archive: ")),
-            f"[{label}] archive status no longer records the refusal by member "
-            f"({result['last_download_error']!r}, failed_downloads {result['failed_downloads']})",
-        )
-        check(
-            result["degraded_members"] == {},
-            f"[{label}] a refusal touched the serving archive's degraded members "
-            f"({result['degraded_members']!r})",
-        )
-        print()
-        if n == 1:
-            # ---- phase A2b: the next load ------------------------------------
-            print("  The next load, with the replacement withdrawn upstream (no download allowed):")
-            still_valid = static_shared.cached_archive_is_valid(
-                CACHE, static_data.validate_subway_archive
-            )
-            os.utime(CACHE)  # the good cache, fresh again: the next load must not download
-            nxt = await publish_and_load(None, forbid_download=True)
-            print(f"    cached_archive_is_valid(cache)      : {still_valid}")
-            print(f"    downloads attempted on next load    : {nxt['transfers']}")
-            print(f"    route entries on next load          : {nxt['route_entries']}")
-            check(
-                still_valid and nxt["transfers"] == 0 and nxt["route_entries"] == 1,
-                "the good cache no longer serves its route on the next load",
-            )
-            print()
 
     # ==== ARM B: a cold start ===============================================
     print("=" * 78)
@@ -689,21 +801,29 @@ async def amain() -> int:
         )
         print()
 
-    print("-" * 78)
-    print("PHASE B2  the next clean publication over the degraded cache draws again")
-    print("-" * 78)
-    # Guarded, so a cold start that refused instead of degrading is reported as a check
-    # that moved rather than as a traceback from aging a cache that is not there.
-    if check(CACHE.exists(), "no degraded archive was promoted for a clean one to replace"):
-        age_cache(days=40)
-    healed = await publish_and_load(ARCHIVE_GOOD)
-    show("after the good archive was published over the degraded one:", healed)
-    check(
-        healed["promoted"] and healed["route_entries"] == 1 and healed["degraded_members"] == {},
-        f"a clean publication no longer replaces the degraded archive and clears its member "
-        f"({healed['route_entries']} routes, {healed['degraded_members']!r})",
-    )
-    print()
+    for phase, refreshing in (("B2", True), ("B3", False)):
+        print("-" * 78)
+        print(f"PHASE {phase}  the next clean publication over the degraded cache draws again,")
+        print(f"          {'in the refresh' if refreshing else 'through staged_fetch by name'}")
+        print("-" * 78)
+        cold_start()
+        await publish_and_load(BAD_VARIANTS[-1][1])
+        # Guarded, so a cold start that refused instead of degrading is reported as a check
+        # that moved rather than as a traceback from building a cache that is not there.
+        over_it: dict = {"cache_serves": False}
+        if check(CACHE.exists(), "no degraded archive was promoted for a clean one to replace"):
+            if refreshing:
+                over_it = {"process": Refreshing()}
+                await over_it["process"].warm()
+        healed = await publish_and_load(ARCHIVE_GOOD, **over_it)
+        show("after the good archive was published over the degraded one:", healed)
+        check(
+            healed["promoted"] and healed["route_entries"] == 1
+            and healed["degraded_members"] == {},
+            f"[{phase}] a clean publication no longer replaces the degraded archive and clears "
+            f"its member ({healed['route_entries']} routes, {healed['degraded_members']!r})",
+        )
+        print()
 
     # ---- the arithmetic ----------------------------------------------------
     finding = refused["one 0xFF"]

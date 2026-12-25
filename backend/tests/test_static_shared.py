@@ -179,7 +179,7 @@ def corrupt_deflate_stream() -> bytes:
 
     This raises zlib.error on read, not BadZipFile, and that distinction was a real
     permanent wedge: cached_archive_is_valid catches only StaticValidationError and
-    OSError, and the loaders call it BEFORE the freshness test, so the escaping
+    OSError, and the loaders call it BEFORE they decide to download, so the escaping
     exception meant no download was ever attempted and the corrupt cache blocked its
     own repair forever. Corrupting the first bytes of the compressed stream (rather
     than the middle) is what makes zlib fail structurally instead of surfacing as a
@@ -986,27 +986,45 @@ def _patch_download(monkeypatch, module, payload, calls=None):
     monkeypatch.setattr(module, "staged_fetch", fetch)
 
 
-def age(path: Path, days: float) -> None:
-    import os
-    import time
+async def _publish_over(loader, cache: Path) -> static_shared.StaticValidationError | None:
+    """The loader's own staged download over the cache that is there, whose verdict is its two
+    gates'; returns the refusal, or None where the publication was promoted.
 
-    old = time.time() - days * 86400
-    os.utime(path, (old, old))
+    ASKED FOR BY NAME since Release 2's Step 4b: no load downloads over a usable cache any
+    more (Q10), and where a publication meets a copy that is serving is the refresh, whose
+    copy to keep is the generation held (test_public_refresh.py). What staged_fetch does with
+    a cache to keep is its contract still, and these are its cases."""
+    gate = {
+        "subway": static_data.validate_subway_geometry,
+        "railroad": railroad_static.validate_railroad_stop_times,
+        "njt": njt_static.validate_njt_geometry,
+    }.get(loader.name)
+    verdict = {}
+    if gate is not None:
+        usable = await static_shared.cached_archive_is_usable(cache, loader.validate)
+        verdict["cache_serves"] = usable and await static_shared.cached_archive_draws(
+            cache, gate, key=loader.key
+        )
+    systems = ("LIRR",) if loader.name == "railroad" else ()
+    try:
+        await loader.module._download_zip(*systems, **verdict)
+    except static_shared.StaticValidationError as exc:
+        return exc
+    return None
 
 
 @pytest.mark.parametrize(("loader", "shape"), LOADER_SHAPES, ids=LOADER_SHAPE_IDS)
 async def test_loader_serves_the_cache_when_a_publication_is_rejected(
     tmp_path, monkeypatch, loader, shape
 ):
-    # READY PAST MAX_AGE_DAYS, and reachable ONLY this way: the cache is aged past
-    # the refresh threshold so a download is genuinely attempted, and it is the
-    # VALIDATION of that download that fails. Age alone never gets here.
+    # A download is genuinely attempted over a cache that serves, and it is the VALIDATION
+    # of that download that fails.
     cache = loader.set_path(tmp_path, monkeypatch)
     cache.write_bytes(good_archive())
-    age(cache, days=static_data.MAX_AGE_DAYS + 10)
     before = sha(cache)
     _patch_download(monkeypatch, loader.module, BAD_PUBLICATIONS[shape])
 
+    assert await _publish_over(loader, cache) is not None
     data = await loader.load()
 
     assert loader.served(data)  # still serving, from the archive it already had
@@ -1035,15 +1053,15 @@ async def test_cold_start_with_a_bad_publication_never_reaches_ready(
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
-async def test_a_good_publication_is_promoted_over_a_stale_cache(tmp_path, monkeypatch, loader):
+async def test_a_good_publication_is_promoted_over_an_older_cache(tmp_path, monkeypatch, loader):
     # The healthy path stays byte-preserving: a good download ends with the new
     # archive at the same path it always used.
     cache = loader.set_path(tmp_path, monkeypatch)
     cache.write_bytes(good_archive(routes=[{"route_id": "OLD", "route_long_name": "Old"}]))
-    age(cache, days=static_data.MAX_AGE_DAYS + 10)
     published = good_archive()
     _patch_download(monkeypatch, loader.module, published)
 
+    assert await _publish_over(loader, cache) is None
     data = await loader.load()
 
     assert loader.served(data)
@@ -1055,9 +1073,9 @@ async def test_a_good_publication_is_promoted_over_a_stale_cache(tmp_path, monke
 async def test_an_unservable_cache_is_treated_as_absent_and_refetched(
     tmp_path, monkeypatch, loader, shape
 ):
-    # The cached-archive guard. Each bad shape is planted as the CACHE with a
-    # FRESH mtime, which pre-C5 meant "no download needed" and wedged the loader
-    # on those bytes until MAX_AGE_DAYS. It must refetch exactly once instead.
+    # The cached-archive guard. Each bad shape is planted as the CACHE, which pre-C5
+    # meant "no download needed" while its mtime was fresh and wedged the loader on
+    # those bytes. It must refetch exactly once instead.
     cache = loader.set_path(tmp_path, monkeypatch)
     cache.write_bytes(BAD_PUBLICATIONS[shape]())
     calls = []
@@ -1071,8 +1089,8 @@ async def test_an_unservable_cache_is_treated_as_absent_and_refetched(
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
 async def test_a_valid_fresh_cache_is_served_without_any_download(tmp_path, monkeypatch, loader):
-    # The other side of the guard: validity is an ADDITIONAL condition on
-    # freshness, never a reason to re-download something already good.
+    # The other side of the guard: a cache its gates pass is served, and never
+    # downloaded again for being there.
     #
     # The absence of a download is proven by RECORDING calls, not by raising from
     # the injected transfer. Raising is what this test did first, and it was
@@ -1089,8 +1107,8 @@ async def test_a_valid_fresh_cache_is_served_without_any_download(tmp_path, monk
     assert static_shared.archive_status() == {}
 
 
-# THE FRESHNESS FLOOR (claude/static-rule-siblings, D4). Whole seconds, so the mtime
-# set and the clock read compare exactly.
+# THE FRESHNESS FLOOR (claude/static-rule-siblings, D4), the bus route index's alone since
+# Release 2's Step 4b. Whole seconds, so the mtime set and the clock read compare exactly.
 _MTIME = 1_800_000_000
 _MAX_AGE_S = 30 * 86400
 
@@ -1127,19 +1145,16 @@ def test_a_cache_the_check_refused_is_never_fresh_and_never_stated(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("offset_s", "downloads"),
-    [(86400, 1), (60, 1), (-86400, 0)],
-    ids=["a day ahead of the clock", "a minute ahead", "a day old"],
+    "offset_s",
+    [86400, 60, -86400, -400 * 86400],
+    ids=["a day ahead of the clock", "a minute ahead", "a day old", "400 days old"],
 )
 @pytest.mark.parametrize("loader", FIVE_LOADERS, ids=FIVE_IDS)
-async def test_a_cache_dated_ahead_of_the_clock_is_stale_in_every_loader(
-    tmp_path, monkeypatch, loader, offset_s, downloads
-):
-    """Every loader asks static_shared.cache_is_fresh, so the floor holds in each: a
-    valid cache dated ahead of the clock (the host clock stepped back after the
-    promotion) is stale, the publication is downloaded once and promoted, and it lands
-    dated now, so the next load downloads nothing. A cache a day old is fresh and is
-    served without a download, as before."""
+async def test_no_loader_reads_a_usable_caches_date(tmp_path, monkeypatch, loader, offset_s):
+    """NO LOADER ASKS HOW OLD ITS CACHE IS (Q10; the design's "Open at the build", item 65).
+    Until Release 2's Step 4b each asked static_shared.cache_is_fresh, and a valid cache past
+    30 days, or dated ahead of the clock, was downloaded again at a start. Now it is served as
+    it is, and the refresh worker checks the archive at once."""
     cache = loader.set_path(tmp_path, monkeypatch)
     old = good_archive(routes=[{"route_id": "OLD", "route_long_name": "Old"}])
     cache.write_bytes(old)
@@ -1150,13 +1165,9 @@ async def test_a_cache_dated_ahead_of_the_clock_is_stale_in_every_loader(
     _patch_download(monkeypatch, loader.module, published, calls=calls)
 
     assert loader.served(await loader.load())
-    assert calls == [cache] * downloads
-    assert cache.read_bytes() == (published if downloads else old)
-    if downloads:
-        assert cache.stat().st_mtime <= time.time()
-        calls.clear()
-        assert loader.served(await loader.load())
-        assert calls == [], "the promoted archive is dated now, so it is fresh"
+    assert calls == []
+    assert cache.read_bytes() == old
+    assert not hasattr(loader.module, "MAX_AGE_DAYS")
 
 
 @pytest.mark.parametrize("loader", LOADERS, ids=LOADER_IDS)
@@ -1245,18 +1256,17 @@ async def test_the_two_mode_rule_reads_the_caches_own_decoration(
 ):
     """The mode keyed on the always-gate alone (mutation M8) refused the second outcome:
     a cache promoted without its lines or index still "served", so an equally broken
-    newer publication was refused over it and the stale cache was downloaded again at
-    every start. Now that cache is no cache to keep, the newer publication is promoted
-    still degraded, and one that draws clears the degradation."""
+    newer publication was refused over it. Now that cache is no cache to keep, the newer
+    publication is promoted still degraded, and one that draws clears the degradation."""
     member, reason = DECORATIVE_MEMBER[loader.name], UNDRAWN_REASON[loader.name]
     cache = loader.set_path(tmp_path, monkeypatch)
     cached = good_archive() if outcome == REFUSED else _header_only(good_archive(), member)
     cache.write_bytes(cached)
-    age(cache, days=static_data.MAX_AGE_DAYS + 10)
     publication = _newer() if outcome == CLEARED else _header_only(_newer(), member)
     calls: list[Path] = []
     _patch_download(monkeypatch, loader.module, publication, calls=calls)
 
+    assert (await _publish_over(loader, cache) is not None) == (outcome == REFUSED)
     assert loader.served(await loader.load())
 
     assert calls == [cache]
@@ -1280,17 +1290,15 @@ async def test_the_two_mode_rule_reads_the_caches_own_decoration(
 async def test_a_cache_the_publication_gate_refuses_is_never_one_to_keep(
     tmp_path, monkeypatch, loader
 ):
-    """The decorative verdict is asked only of a usable cache (`usable and` before
-    cached_archive_draws). This cache's decorative member draws and its stops.txt is a
-    header, so the publication gate refuses it: it is no cache at all, and a publication
-    without its decoration is promoted over it, degraded, and served. Asked of the
-    unusable cache too, the verdict called it one to keep: the publication was refused,
-    and with the cache unusable the system served nothing at every attempt (the review
-    of the rulings commit)."""
+    """The decorative verdict is asked only of a usable cache. This cache's decorative
+    member draws and its stops.txt is a header, so the publication gate refuses it: it is no
+    cache at all, and a publication without its decoration is promoted over it, degraded, and
+    served. Asked of the unusable cache too, the verdict called it one to keep: the
+    publication was refused, and with the cache unusable the system served nothing at every
+    attempt (the review of the rulings commit)."""
     member, reason = DECORATIVE_MEMBER[loader.name], UNDRAWN_REASON[loader.name]
     cache = loader.set_path(tmp_path, monkeypatch)
     cache.write_bytes(good_archive(stops=[]))
-    age(cache, days=static_data.MAX_AGE_DAYS + 10)
     publication = _header_only(_newer(), member)
     calls: list[Path] = []
     _patch_download(monkeypatch, loader.module, publication, calls=calls)
@@ -1348,7 +1356,7 @@ async def test_a_cache_unreadable_deep_in_a_required_member_is_refused_at_the_ch
     reader decodes and past any read that stops early, is refused at the check, named by
     member in the reader's own words, treated as absent and re-downloaded: one download,
     the new archive promoted and served. Under the light check it was called usable, and
-    the load raised at the byte on every attempt until MAX_AGE_DAYS (or, after D1, was
+    the load raised at the byte on every attempt (or, after D1, was
     discarded by the residual arm, which costs the attempt and leaves the group failed)."""
     cache = loader.set_path(tmp_path, monkeypatch)
     cache.write_bytes(undecodable_deep_in(good_archive(), member))
@@ -1464,11 +1472,9 @@ async def test_finding_4_headers_only_stops_never_reaches_ready(tmp_path, monkey
 
 
 async def test_status_exposes_per_archive_download_state(tmp_path, monkeypatch):
-    # /api/status must make the deliberate ready-but-stale state legible: which
+    # /api/status must make a system whose publications are refused legible: which
     # archive, when it was last promoted, why the last publication was rejected.
-    cache = _ferry_paths(tmp_path, monkeypatch)
-    cache.write_bytes(good_archive())
-    age(cache, days=ferry_static.MAX_AGE_DAYS + 10)
+    _ferry_paths(tmp_path, monkeypatch)
     _patch_download(monkeypatch, ferry_static, BAD_PUBLICATIONS["headers-only-stops"])
     await ferry_static.load_ferry_static()
 
@@ -1503,7 +1509,8 @@ async def test_status_static_archives_is_empty_before_any_download(monkeypatch):
 async def test_status_a_held_njt_generation_publishes_its_entry_with_no_download(monkeypatch):
     """3.5's rule, where 4.8's test above pinned the one-shot shape: every held generation
     publishes an entry, its identity in it, though nothing was downloaded in this process
-    (a cold start served from a warm cache). NJ Transit's alone until Step 4."""
+    (a cold start served from a warm cache). The other five's since Step 4a:
+    test_static_generations.py."""
     app = app_module.app
     generation = njt_generations.from_tables(stops={"109": {"name": "Penn", "lat": 0, "lon": 0}})
     monkeypatch.setattr(app.state, "static", {"njt": generation}, raising=False)
@@ -1631,10 +1638,10 @@ async def test_a_publication_that_fails_the_deep_parse_never_replaces_the_cache(
     """
     cache = loader.set_path(tmp_path, monkeypatch)
     cache.write_bytes(good_archive())
-    age(cache, days=static_data.MAX_AGE_DAYS + 10)
     before = sha(cache)
     _patch_download(monkeypatch, loader.module, undecodable_deep_member())
 
+    assert await _publish_over(loader, cache) is not None
     data = await loader.load()
 
     assert loader.served(data)  # still serving the archive it already had
@@ -1646,7 +1653,7 @@ async def test_a_corrupt_cache_does_not_block_its_own_repair(tmp_path, monkeypat
     """A cached archive whose deflate stream is damaged must force a re-download.
 
     It used to raise zlib.error straight out of cached_archive_is_valid, which the
-    loaders call BEFORE the freshness test, so no download was ever attempted and
+    loaders call before anything else, so no download was ever attempted and
     the retry loop could never heal. The pre-C5 code recovered from this by
     accident (it downloaded first and parsed second), so it was a regression as
     well as a wedge.
@@ -1685,10 +1692,10 @@ async def test_subway_rejects_a_stops_table_with_no_parent_stations(tmp_path, mo
     platforms_only = [dict(row, location_type="0") for row in _STOP_ROWS]
     cache = _subway_paths(tmp_path, monkeypatch)
     cache.write_bytes(good_archive())
-    age(cache, days=static_data.MAX_AGE_DAYS + 10)
     before = sha(cache)
     _patch_download(monkeypatch, static_data, good_archive(stops=platforms_only))
 
+    assert await _publish_over(LOADERS[0], cache) is not None
     assert "101" in await static_data.load_subway_stops()  # the old archive, still serving
     assert sha(cache) == before
     assert "parent stations" in static_shared.archive_status()["subway"]["last_download_error"]

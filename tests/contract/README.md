@@ -52,6 +52,18 @@ the seam BETWEEN layers, or about a poll loop's behavior over time.
   provoke a mint. `redirect` answers every mint with a 307 to a route on the
   simulator that counts credentialed arrivals: a loader that followed it with its
   body would be counted, and the fixed one leaves the counter at zero.
+
+  The five archives with a public URL that the app refreshes (the subway, the LIRR,
+  Metro-North, PATH and the ferry; Release 2, Step 4b) are served with an ETag and a
+  Last-Modified, both derived from the body, and answer a request that carries either
+  with a 304 and no body, as the real publishers do. `sim.republish(key, change)`
+  replaces an archive, by the tables that change or by the whole body, and moves the
+  body and both validators together; `set_publication` after it serves the damaged forms
+  of the new publication, which is how a republication is refused.
+  `sim.archive_counts(key)` reads the requests, the 304s and the body bytes sent, and
+  `sim.set_validators` is for a publisher that sends one header of the two, or a weak
+  tag. `test_smoke.py` pins the simulator's own answers, since a simulator that got them
+  wrong would read as an app that did. The six bus archives send neither header.
 - `conftest.py` — launches the real backend as a subprocess with PR 1's env seams
   pointed at the simulator and PR 1's timing knobs compressed, against a fresh
   temp `DATA_DIR`.
@@ -137,9 +149,11 @@ so every "all markers dim" check also asserts the marker set is non-empty.
 
 ## Budget
 
-Both halves are meant to finish well under four minutes, as separate CI jobs. As
-committed: 22 api scenarios in about 3m10s, 3 browser specs in about 1m35s. What
-makes that reachable is PR 1's timing knobs, compressed in `CONTRACT_TIMING`: a
+Both halves are separate CI jobs, and were meant to finish well under four minutes
+each: 22 api scenarios in about 3m10s and 3 browser specs in about 1m35s, as first
+committed. The api half has outgrown that: 53 tests as Release 2, Step 4b leaves it, in
+6m04s one after another on the Mac they were written on. What keeps it to minutes is
+PR 1's timing knobs, compressed in `CONTRACT_TIMING`: a
 scenario that has to outlive the retention window waits 20 seconds instead of ten
 minutes, a static retry walks 1s/2s/3s instead of 15s/30s/60s/300s, and the page
 dims after 25 seconds instead of 90. `POLL_INTERVAL_S` is 2 rather than lower on
@@ -235,15 +249,38 @@ the publication back and waits for the backend and the page to take it back.
   poll shows about 0.7s against 0.0s). That gap is the evidence any future
   content-staleness heuristic would key on.
 
-## Two things the seams cannot reach
+## Two ways an archive meets another publication
 
-`MAX_AGE_DAYS` is deliberately not a PR 1 seam, so "upstream publishes garbage over
-a good cache" cannot be reached inside one process lifetime. `ContractHarness`
-expresses it rather than approximating it: run the app once against a good
-publication so a real archive lands in `DATA_DIR`, backdate that file
-(`age_archives()`, exactly what the passage of time would do), then run the app
-again while upstream serves garbage. The second boot re-downloads for real, rejects
-for real, and falls back to the archive the first boot wrote.
+**In the running process.** The refresh worker asks each archive again on a timer
+(Release 2, Steps 1 and 4b): every six hours for NJ Transit's, every hour for the other
+five. The harness pins both periods at those values, so no timer comes round in a
+scenario that is not about one, and a scenario that is passes `launch()` a period of
+seconds, `PUBLIC_REFRESH_PERIOD_S` or `NJT_REFRESH_PERIOD_S`. No such scenario asserts
+that `static-refresh-failing` is absent: its age arm is three periods, so at two seconds
+a machine that stalls the worker for six raises it, rightly.
+
+**At a start over a cache.** Run the app once so a real archive lands in `DATA_DIR`,
+then run it again while upstream serves something else. The second start serves the cache
+whatever its age ("Open at the build", item 65 of `docs/design/static-refresh.md`)
+and downloads nothing itself; the worker's first check, due at once, meets what upstream
+serves now and promotes or refuses it for real. `age_archives()` backdates the files in
+between, so a loader that went back to asking their age would fail these scenarios by
+downloading them itself. NJ Transit's first check waits for the trains poll's first
+decode, and its interlock for one timer period more: the simulator runs too few trains
+for it to judge by.
+
+**A promotion is read from the generation.** `static_archives.<archive>.last_promoted_at`
+is the instant the generation held was assigned, set at a start over a cache before
+anything is downloaded. A scenario that says a download was promoted holds
+`generation.sha256` against the bytes the simulator served, and one that says it was
+refused reads `last_check`, the refusal's reason and the generation that stayed.
+
+**The damaged copy of what is already serving is not a republication.** Damage inside a
+member's data leaves the names, CRC-32s and sizes in the zip's central directory as they
+were, and those are what a check compares, so it reads as unchanged. A scenario that wants
+a refusal republishes first and damages that.
+
+## What the seams cannot reach
 
 The browser tier's staleness thresholds come from PR 1's flag-gated query seam
 (`?contract=1&feedStaleAfterS=25`, and 25 rather than something smaller for the

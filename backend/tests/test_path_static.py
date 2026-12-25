@@ -199,11 +199,6 @@ def path_paths(tmp_path, monkeypatch):
     return zip_path
 
 
-def age_file(path, days):
-    old = time.time() - days * 86400
-    os.utime(path, (old, old))
-
-
 # ---------------- _parse_stops: parent/child split ----------------
 
 
@@ -719,11 +714,25 @@ async def test_fresh_cache_parsed_without_downloading(path_paths, monkeypatch):
     assert data["child_to_parent"]["781750"] == "26734"
 
 
-async def test_stale_cache_with_failed_download_falls_back(path_paths):
+# Usable, whatever its mtime says (Q10; the design's "Open at the build", item 65): the 30-day
+# rule is gone, and the refresh worker checks an archive that came from a cache at once.
+MTIMES = {"400 days old": -400 * 86400, "a day ahead of the clock": 86400}
+
+
+@pytest.mark.parametrize("dated", MTIMES)
+async def test_a_usable_cache_of_any_age_is_served_with_no_download(path_paths, monkeypatch, dated):
     write_loadable_path_zip(path_paths)
-    age_file(path_paths, days=40)  # past MAX_AGE_DAYS; the dead URL fails fast
+    at = time.time() + MTIMES[dated]
+    os.utime(path_paths, (at, at))
+    calls = []
+
+    async def fake_download(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(path_static, "_download_zip", fake_download)
     data = await path_static.load_path_static()
     assert data and "26733" in data["stops"]
+    assert calls == []
 
 
 async def test_missing_cache_with_failed_download_returns_empty(path_paths):
@@ -815,7 +824,7 @@ EMPTY_PARENT_STOPS = [
 async def test_fresh_but_empty_cache_redownloads_and_recovers(path_paths, monkeypatch):
     # A fresh cache that parses to ZERO parent stations is treated as unusable,
     # so the loader re-downloads once instead of trusting the fresh mtime and
-    # wedging until MAX_AGE_DAYS. Without this a transiently-empty upstream would
+    # wedging for the cache's life. Without this a transiently-empty upstream would
     # never be refetched even after it self-corrected.
     write_loadable_path_zip(path_paths, stops=EMPTY_PARENT_STOPS)  # fresh, valid, no parents
     calls = []

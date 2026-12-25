@@ -41,6 +41,16 @@ NEEDS to look configured (f05 and f07 both drive the app as a configured
 deployment; that is the finding, not a mistake). Wall 2 is what the other nine
 assert, because for them "no credentials" is also the state under test.
 
+  3. THE SOCKET, for every other publisher (Release 2, Step 4b). The first two walls are
+     about NJ Transit, whose mints are counted. Until Step 4b nothing else needed one: the
+     app downloaded the other archives in its warmups, which these scripts replace. Since
+     then a running app also asks the subway's, the railroads', PATH's and the ferry's
+     publishers by itself, at once after a start over a cache, and downloads again a
+     railroad system that failed. Three scripts that boot the app did so against the real
+     hosts the first time they ran on that code. So every name and every address that is
+     not this machine's is refused at the socket, as a publisher that is down refuses, for
+     the life of the process and whatever a script replaces or forgets to.
+
 USE IT LIKE THIS. Before touching any backend module:
 
     import _hermetic
@@ -57,6 +67,7 @@ and still gets the loopback default for any seam it did not think of.
 from __future__ import annotations
 
 import os
+import sys
 
 # The loopback discard port. Nothing listens on TCP 9 on a developer machine or on
 # a CI runner, so a request addressed here fails immediately and locally rather than
@@ -83,6 +94,30 @@ CREDENTIAL_VARS = ("NJT_USERNAME", "NJT_PASSWORD")
 FORBIDDEN_HOSTS = ("raildata.njtransit.com", "njtransit.com")
 
 
+_LOCAL = ("", "localhost", "::", "::1", "0.0.0.0")
+_socket_walled = False
+
+
+def _refuse_real_hosts(event: str, args: tuple) -> None:
+    if event == "socket.connect":
+        host = args[1][0] if isinstance(args[1], tuple) else ""  # a path is a local socket
+    elif event in ("socket.getaddrinfo", "socket.gethostbyname"):
+        host = args[0]
+    else:
+        return
+    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if host not in _LOCAL and not host.startswith("127."):
+        raise ConnectionRefusedError(f"contained: this script reaches no real host, {host} included")
+
+
+def wall_the_socket() -> None:
+    """Wall 3. An audit hook cannot be removed, so it is installed once."""
+    global _socket_walled
+    if not _socket_walled:
+        _socket_walled = True
+        sys.addaudithook(_refuse_real_hosts)
+
+
 def contain(*, keep_credentials: bool = False) -> None:
     """Install the containment. MUST run before any backend module is imported.
 
@@ -95,6 +130,7 @@ def contain(*, keep_credentials: bool = False) -> None:
         # setdefault, not assignment: a script that stands up its own fake upstream
         # has already put its own address here and must keep it.
         os.environ.setdefault(name, f"{LOOPBACK}/blocked/{name.lower()}")
+    wall_the_socket()
     if not keep_credentials:
         drop_credentials()
 

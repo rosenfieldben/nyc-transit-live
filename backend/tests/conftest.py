@@ -87,8 +87,33 @@ def static_state_ends_with_its_test():
 
 
 # ---------------------------------------------------------------------------
-# No refresh check reaches a publisher (Release 2, Step 4b)
+# No test reaches a real host (Release 2, Step 4b)
 # ---------------------------------------------------------------------------
+
+_LOOPBACK = ("", "localhost", "::", "::1", "0.0.0.0")
+
+
+def _refuse_real_hosts(event, args):
+    """THE WALL UNDER EVERY STUB, on the socket itself: a name or an address that is not this
+    machine's is refused, as a publisher that is down refuses.
+
+    WHY A WALL AND NOT ONLY STUBS. From Release 2's Step 4b a running app asks five publishers
+    for their archives by itself, one of them at once after a start over a cache, and downloads
+    again a railroad system that failed. A test that boots the app and does not know that asks
+    the real ones, and passes. (One did already: the lifespan smoke test's alerts poll asked
+    five real alert feeds at every run, until this.)"""
+    if event == "socket.connect":
+        host = args[1][0] if isinstance(args[1], tuple) else ""  # a path is a local socket
+    elif event in ("socket.getaddrinfo", "socket.gethostbyname"):
+        host = args[0]
+    else:
+        return
+    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if host not in _LOOPBACK and not host.startswith("127."):
+        raise ConnectionRefusedError(f"no test reaches {host}")
+
+
+sys.addaudithook(_refuse_real_hosts)
 
 
 @pytest.fixture(autouse=True)

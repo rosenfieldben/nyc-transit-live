@@ -163,11 +163,6 @@ def rail_paths(tmp_path, monkeypatch):
     return zips
 
 
-def age_file(path, days):
-    old = time.time() - days * 86400
-    os.utime(path, (old, old))
-
-
 # ---------------- _parse_system (direct, no network) ----------------
 
 
@@ -523,11 +518,25 @@ async def test_fresh_cache_parsed_without_downloading(rail_paths, monkeypatch):
     assert data["trips"]["GO5_1"]["route_id"] == "5"
 
 
-async def test_stale_cache_with_failed_download_falls_back(rail_paths):
+# Usable, whatever its mtime says (Q10; the design's "Open at the build", item 65): the 30-day
+# rule is gone, and the refresh worker checks an archive that came from a cache at once.
+MTIMES = {"400 days old": -400 * 86400, "a day ahead of the clock": 86400}
+
+
+@pytest.mark.parametrize("dated", MTIMES)
+async def test_a_usable_cache_of_any_age_is_served_with_no_download(rail_paths, monkeypatch, dated):
     write_railroad_zip(rail_paths["LIRR"])
-    age_file(rail_paths["LIRR"], days=40)  # past MAX_AGE_DAYS; the dead URL fails fast
+    at = time.time() + MTIMES[dated]
+    os.utime(rail_paths["LIRR"], (at, at))
+    calls = []
+
+    async def fake_download(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(railroad_static, "_download_zip", fake_download)
     data = await railroad_static._load_one("LIRR")
     assert data is not None and "8" in data["stops"]
+    assert calls == []
 
 
 async def test_missing_cache_with_failed_download_returns_none(rail_paths):
@@ -820,10 +829,13 @@ async def test_a_stop_times_that_cannot_index_is_refused_over_a_cache_that_serve
     publication gate's strict parse; now it is the decorative gate's refusal."""
     good = railroad_archive()
     rail_paths["LIRR"].write_bytes(good)
-    age_file(rail_paths["LIRR"], days=40)  # stale, so the download is genuinely attempted
     damage, reason = UNINDEXABLE[kind]
     published["bytes"] = damage(good)
 
+    # The staged download over a cache to keep, asked for by name: since Release 2's Step 4b no
+    # load makes one over a usable cache (Q10), and a refresh keeps the generation held.
+    with pytest.raises(static_shared.StaticValidationError):
+        await railroad_static._download_zip("LIRR", cache_serves=True)
     data = await railroad_static._load_one("LIRR")
 
     assert data is not None and data["stop_times"] == {"GO5_1": ["8", "12"]}

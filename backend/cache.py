@@ -387,12 +387,13 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
 # ---------------------------------------------------------------------------
 #
 # WHICH THREE, AND WHY NOT _static_endpoint_ready. /api/njt-stops, /api/njt-routes and
-# /api/airtrain are the endpoints a generation or a committed file stands behind before Step 4,
-# so they alone name a stamp. _static_endpoint_ready serves ten endpoints and keeps its ready
-# arm exactly as it was: the other eight GTFS endpoints and /api/bus-route answer header for
-# header and byte for byte as before, and the two NJ Transit handlers call it only for the
-# states other than ready, which this step leaves alone (item 21: loading is still a 503, a
-# failed or not-configured load still [] under no-cache with no stamp and no validator).
+# /api/airtrain alone name a stamp until Step 4c: they are the endpoints a generation or a
+# committed file stood behind at Step 3. _static_endpoint_ready serves ten endpoints and
+# keeps its ready arm exactly as it was: the other eight GTFS endpoints and /api/bus-route
+# answer header for header and byte for byte as before, and the two NJ Transit handlers call
+# it only for the states other than ready, which this step leaves alone (item 21: loading is
+# still a 503, a failed or not-configured load still [] under no-cache with no stamp and no
+# validator).
 #
 # TWO URLS (items 19 and 32). The bare URL is answered under no-cache with a validator, so a
 # reload revalidates for a bodiless 304 rather than reusing an hour-old table; the stamped URL,

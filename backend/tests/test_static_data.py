@@ -118,11 +118,6 @@ def gtfs_zip(tmp_path, monkeypatch):
     return path
 
 
-def age_file(path, days):
-    old = time.time() - days * 86400
-    os.utime(path, (old, old))
-
-
 # ---------------- load_subway_stops ----------------
 
 
@@ -137,11 +132,25 @@ async def test_fresh_cache_parsed_without_downloading(gtfs_zip, monkeypatch):
     assert stops["101N"] == {"name": "Alpha", "lat": 40.7, "lon": -74.0}
 
 
-async def test_stale_cache_with_failed_download_falls_back(gtfs_zip):
+# Usable, whatever its mtime says (Q10; the design's "Open at the build", item 65): the 30-day
+# rule is gone, and the refresh worker checks an archive that came from a cache at once.
+MTIMES = {"400 days old": -400 * 86400, "a day ahead of the clock": 86400}
+
+
+@pytest.mark.parametrize("dated", MTIMES)
+async def test_a_usable_cache_of_any_age_is_served_with_no_download(gtfs_zip, monkeypatch, dated):
     write_loadable_gtfs_zip(gtfs_zip)
-    age_file(gtfs_zip, days=40)  # past MAX_AGE_DAYS; the dead URL fails fast
+    at = time.time() + MTIMES[dated]
+    os.utime(gtfs_zip, (at, at))
+    calls = []
+
+    async def fake_download(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(static_data, "_download_zip", fake_download)
     stops = await static_data.load_subway_stops()
     assert "101N" in stops
+    assert calls == []
 
 
 async def test_missing_cache_with_failed_download_raises(gtfs_zip):
@@ -855,7 +864,7 @@ def test_the_e2e_census_fixture_agrees_with_this_archive(gtfs_zip):
 # THE FINDING (audit 2026-10-12 A02, generalizing 2026-09-05 F08): the validator required
 # five members and parsed two (stops.txt, transfers.txt). One undecodable byte in trips.txt
 # or stop_times.txt was promoted over a working cache, then failed every warmup attempt for
-# MAX_AGE_DAYS, because the cached-archive check runs the same validator and kept answering
+# the cache's life, because the cached-archive check runs the same validator and kept answering
 # that the archive was fine; in shapes.txt it was promoted and drew 0 route lines. THE RULE
 # (decisions D1 and D2): the validator is the loader's parser. Each member is read at
 # validation through the one generator the load reads it with, and must yield a row.
@@ -1240,11 +1249,12 @@ async def test_a_bad_publication_between_good_ones_never_interrupts_the_subway(
     The bad one is refused at staging, the good cache keeps serving every layer through
     it (stations, the routes index, route lines), archive status records the failed
     download with the member and the codec's words, /api/status publishes that (D7), and
-    the healthy publication is promoted on the next attempt."""
+    the healthy publication is promoted on the next attempt. Each download is asked for by
+    name: since Release 2's Step 4b no load makes one over a usable cache (Q10), and what a
+    refresh does with the same three publications is test_public_refresh.py's."""
     import main as app_module
 
     write_gtfs_zip(gtfs_zip, members=loadable_members(stop_rows=ROUTE_STOP_ROWS))
-    age_file(gtfs_zip, days=static_data.MAX_AGE_DAYS + 10)  # stale: the loader downloads
     good = gtfs_zip.read_bytes()
     bad_members = loadable_members(stop_rows=ROUTE_STOP_ROWS)
     bad_members["trips.txt"] = with_invalid_byte(bad_members["trips.txt"])
@@ -1254,6 +1264,8 @@ async def test_a_bad_publication_between_good_ones_never_interrupts_the_subway(
     downloads: list = []
     _publish(monkeypatch, published, downloads)
 
+    with pytest.raises(static_data.StaticValidationError):
+        await static_data._download_zip(cache_serves=True)
     stops = await static_data.load_subway_stops()
 
     assert stops["101N"]["name"] == "Alpha"  # the good cache, still serving
@@ -1275,6 +1287,7 @@ async def test_a_bad_publication_between_good_ones_never_interrupts_the_subway(
     assert body["static_archives"]["subway"]["failed_downloads"] == 1
 
     published["bytes"] = healthy  # the repair, on the next attempt
+    await static_data._download_zip(cache_serves=True)
     stops = await static_data.load_subway_stops()
 
     assert stops["101N"]["name"] == "Alpha Renamed"
@@ -1339,12 +1352,13 @@ async def test_bad_geometry_over_a_cache_that_draws_is_refused(
     byte-identical and keeps drawing its route; the refusal is counted and named, and
     nothing is degraded about the archive still serving."""
     write_gtfs_zip(gtfs_zip, members=loadable_members(stop_rows=ROUTE_STOP_ROWS))
-    age_file(gtfs_zip, days=static_data.MAX_AGE_DAYS + 10)
     good = gtfs_zip.read_bytes()
     downloads: list = []
     publication = _zip_bytes(_geometry_members(variant, stop_rows=ROUTE_STOP_ROWS))
     _publish(monkeypatch, {"bytes": publication}, downloads)
 
+    with pytest.raises(static_data.StaticValidationError):
+        await static_data._download_zip(cache_serves=True)
     stops = await static_data.load_subway_stops()
 
     assert "101N" in stops and downloads == [True]
@@ -1362,18 +1376,16 @@ async def test_the_loader_hands_the_two_mode_rule_its_own_verdict(
     gtfs_zip, monkeypatch, fresh_archive_status, cache
 ):
     """ONE VERDICT PER ATTEMPT (the branch's second review round). load_subway_stops
-    judges the cache once, with both gates since the operator's ruling of 2026-10-16,
-    and the two-mode rule acts on that judgment rather than reading the cache again: a
-    stale cache whose lines draw is kept through bad geometry, and a cache the
-    always-gate refuses (platform rows only, no station) is no cache to keep, so the
-    publication is promoted with its lines degraded and every station serves. Both gates
-    are counted: each is asked about the cache at most once, the geometry gate only of a
-    cache the always-gate passed."""
+    judges the cache once, with both gates since the operator's ruling of 2026-10-16, and
+    acts on that judgment rather than reading the cache again: a cache its gates pass is
+    served with no download (Q10, since Release 2's Step 4b), and a cache the always-gate
+    refuses (platform rows only, no station) is no cache to keep, so the publication is
+    promoted with its lines degraded and every station serves. Both gates are counted: each
+    is asked about the cache at most once, the geometry gate only of a cache the always-gate
+    passed."""
     platforms_only = [row for row in ROUTE_STOP_ROWS if row["location_type"] != "1"]
     stops = ROUTE_STOP_ROWS if cache == "serving" else platforms_only
     write_gtfs_zip(gtfs_zip, members=loadable_members(stop_rows=stops))
-    age = time.time() - (static_data.MAX_AGE_DAYS + 1) * 86400
-    os.utime(gtfs_zip, (age, age))
     before = gtfs_zip.read_bytes()
     asked: list = []
     real = static_data.validate_subway_archive
@@ -1394,17 +1406,18 @@ async def test_the_loader_hands_the_two_mode_rule_its_own_verdict(
 
     monkeypatch.setattr(static_data, "validate_subway_geometry", counting_geometry)
     publication = _zip_bytes(_geometry_members("header only", stop_rows=ROUTE_STOP_ROWS))
-    _publish(monkeypatch, {"bytes": publication}, [])
+    downloads: list = []
+    _publish(monkeypatch, {"bytes": publication}, downloads)
 
     await static_data.load_subway_stops()
 
     assert len(asked) == 1, f"the cache was judged {len(asked)} times in one attempt"
     assert len(drawn) == (1 if cache == "serving" else 0), f"its lines {len(drawn)} times"
-    entry = static_shared.archive_status()["subway"]
     if cache == "serving":
-        assert gtfs_zip.read_bytes() == before, "kept through bad geometry"
-        assert entry["last_promoted_at"] is None and entry["degraded_members"] == {}
+        assert gtfs_zip.read_bytes() == before and downloads == []
+        assert static_shared.archive_status() == {}
     else:
+        entry = static_shared.archive_status()["subway"]
         assert gtfs_zip.read_bytes() == publication, "promoted over a cache that serves nothing"
         assert list(entry["degraded_members"]) == ["shapes.txt"]
 
@@ -1419,8 +1432,8 @@ async def test_a_clean_publication_after_a_degraded_cold_start_clears_the_degrad
     await static_data.load_subway_stops()
     assert static_shared.archive_status()["subway"]["degraded_members"]
 
-    age_file(gtfs_zip, days=static_data.MAX_AGE_DAYS + 10)
     published["bytes"] = _zip_bytes(loadable_members(stop_rows=ROUTE_STOP_ROWS))
+    await static_data._download_zip(cache_serves=False)
     await static_data.load_subway_stops()
 
     assert static_shared.archive_status()["subway"]["degraded_members"] == {}
@@ -1436,7 +1449,6 @@ async def test_a_renamed_route_id_column_is_refused_in_both_modes(
     cache, the cache serves on, its index intact."""
     if mode != "cold":
         write_gtfs_zip(gtfs_zip, members=loadable_members(stop_rows=ROUTE_STOP_ROWS))
-        age_file(gtfs_zip, days=static_data.MAX_AGE_DAYS + 10)
     good = gtfs_zip.read_bytes() if gtfs_zip.exists() else None
     members = loadable_members(stop_rows=ROUTE_STOP_ROWS, **JOIN_BREAKS["route_id renamed"])
     _publish(monkeypatch, {"bytes": _zip_bytes(members)}, [])
@@ -1446,6 +1458,8 @@ async def test_a_renamed_route_id_column_is_refused_in_both_modes(
             await static_data.load_subway_stops()
         assert not gtfs_zip.exists()
     else:
+        with pytest.raises(static_data.StaticValidationError):
+            await static_data._download_zip(cache_serves=True)
         await static_data.load_subway_stops()
         assert gtfs_zip.read_bytes() == good
         assert static_data.load_subway_station_routes(static_data.SUBWAY_GTFS_ZIP) == {"101": ["1"]}
@@ -1461,7 +1475,7 @@ async def test_an_archive_that_passes_validation_and_fails_the_load_is_discarded
     reader only the load uses (the stop_times accumulator; the validator drains and walks
     the generator under it, never this) is made to fail on a cache the validator accepts.
     The attempt fails, the cache is discarded, and the next attempt downloads rather than
-    accepting the same bytes as valid and fresh for a month."""
+    accepting the same bytes as valid again."""
     import types
 
     import main as app_module

@@ -436,14 +436,43 @@ def test_an_alert_expires_during_a_total_outage(contract_app):
 # ---------------------------------------------------------------------------
 
 
+def _sha256(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+def _held(status: dict, archive: str) -> dict:
+    """The generation readers hold for `archive`, as /api/status names it; {} while none is.
+
+    A SCENARIO THAT SAYS A DOWNLOAD WAS PROMOTED, OR REFUSED, READS IT HERE, by the sha256 of
+    the bytes the simulator served, and not from last_promoted_at. That field was the instant
+    of a download's rename; since Release 2 (Step 1 for NJ Transit, Step 4a for the rest) it is
+    the instant the held generation was assigned (the design's 3.5), and since Step 4b a start
+    assigns a usable cache before it has asked upstream anything ("Open at the build", item
+    65). So it is set, and a wait on it passes, before any download is decided."""
+    return (status["static_archives"].get(archive) or {}).get("generation") or {}
+
+
+def _checked(entry: dict) -> tuple[str | None, str | None]:
+    """What an archive's last check did, and what started it."""
+    return entry["last_check"], entry["last_check_trigger"]
+
+
+def _renamed(table: str, old: str, new: str) -> str:
+    """A stops table with every row named `old` named `new`, and nothing else changed: the
+    smallest republication a rider can see."""
+    assert f",{old}," in table, f"no stop is named {old!r}"
+    return table.replace(f",{old},", f",{new},")
+
+
 def test_a_rejected_publication_keeps_the_cached_archive_serving(harness):
     """C5's promise against a real download over a real socket.
 
-    Two app lifetimes over one data directory, because that is the only honest way
-    to reach the refresh path: an archive is re-downloaded when the cache is stale,
-    and MAX_AGE_DAYS is deliberately not a seam. The first boot writes a real
-    archive; the file is then backdated; the second boot finds it stale, downloads
-    the garbage upstream is now publishing, rejects it, and falls back.
+    Two app lifetimes over one data directory: a start over a cache whose publisher has
+    since put up garbage. The first boot writes a real archive, and the file is then
+    backdated past any age a start ever cared about. The second boot serves it, whatever
+    its age (Release 2, Step 4b; "Open at the build", item 65), and the refresh worker's
+    first check, due at once, downloads the garbage upstream is now publishing and
+    refuses it.
 
     Hermetic counterpart:
     backend/tests/test_static_shared.py::test_loader_serves_the_cache_when_a_publication_is_rejected,
@@ -463,16 +492,14 @@ def test_a_rejected_publication_keeps_the_cached_archive_serving(harness):
     harness.sim.set_publication("subway", "headers-only-stops")
 
     with harness.launch() as app:
-        # WAIT FOR THE WARMUP TO FINISH, NOT ONLY FOR THE REJECTION. The download is
-        # counted failed inside load_subway_stops, which then falls back to the cache,
-        # and the warmup still parses the route shapes, the stations and the
-        # routes-per-station index before it sets the group ready
-        # (warmups._warm_subway_static). Reading the status the moment the count ticks
-        # raced that: CI read "loading" on 2026-11-01 (run 41320189758, an npm-only
-        # branch) and twice on 2026-11-07 (run 42332034546). Waiting until the group
-        # leaves "loading" keeps the promise below exact, since a group that went
-        # "failed" instead still fails the assertion; the two refresh tests below
-        # already wait for the warmup this way.
+        # WAIT FOR THE WARMUP TO FINISH, NOT ONLY FOR THE REJECTION. The rejection is the
+        # refresh worker's, which gates nothing until every warmup has ended its first
+        # attempt, so the group has left "loading" by then and the second clause holds with
+        # the first. It is kept from when the download was the warmup's own, counted failed
+        # before the group was set ready: read the moment the count ticked, the status was
+        # "loading" on CI on 2026-11-01 (run 41320189758, an npm-only branch) and twice on
+        # 2026-11-07 (run 42332034546). A group that went "failed" instead still fails the
+        # assertion below.
         app.await_status(
             lambda s: (
                 s["static_archives"].get("subway", {}).get("failed_downloads", 0) >= 1
@@ -491,6 +518,10 @@ def test_a_rejected_publication_keeps_the_cached_archive_serving(harness):
         )
         assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert "stops.txt" in entry["last_download_error"], entry["last_download_error"]
+        # The worker's check asked for it and refused it, and the start itself asked for
+        # nothing: one download in the first lifetime, one in this one.
+        assert _checked(entry) == ("refused", "timer")
+        assert harness.sim.fetches("subway") == 2
 
         # THE PROMISE: the group keeps serving, from the archive it already had.
         assert status["subway_static"] == "ready"
@@ -510,7 +541,8 @@ def _stations_and_index(app) -> dict[str, list[str]]:
 
 def test_an_unreadable_trips_publication_never_costs_a_station_and_the_next_one_lands(harness):
     """A02 against a real download over a real socket, in three app lifetimes over one
-    data directory (the refresh path is reached by backdating the cache, as above).
+    data directory (each start serves the cache and its first check meets what upstream
+    publishes then, as above).
 
     1. A good publication warms the subway: the stations and their routes index.
     2. The cache ages and upstream now publishes a trips.txt holding one byte that is
@@ -519,8 +551,10 @@ def test_an_unreadable_trips_publication_never_costs_a_station_and_the_next_one_
        bytes on disk. Before claude/a02-publication-validation the validator never
        opened trips.txt, so this publication was promoted and every warmup attempt
        after it failed reading trips.txt: no subway at all, for the cache's life.
-    3. Upstream publishes a healthy archive again and the next start promotes it,
-       still serving the same stations and index.
+    3. Upstream publishes a healthy archive again, one station renamed, and the next
+       start's first check promotes it: the new name, and still the same stations and
+       index. RENAMED, because the first publication served again is the cache's own bytes,
+       which a check reads as unchanged and promotes nothing of.
 
     Hermetic counterpart: backend/tests/test_static_data.py::
     test_a_bad_publication_between_good_ones_never_interrupts_the_subway.
@@ -550,23 +584,29 @@ def test_an_unreadable_trips_publication_never_costs_a_station_and_the_next_one_
             "an unreadable publication must never be promoted"
         )
         assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
+        assert _checked(entry) == ("refused", "timer")
         error = entry["last_download_error"]
         assert error.startswith("invalid archive: trips.txt is not readable"), error
         assert _stations_and_index(app) == served, "no station and no index entry may drop"
     assert archive.read_bytes() == good_bytes
 
+    stops = harness.sim.archives["subway"].members["stops.txt"]
+    harness.sim.republish("subway", {"stops.txt": _renamed(stops, "238 St", "238 St North")})
     harness.sim.set_publication("subway", "good")
+    healthy = harness.sim.archive_body("subway")
     with harness.launch() as app:
         app.await_status(
-            lambda s: s["static_archives"].get("subway", {}).get("last_promoted_at") is not None,
-            "the healthy publication to be promoted at the next start",
+            lambda s: _held(s, "subway").get("sha256") == _sha256(healthy),
+            "the healthy publication to be promoted by the next start's first check",
         )
         app.await_status(lambda s: s["subway_static"] == "ready", "the subway to be ready on it")
-        assert app.status()["static_archives"]["subway"]["last_download_error"] is None
+        entry = app.status()["static_archives"]["subway"]
+        assert entry["last_download_error"] is None
+        assert _checked(entry) == ("promoted", "timer")
         assert _stations_and_index(app) == served
-    # FRESH, which is how the landing shows on disk: the good publication's bytes are
-    # the cache's own, so only the age the second lifetime left behind can change.
-    assert time.time() - archive.stat().st_mtime < 3600
+        assert {s["id"]: s["name"] for s in app.get("/api/subway-stops")}["103"] == "238 St North"
+    # And on disk, where the next start finds it.
+    assert archive.read_bytes() == healthy
 
 
 def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_lines(harness):
@@ -578,10 +618,13 @@ def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_li
        /api/status names shapes.txt as a degraded member with the parser's reason, and
        /healthz carries subway-lines-degraded on a 200. Refusing it would have left no
        subway at all.
-    2. A healthy publication at the next start replaces it: the lines are back and
-       nothing is degraded, on either surface.
-    3. The damaged publication again, now over a cache that draws (2026-09-05's F08):
-       refused, the cached lines keep serving.
+    2. A healthy publication at the next start replaces it, by that start's first check: the
+       lines are back and nothing is degraded, on either surface.
+    3. A later publication, its shapes.txt damaged the same way, now over a cache that draws
+       (2026-09-05's F08): refused, the cached lines keep serving. A LATER ONE, since a
+       damaged copy of the publication already serving lists its healthy names, CRC-32s and
+       sizes, which are what a check compares (`content`, the design's 3.1): it reads as
+       unchanged, and there is nothing to refuse.
 
     Hermetic counterparts: backend/tests/test_static_data.py's two-mode tests.
     """
@@ -594,7 +637,10 @@ def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_li
         assert served and any(served.values()), "every station and its routes serve"
         assert app.get("/api/subway-routes") == [], "and no route line is drawn"
         entry = app.status()["static_archives"]["subway"]
-        assert entry["last_promoted_at"] is not None and entry["last_download_error"] is None
+        damaged = harness.sim.archive_body("subway")
+        assert entry["generation"]["sha256"] == _sha256(damaged), "the download was promoted"
+        assert entry["last_download_error"] is None
+        assert _checked(entry) == ("promoted", "cold-start")
         assert list(entry["degraded_members"]) == ["shapes.txt"]
         assert entry["degraded_members"]["shapes.txt"].startswith("shapes.txt is not readable")
         health = app.healthz()
@@ -603,20 +649,25 @@ def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_li
 
     harness.age_archives()
     harness.sim.set_publication("subway", "good")
+    healthy = harness.sim.archive_body("subway")
     with harness.launch() as app:
         app.await_status(
-            lambda s: s["static_archives"].get("subway", {}).get("last_promoted_at") is not None,
-            "the healthy publication to be promoted at the next start",
+            lambda s: _held(s, "subway").get("sha256") == _sha256(healthy),
+            "the healthy publication to be promoted by the next start's first check",
         )
         app.await_status(lambda s: s["subway_static"] == "ready", "the subway to be ready on it")
         lines = app.get("/api/subway-routes")
         assert lines, "the healthy publication draws its lines"
-        assert app.status()["static_archives"]["subway"]["degraded_members"] == {}
+        entry = app.status()["static_archives"]["subway"]
+        assert entry["degraded_members"] == {}
+        assert _checked(entry) == ("promoted", "timer")
         assert "subway-lines-degraded" not in app.healthz()["degraded"]
         assert _stations_and_index(app) == served
 
     cached = (harness.data_dir / "gtfs_static" / "gtfs_subway.zip").read_bytes()
     harness.age_archives()
+    stops = harness.sim.archives["subway"].members["stops.txt"]
+    harness.sim.republish("subway", {"stops.txt": _renamed(stops, "238 St", "238 St North")})
     harness.sim.set_publication("subway", "damaged-shapes")
     with harness.launch() as app:
         app.await_status(
@@ -631,6 +682,7 @@ def test_damaged_subway_geometry_degrades_on_a_cold_start_and_is_refused_over_li
         assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         error = entry["last_download_error"]
         assert error.startswith("invalid archive: shapes.txt is not readable"), error
+        assert _checked(entry) == ("refused", "timer")
         assert entry["degraded_members"] == {}
         assert app.get("/api/subway-routes") == lines, "the cached lines keep drawing"
 
@@ -689,7 +741,12 @@ def test_finding_4_cold_start_stays_failed_then_heals(harness):
         assert app.status()["subway_static"] == "failed", (
             "a retry must not promote an archive that parses to nothing"
         )
-        assert app.status()["static_archives"]["subway"]["last_promoted_at"] is None
+        # NOTHING WAS PROMOTED, read where a promotion lands: the cache file. The third fetch
+        # has begun by here, so at least two downloads have been refused. last_promoted_at is
+        # null whenever nothing is held, which the status above already says.
+        assert not (harness.data_dir / "gtfs_static" / "gtfs_subway.zip").exists(), (
+            "a refused download must leave no cache behind"
+        )
 
         # A corrected upstream heals it without a redeploy.
         harness.sim.set_publication("subway", "good")
@@ -721,11 +778,10 @@ def test_a_rotted_railroad_cache_is_refused_at_the_check_and_both_systems_serve(
     static.mkdir(parents=True, exist_ok=True)
     cache = static / "gtfs_lirr.zip"
     cache.write_bytes(harness.sim.archives["lirr"].bodies["unreadable-trips"])
+    good = harness.sim.archive_body("lirr")
     with harness.launch() as app:
         app.await_status(
-            lambda s: (
-                s["static_archives"].get("railroad_LIRR", {}).get("last_promoted_at") is not None
-            ),
+            lambda s: _held(s, "railroad_LIRR").get("sha256") == _sha256(good),
             "the good LIRR publication to replace the refused cache",
         )
         app.await_status(lambda s: s["railroad_static"] == "ready", "the railroad group")
@@ -735,7 +791,271 @@ def test_a_rotted_railroad_cache_is_refused_at_the_check_and_both_systems_serve(
         assert "gtfs_lirr.zip is unusable (trips.txt is not readable as CSV" in app.log(
             limit=200_000
         )
-    assert cache.read_bytes() == harness.sim.archives["lirr"].bodies["good"]
+    assert cache.read_bytes() == good
+
+
+# ---------------------------------------------------------------------------
+# Release 2, Step 4b: the five public archives refresh in the running process
+# ---------------------------------------------------------------------------
+#
+# The scenarios above restart the app to have it meet another publication. These do not: one
+# process, its refresh period compressed from an hour to seconds (PUBLIC_REFRESH_PERIOD_S), and
+# upstream moving under it. What only this tier can show is the whole exchange over a socket:
+# the validators a publisher sent coming back to it, a 304 costing no body, and a table served
+# from another publication with no restart.
+#
+# NOTHING HERE ASSERTS static-refresh-failing IS ABSENT. Its age arm is three periods, six
+# seconds at these, so a machine that stalls the worker for that long raises it rightly.
+
+# /api/status's key for each public archive, beside this simulator's.
+_PUBLIC = {
+    "subway": "subway",
+    "railroad_LIRR": "lirr",
+    "railroad_MNR": "mnr",
+    "path": "path",
+    "ferry": "ferry",
+}
+
+# The gate's reason for each "headers-only-stops" publication used below, as /api/status words it.
+_NO_DOCKS = "invalid archive: stops.txt yielded no usable docks"
+_NO_STOPS = "invalid archive: stops.txt yielded no usable stops"
+
+
+def _await_all_held(app) -> dict[str, dict]:
+    """Every public archive's generation once all five hold one, by /api/status's keys."""
+    status = app.await_status(
+        lambda s: all(_held(s, archive) for archive in _PUBLIC),
+        "the five public archives to hold a generation after a cold start",
+    )
+    return {archive: _held(status, archive) for archive in _PUBLIC}
+
+
+def test_an_unchanged_archives_check_is_a_304_and_costs_no_body(harness):
+    """WHAT AN HOUR COSTS WHEN NOTHING CHANGED, the ordinary case (Q2; the design's 3.2): each of
+    the five publishers is asked again on the timer, with the validators it sent, answers 304,
+    and nothing the process holds moves. Counted at both ends of the socket: /api/status says
+    the check received 0 body bytes, and the simulator says the only body it ever sent for the
+    archive is the cold start's.
+
+    TWO OF THE PUBLISHERS SEND LESS THAN THE OTHERS HERE, so that each conditional header is, for
+    one archive, all that stands between a check and a body: PATH sends its date and no tag, and
+    the ferry a weak tag and no date.
+
+    Hermetic counterpart: backend/tests/test_public_refresh.py::
+    test_a_304_is_unchanged_with_no_body_read_and_nothing_built.
+    """
+    path_date = harness.sim.archive_validators("path").last_modified
+    harness.sim.set_validators("path", etag=None, last_modified=path_date)
+    harness.sim.set_validators("ferry", etag='W/"ferry-1"', last_modified=None)
+    with harness.launch(PUBLIC_REFRESH_PERIOD_S="2") as app:
+        held = _await_all_held(app)
+        for archive, key in _PUBLIC.items():
+            sent = harness.sim.archive_validators(key)
+            assert (held[archive]["etag"], held[archive]["last_modified"]) == sent, archive
+
+        # TWO CHECKS EACH, so that what a 304 leaves behind is enough for the next one.
+        def twice_unchanged(status: dict) -> bool:
+            return all(
+                harness.sim.archive_counts(key)["not_modified"] >= 2
+                and _checked(status["static_archives"][archive]) == ("unchanged", "timer")
+                for archive, key in _PUBLIC.items()
+            )
+
+        status = app.await_status(twice_unchanged, "two unchanged timer checks of all five")
+        for archive, key in _PUBLIC.items():
+            entry = status["static_archives"][archive]
+            assert entry["last_check_body_bytes"] == 0, archive
+            assert entry["last_refresh_error"] is None and entry["failed_downloads"] == 0, archive
+            assert entry["consecutive_failures"] == 0, archive
+            assert entry["next_check_at"] > entry["last_checked_at"], archive
+            # The same generation, its assignment's instant included: nothing was built again.
+            assert entry["generation"] == held[archive], archive
+            counts = harness.sim.archive_counts(key)
+            assert counts["requests"] == counts["not_modified"] + 1, (archive, counts)
+            assert counts["body_bytes"] == len(harness.sim.archive_body(key)), (archive, counts)
+
+
+def test_a_republished_archive_is_served_with_no_restart(harness):
+    """THE STEP'S PROMISE TO A RIDER: the LIRR republishes, one station renamed, and the next
+    GET of the stations names it, in the process that was serving the old name. Until Step 4b
+    that took a deploy.
+
+    ONE ARCHIVE MOVES AND NO OTHER, its sibling included: Metro-North's generation was assigned
+    in one statement with the LIRR's at the cold start, and shares its warmup group and its
+    endpoint.
+
+    Hermetic counterpart: backend/tests/test_public_refresh.py::
+    test_a_200_of_other_content_is_promoted_whole.
+    """
+
+    def jamaica(app) -> str:
+        stops = app.get("/api/railroad-stops")
+        return next(s["name"] for s in stops if (s["system"], s["id"]) == ("LIRR", "102"))
+
+    with harness.launch(PUBLIC_REFRESH_PERIOD_S="2") as app:
+        before = _await_all_held(app)
+        first = harness.sim.archive_body("lirr")
+        assert jamaica(app) == "Jamaica"
+        # An unchanged check first, so that what follows is a running timer meeting a change.
+        app.await_status(
+            lambda s: _checked(s["static_archives"]["railroad_LIRR"]) == ("unchanged", "timer"),
+            "a check of the LIRR's archive before it changes",
+        )
+
+        stops = harness.sim.archives["lirr"].members["stops.txt"]
+        harness.sim.republish("lirr", {"stops.txt": _renamed(stops, "Jamaica", "Jamaica Station")})
+        second = harness.sim.archive_body("lirr")
+        status = app.await_status(
+            lambda s: _held(s, "railroad_LIRR")["sha256"] == _sha256(second),
+            "the republished LIRR archive to be promoted",
+        )
+        # THE NEXT GET.
+        assert jamaica(app) == "Jamaica Station"
+
+        entry = status["static_archives"]["railroad_LIRR"]
+        now_held = entry["generation"]
+        assert (now_held["etag"], now_held["last_modified"]) == (
+            harness.sim.archive_validators("lirr")
+        ), "the identity names the response its bytes came in"
+        assert now_held["content"] != before["railroad_LIRR"]["content"]
+        assert now_held["promoted_at"] > before["railroad_LIRR"]["promoted_at"]
+        assert entry["last_download_error"] is None and entry["degraded_members"] == {}
+        cache = harness.data_dir / "gtfs_static" / "gtfs_lirr.zip"
+        assert cache.read_bytes() == second, "a later start finds the new publication"
+
+        # THE NEW VALIDATORS ARE THE ONES SENT NEXT: the check after it is a 304 again, and the
+        # simulator has sent the LIRR's two bodies once each.
+        matched = harness.sim.archive_counts("lirr")["not_modified"]
+        app.await_status(
+            lambda s: (
+                harness.sim.archive_counts("lirr")["not_modified"] > matched
+                and _checked(s["static_archives"]["railroad_LIRR"]) == ("unchanged", "timer")
+            ),
+            "the check after the promotion to be unchanged",
+        )
+        assert harness.sim.archive_counts("lirr")["body_bytes"] == len(first) + len(second)
+
+        # NO RESTART, AND NOTHING ELSE MOVED: the process this scenario launched is the one
+        # answering, and the other four are the generations it assigned at its start.
+        assert app.process.poll() is None
+        after = app.status()
+        for archive in _PUBLIC:
+            if archive != "railroad_LIRR":
+                assert _held(after, archive) == before[archive], archive
+
+
+def test_a_refused_republication_leaves_the_old_table_serving_and_reaches_healthz(harness):
+    """THE FERRY REPUBLISHES SOMETHING THAT DRAWS NO DOCK, and goes on publishing it. Every check
+    refuses it by the gate's own words, the docks riders have stay as they were in the process
+    and on disk, and the third refusal in a row tells an operator, on a /healthz that still
+    answers 200: a publisher's bad archive is no reason to refuse a build that is serving.
+
+    THEN THE FERRY TAKES IT BACK, and the count ends at the first good check, which is a 304:
+    no refusal moved the validators the app sends, so they are still the serving archive's.
+
+    Hermetic counterparts: backend/tests/test_public_refresh.py::
+    test_a_gates_failure_is_refused_with_its_reason and backend/tests/test_refresh_worker.py::
+    test_healthz_names_the_code_when_any_one_archive_has_an_arm.
+    """
+
+    def ferry(status: dict) -> dict:
+        return status["static_archives"]["ferry"]
+
+    with harness.launch(PUBLIC_REFRESH_PERIOD_S="2") as app:
+        held = _await_all_held(app)
+        docks = app.get("/api/ferry-stops")
+        assert docks, "the ferry should be serving docks before its archive goes bad"
+        good = harness.sim.archive_body("ferry")
+
+        harness.sim.set_publication("ferry", "headers-only-stops")
+        first = app.await_status(
+            lambda s: ferry(s)["last_check"] == "refused", "the ferry's bad archive to be refused"
+        )
+        entry = ferry(first)
+        assert _checked(entry) == ("refused", "timer")
+        assert entry["last_refresh_error"] == entry["last_download_error"] == _NO_DOCKS
+        assert entry["last_check_body_bytes"] == len(harness.sim.archive_body("ferry"))
+        assert entry["failed_downloads"] == entry["consecutive_failures"] >= 1
+
+        third = app.await_status(
+            lambda s: ferry(s)["consecutive_failures"] >= 3, "three refusals in a row"
+        )
+        entry = ferry(third)
+        assert entry["failed_downloads"] == entry["consecutive_failures"]
+        # Read by ARM: at this period the age arm raises the same code about as soon.
+        assert "failures" in entry["refresh_failing"], entry
+        health = app.await_healthz(
+            lambda h: "static-refresh-failing" in h.get("degraded", []),
+            "the ferry's refusals to reach the readiness probe",
+        )
+        assert health["status"] == "pass" and "reasons" not in health, health
+        assert _answer(app, "/healthz")[0] == 200, "told to an operator, and gating nothing"
+
+        # THE OLD TABLE, STILL SERVING: the generation, the answer and the file.
+        assert entry["generation"] == held["ferry"]
+        assert app.get("/api/ferry-stops") == docks
+        assert (harness.data_dir / "gtfs_static" / "gtfs_ferry.zip").read_bytes() == good
+        # The other four were asked on the same timer throughout, and none of them moved.
+        for archive in _PUBLIC:
+            assert _held(third, archive) == held[archive], archive
+            if archive != "ferry":
+                assert third["static_archives"][archive]["failed_downloads"] == 0, archive
+
+        harness.sim.set_publication("ferry", "good")
+        back = app.await_status(
+            lambda s: ferry(s)["last_check"] == "unchanged", "the ferry's good archive again"
+        )
+        entry = ferry(back)
+        assert entry["last_check_body_bytes"] == 0, "the validators sent are the serving archive's"
+        assert entry["consecutive_failures"] == 0 and "failures" not in entry["refresh_failing"]
+        assert entry["generation"] == held["ferry"]
+
+
+def test_metro_north_refused_at_boot_recovers_with_no_restart(harness):
+    """ONE RAILROAD DOWN AT THE START IS NO LONGER DOWN UNTIL THE NEXT DEPLOY (F06, A05; "Open at
+    the build", item 64). Metro-North publishes a stops.txt that parses to nothing while the app
+    starts. The LIRR serves, which makes the railroad group ready and ends its warmup, and the
+    refresh worker goes on trying Metro-North alone, on the warmups' rungs, until upstream
+    publishes a real archive. Then its stations are on the map, in the same process.
+
+    Before Step 4b nothing asked again: a partial ready was never retried.
+
+    Hermetic counterpart: backend/tests/test_refresh_worker.py::
+    test_a_system_that_failed_at_boot_is_tried_on_the_rungs_until_it_loads.
+    """
+
+    def systems(app) -> set[str]:
+        return {stop["system"] for stop in app.get("/api/railroad-stops")}
+
+    harness.sim.set_publication("mnr", "headers-only-stops")
+    with harness.launch() as app:
+        app.await_status(lambda s: s["railroad_static"] == "ready", "the LIRR alone to be ready")
+        assert systems(app) == {"LIRR"}
+        # THREE ASKED: the warmup's one, and the worker's, which is what a process that has given
+        # up on Metro-North never makes.
+        harness.sim.await_fetched("mnr", 3)
+        status = app.status()
+        lirr = _held(status, "railroad_LIRR")
+        assert lirr and _held(status, "railroad_MNR") == {}
+        entry = status["static_archives"]["railroad_MNR"]
+        assert entry["failed_downloads"] >= 2 and entry["last_download_error"] == _NO_STOPS
+        assert entry["last_check"] is None, "a refresh check is of a generation, and it holds none"
+        assert systems(app) == {"LIRR"}
+
+        harness.sim.set_publication("mnr", "good")
+        good = harness.sim.archive_body("mnr")
+        status = app.await_status(
+            lambda s: _held(s, "railroad_MNR").get("sha256") == _sha256(good),
+            "Metro-North's real archive to be loaded",
+        )
+        assert systems(app) == {"LIRR", "MNR"}, "the next GET has Metro-North's stations"
+        assert app.process.poll() is None, "with no restart"
+        entry = status["static_archives"]["railroad_MNR"]
+        assert _checked(entry) == ("promoted", "cold-start"), "its first check is its assignment"
+        assert entry["last_download_error"] is None and entry["failed_downloads"] == 0
+        # The LIRR was neither asked again nor assigned again for it.
+        assert harness.sim.fetches("lirr") == 1
+        assert _held(status, "railroad_LIRR") == lirr
 
 
 # ---------------------------------------------------------------------------
@@ -1074,11 +1394,16 @@ def test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines(
     # THE HEAL IS A LATER START HERE, because each lifetime of this tier lasts seconds: a
     # running process re-checks NJ Transit since Release 2, Step 1, but its refresh worker's
     # first check comes one timer period, six hours, after the cold start's assignment. So
-    # the good publication is picked up by the next lifetime, over an archive aged past
-    # the refresh threshold.
+    # the good publication is picked up by the next lifetime, which serves the cache whatever
+    # its age and has the worker check it at the trains poll's first decode ("Open at the
+    # build", item 65).
+    #
+    # THE PERIOD IS COMPRESSED FOR THE INTERLOCK (Q21). The simulator runs four trains a decode
+    # can check, one short of the five it judges by, so the worker cannot tell whether the
+    # trains are on the good publication and holds it for one timer period before promoting it.
     harness.age_archives()
     harness.sim.set_publication("njt", "good")
-    with harness.launch() as app:
+    with harness.launch(NJT_REFRESH_PERIOD_S="4") as app:
         # THE GENERATION HELD, NOT last_promoted_at: since Release 2, Step 1 that is the
         # instant the held generation was assigned (the design's 3.5), set as soon as the
         # cached archive is, so it no longer says a download was promoted. A generation
@@ -1116,6 +1441,7 @@ def test_njt_publication_without_shapes_is_promoted_cold_and_refused_over_lines(
         assert entry["generation"]["sha256"] == good
         assert entry["last_promoted_at"] == entry["generation"]["promoted_at"]
         assert entry["last_download_error"] == f"invalid archive: {absent}"
+        assert _checked(entry) == ("refused", "timer")
         assert entry["degraded_members"] == {}
         assert app.get("/api/njt-routes") == lines, "the lines riders had keep drawing"
         assert sorted(stop["id"] for stop in app.get("/api/njt-stops")) == stations
@@ -1131,9 +1457,11 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
        line, and /api/status names shapes.txt degraded with the gate's words. Never
        dark over decoration; this is what 15c did, now named.
     2. A good publication at the next start brings the lines back and clears it.
-    3. The damaged one again, over that cache: refused, the lines keep drawing, the
-       refusal named. Never worse than what riders have; under 15c this publication
-       was promoted here too, and the lines were gone for the cache's life.
+    3. A later publication, its shapes.txt damaged the same way, over that cache: refused, the
+       lines keep drawing, the refusal named. Never worse than what riders have; under 15c
+       such a publication was promoted here too, and the lines were gone for the cache's
+       life. A LATER ONE for the reason the subway's scenario gives: a damaged copy of the
+       publication already serving reads as unchanged.
 
     Hermetic counterparts: backend/tests/test_njt_static.py::
     test_a_shapes_txt_that_draws_nothing_is_promoted_and_named_on_a_cold_start and
@@ -1152,7 +1480,8 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
 
     harness.age_archives()
     harness.sim.set_publication("njt", "good")
-    with harness.launch() as app:
+    # The period compressed for the interlock's hold, as in the test above.
+    with harness.launch(NJT_REFRESH_PERIOD_S="4") as app:
         # The generation held, not last_promoted_at, as in the test above (3.5).
         app.await_status(
             lambda s: (
@@ -1171,6 +1500,8 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
         assert sorted(stop["id"] for stop in app.get("/api/njt-stops")) == stations
 
     harness.age_archives()
+    stops = harness.sim.archives["njt"].members["stops.txt"]
+    harness.sim.republish("njt", {"stops.txt": _renamed(stops, "Hoboken", "Hoboken Terminal")})
     harness.sim.set_publication("njt", "damaged-shapes")
     with harness.launch() as app:
         app.await_status(
@@ -1186,6 +1517,7 @@ def test_damaged_njt_geometry_degrades_on_a_cold_start_and_is_refused_over_lines
         assert entry["last_download_error"].startswith(
             "invalid archive: shapes.txt is not readable"
         )
+        assert _checked(entry) == ("refused", "timer")
         assert entry["degraded_members"] == {}
         assert app.get("/api/njt-routes") == lines, "the lines riders had keep drawing"
         assert sorted(stop["id"] for stop in app.get("/api/njt-stops")) == stations
@@ -1207,8 +1539,11 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
     1. Cold: LIRR is promoted and serves every stop with an empty index, and /api/status
        names stop_times.txt degraded. Before D3 the publication gate parsed the member
        strictly, so this publication was refused and LIRR was off the map on a cold start.
-    2. A good publication at the next start builds the index and clears it.
-    3. The damaged one again, over that cache: refused, and the index keeps serving.
+    2. A good publication at the next start builds the index and clears it, by that start's
+       first check.
+    3. A later publication, its stop_times.txt damaged the same way, over that cache: refused,
+       and the index keeps serving. A LATER ONE for the reason the subway's scenario gives: a
+       damaged copy of the publication already serving reads as unchanged.
 
     Hermetic counterparts: backend/tests/test_railroad_static.py::
     test_a_stop_times_that_cannot_index_is_promoted_and_named_on_a_cold_start and
@@ -1218,7 +1553,10 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
     with harness.launch() as app:
         app.await_status(lambda s: s["railroad_static"] == "ready", "the railroads, cold")
         entry = app.status()["static_archives"]["railroad_LIRR"]
-        assert entry["last_promoted_at"] is not None and entry["last_download_error"] is None
+        damaged = harness.sim.archive_body("lirr")
+        assert entry["generation"]["sha256"] == _sha256(damaged), "the download was promoted"
+        assert entry["last_download_error"] is None
+        assert _checked(entry) == ("promoted", "cold-start")
         assert list(entry["degraded_members"]) == ["stop_times.txt"]
         assert entry["degraded_members"]["stop_times.txt"].startswith(
             "stop_times.txt is not readable"
@@ -1230,20 +1568,23 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
 
     harness.age_archives()
     harness.sim.set_publication("lirr", "good")
+    healthy = harness.sim.archive_body("lirr")
     with harness.launch() as app:
         app.await_status(
-            lambda s: (
-                s["static_archives"].get("railroad_LIRR", {}).get("last_promoted_at") is not None
-            ),
-            "the good LIRR publication to be promoted at the next start",
+            lambda s: _held(s, "railroad_LIRR").get("sha256") == _sha256(healthy),
+            "the good LIRR publication to be promoted by the next start's first check",
         )
         app.await_status(lambda s: s["railroad_static"] == "ready", "the railroads on it")
-        assert app.status()["static_archives"]["railroad_LIRR"]["degraded_members"] == {}
+        entry = app.status()["static_archives"]["railroad_LIRR"]
+        assert entry["degraded_members"] == {}
+        assert _checked(entry) == ("promoted", "timer")
         index = _railroad_index(app, "LIRR")
         assert any(index.values()), "a good publication builds the index"
 
     cached = (harness.data_dir / "gtfs_static" / "gtfs_lirr.zip").read_bytes()
     harness.age_archives()
+    stops = harness.sim.archives["lirr"].members["stops.txt"]
+    harness.sim.republish("lirr", {"stops.txt": _renamed(stops, "Jamaica", "Jamaica Station")})
     harness.sim.set_publication("lirr", "damaged-stop-times")
     with harness.launch() as app:
         app.await_status(
@@ -1259,6 +1600,7 @@ def test_a_damaged_railroad_index_degrades_on_a_cold_start_and_is_refused_over_o
         assert entry["last_download_error"].startswith(
             "invalid archive: stop_times.txt is not readable"
         )
+        assert _checked(entry) == ("refused", "timer")
         assert entry["degraded_members"] == {}
         assert _railroad_index(app, "LIRR") == index, "the index riders had keeps serving"
 

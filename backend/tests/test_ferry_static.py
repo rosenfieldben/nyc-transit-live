@@ -193,11 +193,6 @@ def ferry_paths(tmp_path, monkeypatch):
     return zip_path
 
 
-def age_file(path, days):
-    old = time.time() - days * 86400
-    os.utime(path, (old, old))
-
-
 # ---------------- _parse_stops: flat markers, wheelchair passthrough ----------------
 
 
@@ -481,11 +476,27 @@ async def test_fresh_cache_parsed_without_downloading(ferry_paths, monkeypatch):
     assert data["trips"]["t1"]["route_id"] == "ER"
 
 
-async def test_stale_cache_with_failed_download_falls_back(ferry_paths):
+# Usable, whatever its mtime says (Q10; the design's "Open at the build", item 65): the 30-day
+# rule is gone, and the refresh worker checks an archive that came from a cache at once.
+MTIMES = {"400 days old": -400 * 86400, "a day ahead of the clock": 86400}
+
+
+@pytest.mark.parametrize("dated", MTIMES)
+async def test_a_usable_cache_of_any_age_is_served_with_no_download(
+    ferry_paths, monkeypatch, dated
+):
     write_loadable_ferry_zip(ferry_paths)
-    age_file(ferry_paths, days=40)  # past MAX_AGE_DAYS; the dead URL fails fast
+    at = time.time() + MTIMES[dated]
+    os.utime(ferry_paths, (at, at))
+    calls = []
+
+    async def fake_download(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(ferry_static, "_download_zip", fake_download)
     data = await ferry_static.load_ferry_static()
-    assert data and "18" in data["stops"]  # stale cache still serves
+    assert data and "18" in data["stops"]
+    assert calls == []
 
 
 async def test_missing_cache_with_failed_download_returns_empty(ferry_paths):
@@ -523,7 +534,7 @@ async def test_unusable_fresh_cache_redownloads_exactly_once(
 async def test_fresh_but_empty_cache_redownloads_and_recovers(ferry_paths, monkeypatch):
     # A fresh cache that parses to ZERO stops is treated as unusable, so the
     # loader re-downloads once instead of trusting the fresh mtime and wedging
-    # until MAX_AGE_DAYS (the empty-valid-cache guard 13a's review hardened).
+    # for the cache's life (the empty-valid-cache guard 13a's review hardened).
     write_loadable_ferry_zip(ferry_paths, stops=[])  # fresh, valid zip, no stops
     calls = []
 

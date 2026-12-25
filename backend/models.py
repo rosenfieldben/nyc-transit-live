@@ -1184,16 +1184,19 @@ class StaticArchiveStatus(BaseModel):
     # each railroad, PATH and the ferry since Step 4a, `generation` is published from the
     # cold start's first assignment on, last_promoted_at is REDEFINED as the instant the
     # generation readers hold was assigned (generation.promoted_at), and degraded_members is
-    # that generation's own. The rest are NJ Transit's alone, and null on every other archive
-    # until Step 4b builds its refresh.
+    # that generation's own. The rest describe the process's checks of a generation it holds:
+    # NJ Transit's since Step 1, the other five's since Step 4b, null while an archive holds
+    # none. The four that are NJ Transit's interlock's (held_back_since, held_back_content,
+    # held_unjudged_since, interlock_counts) are null on every other archive always.
     # The identity of the generation readers hold: F07's version (content, sha256), loaded
     # time (promoted_at) and valid-through date (service_through).
     generation: ArchiveIdentityStatus | None = None
     last_checked_at: float | None = None  # when the last check ENDED (the rulings' item 2)
-    # unchanged | promoted | refused | failed | deferred | held_back
+    # unchanged | promoted | refused | failed, and on NJ Transit's entry alone deferred |
+    # held_back
     last_check: str | None = None
-    # cold-start | timer | validity | behind | miss | stop (the last three Step 2's
-    # evidence); a held-back check's rung and a deferred check's re-run carry the trigger
+    # cold-start | timer | validity, and on NJ Transit's entry alone behind | miss | stop
+    # (Step 2's evidence); a held-back check's rung and a deferred check's re-run carry the trigger
     # they retry, and an evidence rung the first run then open
     last_check_trigger: str | None = None
     # Why the last check did not promote, sanitized as last_download_error is
@@ -1202,8 +1205,9 @@ class StaticArchiveStatus(BaseModel):
     # Refused and failed checks since the last good one (unchanged, promoted, held_back);
     # a deferral neither counts nor resets it. Null where the archive has no refresh.
     consecutive_failures: int | None = None
-    # The timer (6 h from the last check's end) or a held-back check's rung: F07's "next
-    # refresh". Null while a deferred check waits for an event rather than a time.
+    # The timer (from the last check's end, 6 h for NJ Transit and an hour jittered 0.9 to 1.1
+    # for the others) or a held-back check's rung: F07's "next refresh". Null while a deferred
+    # check waits for an event rather than a time.
     next_check_at: float | None = None
     # When the interlock first held back the candidate held_back_content names, and that
     # candidate's content; both null when no hold is current (the design's second ruling).
@@ -1225,9 +1229,15 @@ class StaticArchiveStatus(BaseModel):
     # When the last good check (unchanged, promoted, held_back) ended: where
     # static-refresh-failing's age arm runs from (Release 2, Step 2; Q4).
     last_good_at: float | None = None
-    # Which of static-refresh-failing's arms hold at this read ("failures", "age",
-    # "expired"), [] when none; null where the archive has no refresh to judge (Step 2).
+    # Which of static-refresh-failing's arms hold at this read ("failures", "age", and on NJ
+    # Transit's entry alone "expired"), [] when none; null where the archive has no refresh to
+    # judge (Step 2).
     refresh_failing: list[str] | None = None
+    # The body bytes the last check's transfer received (Release 2, Step 4b): 0 at a 304,
+    # which is what an unchanged archive's hourly check costs, and the body's length at a 200.
+    # Null before the first check, after a transfer that failed, after a cold start's
+    # assignment, and on NJ Transit's entry, whose check is a full download. ADDITIVE.
+    last_check_body_bytes: int | None = None
 
 
 class SubwayFeedHealth(BaseModel):
@@ -1534,27 +1544,28 @@ HEALTH_NJT_MINT_ALLOWANCE = "njt-mint-allowance"
 # route-shapes loader swallows its errors, so a transient fault there leaves an archive
 # promoted clean serving no lines with nothing recorded, while an environment fault on
 # the stage's own read is recorded as a degraded member under lines that then draw.
-# Cleared by the next start whose lines draw, which in production is the next deploy:
-# a running process neither re-fetches the subway's promoted archive nor reloads its
-# lines until Release 2's Step 4 builds the subway's refresh (since Steps 1 and 2 only NJ
-# Transit's schedule is refreshed in process).
+# Cleared in the running process, since Release 2's Step 4b, by the first hourly check that
+# finds a publication whose lines draw. Not where the record names no degraded member: the
+# archive then draws and only this process's read of it failed, so each check of the same
+# publication reads `unchanged`, and the next start's read, or upstream's next publication,
+# is what brings the lines back.
 # Degraded rather than gating for the reason at HEALTH_GATING_CODES: the fault is in
 # upstream's publication, not in the code being promoted, so gating would refuse every
 # deploy, a fix included, for as long as upstream's geometry stayed bad.
 HEALTH_SUBWAY_LINES_DEGRADED = "subway-lines-degraded"
 # A ROUTE THE ROUTE-TO-GROUP TABLE DOES NOT KNOW (Amendment 1 to the freshness contract,
 # Q1). A subway station's board names the groups it EXPECTS, read from the static
-# routes-per-station index through feeds.SUBWAY_ROUTE_GROUPS, so a route the index names
-# and the table lacks is a station whose expected groups miss one: a group that has never
+# routes-per-station index through feeds.SUBWAY_ROUTE_GROUPS, so a route the index names and
+# the table lacks is a station whose expected groups miss one: a group that has never
 # decoded, or whose rows have expired, would drop out of that board unnamed, which is the
-# defect A03 measured. Raised while the index names such a route, or once any group that
-# decoded has served one in this process, and held for the life of the process, because
-# the table is code and only a deploy can add the row (routes/status.py,
-# _unmapped_subway_routes). ROUTE IN TABLE, NOT ROUTE UNDER THIS GROUP: a D trip on the
-# NQRW feed does not raise it, D having a row. /api/status's subway_unmapped_routes names
-# each route and where it was seen, and the contract monitor prints them in a WARN.
-# Degraded rather than gating: the table's drift is not a reason to refuse a build, the
-# build that fixes it included.
+# defect A03 measured. Raised while the index of the generation held names such a route,
+# which a refresh can begin or end (Release 2, Step 4b), or once any group that decoded has
+# served one in this process, and then held for the life of the process, because the table
+# is code and only a deploy can add the row (routes/status.py, _unmapped_subway_routes).
+# ROUTE IN TABLE, NOT ROUTE UNDER THIS GROUP: a D trip on the NQRW feed does not raise it, D
+# having a row. /api/status's subway_unmapped_routes names each route and where it was seen,
+# and the contract monitor prints them in a WARN. Degraded rather than gating: the table's
+# drift is not a reason to refuse a build, the build that fixes it included.
 HEALTH_SUBWAY_ROUTE_UNMAPPED = "subway-route-unmapped"
 # THE SCHEDULE THIS PROCESS HOLDS IS NOT THE ONE NJ TRANSIT'S TRAINS ARE RUNNING. NJ
 # Transit numbers its trips afresh in each publication, so after a republication the
@@ -1590,18 +1601,22 @@ HEALTH_SUBWAY_ROUTE_UNMAPPED = "subway-route-unmapped"
 # the current schedule, and gating would refuse the very build that fixes it.
 HEALTH_NJT_SCHEDULE_BEHIND = "njt-schedule-behind"
 # THE STATIC REFRESH CANNOT COMPLETE ITS CHECKS (Release 2, Step 2; the design's Q4, Q12 (b)
-# and Q18). Raised for NJ Transit, the one archive the process refreshes so far, when its
-# refused and failed checks reach three in a row, when its last good check (unchanged,
-# promoted, or held back by the interlock, which is a check that completed) is older than
-# three timer periods, 18 h at 6 h, leaving out only time under a hold njt-mint-allowance
-# or njt-mint-quota names, and when the schedule it holds has passed its own last service
-# day (static_refresh.refresh_failing_arms). A held-back check is a good check, so a lead
-# of the realtime over the schedule endpoint raises nothing here.
+# and Q18), for ANY of the six archives since Step 4b, static_archives.<archive>'s
+# refresh_failing naming which. Raised for NJ Transit when its refused and failed checks
+# reach three in a row, when its last good check (unchanged, promoted, or held back by the
+# interlock, which is a check that completed) is older than three timer periods (18 h at
+# 6 h), leaving out only time under a hold njt-mint-allowance or njt-mint-quota names, and
+# when the schedule it holds has passed its own last service day
+# (static_refresh.refresh_failing_arms). A held-back check is a good check, so a lead of the
+# realtime over the schedule endpoint raises nothing here. Raised for each of the other five
+# on the first two alone, three hours at its own period, an hour
+# (static_refresh.public_failing_arms).
 #
 # Degraded rather than gating for the reason every njt code is: the probe is read while a
 # build is promoted, and gating would refuse every build for a fault in the world, the
-# build that fixes it included. The contract monitor FAILs on it, and WARNs in a run whose
-# own njt-static line refuses the publication (Q4).
+# build that fixes it included. The contract monitor FAILs on it, and WARNs in a run
+# whose own static lines refused or could not download every archive it is raised for (Q4;
+# "Open at the build", item 68).
 HEALTH_STATIC_REFRESH_FAILING = "static-refresh-failing"
 
 HEALTH_DEGRADED_CODES = (

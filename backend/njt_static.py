@@ -125,7 +125,6 @@ from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
     StaticValidationError,
-    cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
     parse_member,
@@ -151,12 +150,6 @@ NJT_STATIC_URL = env_seams.url(
     "NJT_STATIC_URL", "https://raildata.njtransit.com/api/GTFSRT/getGTFS"
 )
 NJT_STATIC_ZIP = _STATIC_DIR / "gtfs_njt.zip"
-
-# Re-download when the cached copy is older than this, the same policy as PATH,
-# the ferry and the railroads. NJ Transit republishes on schedule changes, and the
-# service-date guard below is the thing that actually notices an expired feed;
-# this is just the ordinary refresh cadence.
-MAX_AGE_DAYS = 30
 
 # Members the NJT load READS and cannot degrade around.
 #
@@ -905,7 +898,7 @@ def validate_njt_publication(zf: zipfile.ZipFile, *, now: float | None = None) -
     This runs the REAL parse of every table the load reads and requires, so an archive
     that would fail the load can never be promoted over a working one, and a cache that
     rotted where the load reads is treated as absent and re-downloaded rather than
-    failing every load until MAX_AGE_DAYS. A publication with clean stops, routes and
+    failing every load. A publication with clean stops, routes and
     trips but an undecodable byte in stop_times.txt (which the first stage does not
     open at all) would otherwise pass, be renamed over the last-known-good, and then be
     discarded by the residual arm in the loader: one bad publication, both archives
@@ -975,6 +968,8 @@ def validate_njt_geometry(zf: zipfile.ZipFile) -> None:
         ruling of 2026-10-16). Absence was degraded in both modes under D3, on 15c's
         word that a publication without the member is legitimate; promotable when
         nothing is lost is the rule now.
+      - Since Release 2 the lines to keep are the live generation's, in a refresh
+        (refresh_gates): a load downloads only where no cache is usable (Step 4b, Q10).
 
     Read through the load's own reader, bounded the way the load bounds it
     (_parse_shapes over the trips' shape_ids), and asked what the line builder asks:
@@ -1267,8 +1262,8 @@ def _parse_shapes_member(zf: zipfile.ZipFile, trips: dict[str, dict]) -> dict[st
     naming shapes.txt as a degraded member. That promoted archive is read here, and so
     is a cache whose shapes.txt rotted after it was promoted, which the cached check
     names degraded (it asks the same gate of the cache). Either way the lines stay gone
-    until a later promotion whose geometry draws, which in production is the next
-    deploy or the age policy's re-fetch at MAX_AGE_DAYS.
+    until a later promotion whose geometry draws, which is the refresh's
+    (static_refresh.check_njt) or the next start's.
 
     THE ONE TIMED PARSE IN THIS APP. Not because the bound is known to be a large
     saving (that depends on how much of a publication's geometry its trips
@@ -1623,24 +1618,21 @@ async def load_njt_static(*, now: float | None = None) -> NjtGeneration | None:
     def validate(zf: zipfile.ZipFile) -> None:
         validate_njt_publication(zf, now=now)
 
-    # FRESH MEANS VALID AND RECENT (C5), and for this feed "valid" carries the
-    # service-date guard, so a cached archive whose schedule expired overnight is
-    # rejected here and re-downloaded rather than served for another 30 days. THE CHECK
-    # IS THE PUBLICATION GATE (D2), so "usable" also means the load will read every
-    # required member it opens.
-    usable = await cached_archive_is_usable(zip_path, validate)
-    # AND ITS LINES, against the gate that decides the two-mode rule's mode (the
-    # operator's ruling of 2026-10-16): a usable cache whose shapes.txt draws nothing
-    # (or is absent) is recorded degraded here, and is no cache to keep against a
-    # publication that is no worse.
-    draws = usable and await cached_archive_draws(zip_path, validate_njt_geometry, key="njt")
-    fresh = cache_is_fresh(zip_path, usable=usable, max_age_days=MAX_AGE_DAYS)
-    if not fresh:
+    # A USABLE CACHE IS SERVED, WHATEVER ITS AGE (Q10; the design's "Open at the build", item
+    # 65), and with no mint: the refresh worker checks an archive that came from one at once,
+    # on the token the pollers are being served. USABLE MEANS VALID (C5), and for this feed
+    # that carries the service-date guard, so a cached archive whose schedule expired
+    # overnight is rejected here and downloaded again. THE CHECK IS THE PUBLICATION GATE
+    # (D2), so the load will read every required member it opens.
+    if await cached_archive_is_usable(zip_path, validate):
+        # ITS LINES TOO, for what is served (the operator's ruling of 2026-10-16): a usable
+        # cache whose shapes.txt draws nothing (or is absent) is recorded degraded here.
+        await cached_archive_draws(zip_path, validate_njt_geometry, key="njt")
+    else:
         try:
-            # THE VERDICT THIS ATTEMPT ACTS ON, handed to the two-mode rule: a cache whose
-            # lines draw keeps them through a shapes.txt that draws nothing, and one whose
-            # lines do not (or no usable cache at all) is no cache to keep.
-            await _download_zip(now=now, cache_serves=draws)
+            # NO CACHE TO KEEP is the verdict the two-mode rule is handed, whatever a second
+            # read of the file refused above would say.
+            await _download_zip(now=now, cache_serves=False)
         except njt_auth.NjtNotConfigured:
             # Cannot happen behind the guard above, and re-raised rather than
             # swallowed if it somehow does: turning it into an empty result here
@@ -1648,17 +1640,8 @@ async def load_njt_static(*, now: float | None = None) -> NjtGeneration | None:
             # failure two frames from where the distinction was made.
             raise
         except Exception as exc:
-            if not usable:
-                logger.warning("NJ Transit static GTFS download failed (%s); no cached copy", exc)
-                return None
-            # Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age
-            # policy exists to pick up upstream's corrections, so it yields to
-            # validity rather than dropping a working system. The cached archive
-            # already passed the service-date guard above, so this cannot serve an
-            # expired schedule. staged_fetch recorded the reason for /api/status.
-            logger.warning(
-                "NJ Transit static GTFS re-download failed (%s); using the cached copy", exc
-            )
+            logger.warning("NJ Transit static GTFS download failed (%s); no cached copy", exc)
+            return None
     # The decorative verdict on the archive being loaded: what staged_fetch recorded when
     # it promoted a download, or what the cached check recorded of the cache it serves
     # (static_shared._record and _record_degraded). The builder cannot see it.

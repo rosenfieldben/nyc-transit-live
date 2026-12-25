@@ -52,14 +52,18 @@ CONTRACT_TIMING = {
     "STATIC_RETRY_SCHEDULE_S": "1,2,3",
 }
 
-# THE NJ TRANSIT BUDGET SEAMS, pinned at production's values (Audit 6, A01). Every
-# other seam is set above or by the simulator, so nothing in a developer's shell or
-# .env reaches a scenario; these two would, and a scenario that counts getToken
-# POSTs would then fail naming the wrong cause. One that needs other values passes
-# them to launch(), which applies its overrides last.
+# THE SEAMS PINNED AT PRODUCTION'S VALUES: NJ Transit's mint budget (Audit 6, A01) and
+# the two refresh periods (Release 2, Steps 1 and 4b). Every other seam is set above or
+# by the simulator, so nothing in a developer's shell or .env reaches a scenario; these
+# would, and a scenario that counts getToken POSTs, or an archive's requests, would then
+# fail naming the wrong cause. One that needs other values passes them to launch(), which
+# applies its overrides last: a scenario about a refresh in a running process compresses
+# the period of the archive it is about, and in every other one no timer comes round.
 CONTRACT_BUDGET = {
     "NJT_DAILY_MINT_ALLOWANCE": "4",
     "NJT_MINT_COOLDOWN_BASE_S": "600",
+    "NJT_REFRESH_PERIOD_S": "21600",
+    "PUBLIC_REFRESH_PERIOD_S": "3600",
 }
 
 BOOT_DEADLINE_S = 60.0
@@ -234,16 +238,19 @@ class ContractHarness:
     """One simulator and one data directory, across as many app lifetimes as a
     scenario needs.
 
-    THE RESTART IS NOT A CONVENIENCE. A static archive is only re-downloaded when
-    the cached copy is missing or older than MAX_AGE_DAYS, and MAX_AGE_DAYS is
-    deliberately not a PR 1 seam. So "upstream publishes garbage over a good
-    cache" cannot be reached inside one process lifetime, and faking it would mean
-    inventing a seam mid-PR, which the spec forbids. What CAN be done with the
-    seams that exist: run the app once against a good publication so a real archive
-    lands in DATA_DIR, age that file, then run the app again while upstream serves
-    garbage. The second boot re-downloads for real, rejects for real, and falls
-    back to the archive the first boot wrote. That is the scenario, expressed
-    rather than approximated.
+    THE RESTART IS A START OVER A CACHE, and a scenario takes one because that is what it
+    is about. The first lifetime runs against one publication, so a real archive lands in
+    DATA_DIR; the second starts over that file while upstream serves something else. Since
+    Release 2, Step 4b such a start serves the cache whatever its age and downloads nothing
+    itself (Q10; the design's "Open at the build", item 65), and the refresh worker's first
+    check of the archive, due at once, meets what upstream now serves: a public archive's
+    seconds after the start, with a plain GET, since a cache file carries no validators;
+    NJ Transit's after the trains poll's first decode, on the token that poll is served.
+
+    Until then the loader downloaded only over a cache that was missing or older than 30
+    days, so this was the one way to have upstream publish garbage over a good cache. A
+    process that stays up now meets that too, by its timer: pass launch() a short
+    PUBLIC_REFRESH_PERIOD_S or NJT_REFRESH_PERIOD_S.
     """
 
     def __init__(self, sim: UpstreamSim, base: str, data_dir: Path) -> None:
@@ -308,9 +315,11 @@ class ContractHarness:
             self._running.remove(process)
 
     def age_archives(self, days: float = 60.0) -> None:
-        """Backdate every cached archive so the next boot treats it as stale and
-        re-downloads. The only way to reach the refresh path without a seam for
-        MAX_AGE_DAYS, and it is exactly what the passage of time would do."""
+        """Backdate every cached archive, by default to twice the 30 days past which a start
+        used to download one again. IT CHANGES NOTHING A START DOES NOW ("Open at the build",
+        item 65), and that is why the scenarios keep it: a loader that asked the file's age
+        again would make the download itself, before anything is served, and the check they
+        then read would be the cold start's and not the timer's."""
         old = time.time() - days * 86400
         for archive in (self.data_dir / "gtfs_static").glob("*.zip"):
             os.utime(archive, (old, old))

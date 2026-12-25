@@ -22,8 +22,8 @@ strings the warmups store beside them (app.state.<group>_static_status) are the 
 own record of their last attempt: the transition log reads them, and here only a stored
 "failed" is read, for a group that holds nothing.
 
-Nothing in this module checks, downloads or replaces an archive. Step 4b's refresh does, and
-assigns through `assign`.
+Nothing in this module checks or downloads an archive. The cold start's warmups and Step 4b's
+refresh (static_refresh.check_public) do, and each assigns through `assign`.
 """
 
 from __future__ import annotations
@@ -67,6 +67,11 @@ GROUPS = {
 def _held(state: object) -> Mapping[str, Any]:
     """app.state.static, empty where a state has none (a test's bare namespace)."""
     return getattr(state, "static", None) or {}
+
+
+def generation(state: object, archive: str) -> Generation | None:
+    """The generation held for `archive`, by its key, or None."""
+    return _held(state).get(archive)
 
 
 def subway(state: object) -> SubwayGeneration | None:
@@ -168,16 +173,15 @@ def static_status(state: object, group: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def assign(app: FastAPI, *generations: Generation, now: float) -> None:
+def assign(app: FastAPI, *generations: Generation, now: float) -> tuple[Generation, ...]:
     """Make each of `generations` the one readers hold for its archive: ONE statement, with
     promoted_at the wall-clock instant of it and nothing assigned beside it. The two
     railroads of one load are handed in together, so no reader can find one without the
-    other.
+    other. Returns them as assigned, for the refresh worker's record of the assignment.
 
     A REPLACEMENT ENDS THE POLL LOOP'S SLEEP (3.1), so the next cycle decodes under the new
     generation at once. A FIRST ASSIGNMENT DOES NOT: these systems' first rows arrive on the
-    next cycle, as they always have (NJ Transit's first does end it, static_refresh.assign_njt,
-    whose cold start is an archive's first check)."""
+    next cycle, as they always have (NJ Transit's first ends it, static_refresh.assign_njt)."""
     static = getattr(app.state, "static", None)
     if static is None:
         static = {}
@@ -193,6 +197,7 @@ def assign(app: FastAPI, *generations: Generation, now: float) -> None:
     wake = getattr(app.state, "poll_wake", None)
     if replaces and wake is not None:
         wake.set()
+    return tuple(promoted.values())
 
 
 # ---------------------------------------------------------------------------
@@ -208,8 +213,7 @@ def archive_entries(state: object, recorded: Mapping[str, dict]) -> dict[str, di
     first two are null while none is held. An archive held from a warm cache has an entry
     though nothing was downloaded (4.8), and one neither held nor downloaded has none.
 
-    The refresh's fields are absent here, and null on the wire, until Step 4b refreshes
-    these archives."""
+    The refresh's fields are the worker's to add (static_refresh.archive_entries)."""
     entries = dict(recorded)
     for archive in ARCHIVES:
         generation: Generation | None = _held(state).get(archive)

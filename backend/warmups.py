@@ -44,6 +44,7 @@ import railroad_static
 import static_data
 import static_generations
 import static_refresh
+from static_generations import Generation
 
 # Log through the "main" logger (not __name__) so the transition logs and the
 # tests' caplog(logger="main") targeting are unchanged by the split.
@@ -164,6 +165,19 @@ async def _fail_and_wait(app: FastAPI, field: str, exc: BaseException, attempt: 
     return attempt + 1
 
 
+def _assign(app: FastAPI, *generations: Generation, before: dict[str, int | None]) -> None:
+    """Assign what an attempt built, and hand each archive to the refresh worker as its first
+    `promoted` check ("Open at the build", item 66), from whose instant its timer runs; the
+    warmup then returns, and the worker owns those archives. `before` is the memory read as
+    the attempt began: the load builds inside it, so the reading brackets the whole attempt,
+    as NJ Transit's does (Q6). A bare app with no worker (a test's) is handed nothing."""
+    promoted = static_generations.assign(app, *generations, now=time.time())
+    worker = getattr(app.state, "static_refresh", None)
+    if worker is not None:
+        memory = static_refresh.build_memory(before, static_refresh.read_memory())
+        worker.cold_start_assigned(*promoted, memory=memory)
+
+
 async def _warm_subway_static(app: FastAPI) -> None:
     """Build the subway's first generation (stops, route lines, station markers, the
     routes and complex indexes) in the background, retrying on the
@@ -178,6 +192,7 @@ async def _warm_subway_static(app: FastAPI) -> None:
             # an expiry there is delivered once the build has ended
             # (static_shared.build_off_the_loop). A timeout raises TimeoutError, caught by
             # `except Exception` below and driven down the same failed-then-retry path.
+            before = static_refresh.read_memory()
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
                 # The download and its gates, which ensure the archive the build reads.
                 await main.load_subway_stops()
@@ -190,7 +205,7 @@ async def _warm_subway_static(app: FastAPI) -> None:
         except Exception as exc:
             attempt = await _fail_and_wait(app, "subway_static_status", exc, attempt)
             continue
-        static_generations.assign(app, generation, now=time.time())
+        _assign(app, generation, before=before)
         _set_static_status(app, "subway_static_status", "ready")
         return
 
@@ -201,8 +216,10 @@ async def _warm_railroad_static(app: FastAPI) -> None:
     download or parse failure for one system yields None for it, GPS-only, without
     raising), and that PARTIAL result still reaches ready: one system down is a
     real degraded state worth serving, since the other system's stops still place
-    its trains. What does NOT reach ready is a load where EVERY system came back
-    empty (below), whether that is None or a parse that yielded no stops: that is a
+    its trains, and the refresh worker tries the one that failed again from here, on
+    these rungs (RefreshWorker.take_over). What does NOT reach ready is a load where
+    EVERY system came back empty (below), whether that is None or a parse that yielded
+    no stops: that is a
     total failure wearing a success's clothes, and it used to be marked ready and
     never retried, so a boot-time outage that cleared a minute later stayed broken
     until the next deploy. A BUILD THAT RAISES fails the whole attempt, both systems of
@@ -214,6 +231,7 @@ async def _warm_railroad_static(app: FastAPI) -> None:
             # the per-transfer asyncio.timeout each downloader already holds, so a
             # wedged attempt cannot stall this retry loop forever. A timeout raises
             # TimeoutError, caught below and retried like any other load failure.
+            before = static_refresh.read_memory()
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
                 loaded = await railroad_static.load_railroad_static(
                     railroad_static.build_railroad_generation
@@ -245,10 +263,16 @@ async def _warm_railroad_static(app: FastAPI) -> None:
             )
             continue
         # BOTH SYSTEMS IN ONE STATEMENT. A system the loader gave no tables for holds no
-        # generation (GPS-only, never a crash), and is not retried while the other holds one
-        # (F06), until Step 4b.
-        static_generations.assign(app, *built, now=time.time())
+        # generation (GPS-only, never a crash), and is the refresh worker's to try again on
+        # these same rungs until it holds one (F06; "Open at the build", item 64).
+        _assign(app, *built, before=before)
         _set_static_status(app, "railroad_static_status", "ready")
+        worker = getattr(app.state, "static_refresh", None)
+        for system, archive in static_generations.RAILROADS.items():
+            if loaded.get(system) is None:
+                logger.warning("%s static GTFS did not load; retrying it alone", system)
+                if worker is not None:
+                    worker.take_over(archive)
         return
 
 
@@ -269,6 +293,7 @@ async def _warm_path_static(app: FastAPI) -> None:
             # asyncio.timeout(_DOWNLOAD_DEADLINE_S) (13a). Both stay: the inner bounds
             # just the download, this bounds the whole attempt. A timeout raises
             # TimeoutError, caught below and retried like any other load failure.
+            before = static_refresh.read_memory()
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
                 generation = await path_static.load_path_static(path_static.build_path_generation)
         except Exception as exc:
@@ -282,7 +307,7 @@ async def _warm_path_static(app: FastAPI) -> None:
                 attempt,
             )
             continue
-        static_generations.assign(app, generation, now=time.time())
+        _assign(app, generation, before=before)
         _set_static_status(app, "path_static_status", "ready")
         return
 
@@ -301,6 +326,7 @@ async def _warm_ferry_static(app: FastAPI) -> None:
             # ferry_static's own per-transfer asyncio.timeout, so a wedged attempt
             # cannot stall this retry loop forever. A timeout raises TimeoutError,
             # caught below and retried like any other load failure.
+            before = static_refresh.read_memory()
             async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
                 generation = await ferry_static.load_ferry_static(
                     ferry_static.build_ferry_generation
@@ -316,7 +342,7 @@ async def _warm_ferry_static(app: FastAPI) -> None:
                 attempt,
             )
             continue
-        static_generations.assign(app, generation, now=time.time())
+        _assign(app, generation, before=before)
         _set_static_status(app, "ferry_static_status", "ready")
         return
 

@@ -43,7 +43,6 @@ from static_shared import (
     arrived,
     build_generation,
     build_off_the_loop,
-    cache_is_fresh,
     cached_archive_is_usable,
     parse_member,
     read_as_loaded,
@@ -73,11 +72,6 @@ FERRY_STATIC_URL = env_seams.url(
     "FERRY_STATIC_URL", "https://nycferry.connexionz.net/rtt/public/utility/gtfs.aspx"
 )
 FERRY_STATIC_ZIP = _STATIC_DIR / "gtfs_ferry.zip"
-
-# Re-download the static GTFS when the cached copy is older than this, the same
-# policy as PATH and the railroads: the publisher republishes a few times a
-# year (feed_info version dates), and stop coordinates change rarely.
-MAX_AGE_DAYS = 30
 
 # Members the ferry load READS and cannot degrade around. stop_times.txt is on
 # this list, unlike the subway's and the railroads', because H5's routes-per-dock
@@ -123,12 +117,13 @@ def validate_ferry_publication(zf: zipfile.ZipFile) -> None:
     deleted by the residual arm: one bad publication, both archives gone. The cached
     check had the same hole from the other side until D2: it ran the first stage
     alone, so a cache that rotted in trips.txt or stop_times.txt was "usable" and
-    failed every load until MAX_AGE_DAYS.
+    failed every load.
 
     What it costs, measured by backend/scripts/measure_static_gates.py on the
     publication of 2026-10-12: 13.3 ms (median of five), against 0.3 ms for the first
     stage alone. It runs off the serving loop (static_shared.cached_archive_is_usable),
-    at each process start and when the cache is re-checked.
+    at each process start, when the cache is re-checked and on each changed publication
+    a refresh downloads.
     """
     validate_ferry_archive(zf)
     _parse_open(zf, read=read_or_refuse)
@@ -511,33 +506,19 @@ async def load_ferry_static(build: Build | None = None) -> dict | FerryGeneratio
     treats an empty result as the whole group failing.
     """
     zip_path = FERRY_STATIC_ZIP
-    # FRESH NOW MEANS VALID AND RECENT (C5). The empty-valid-cache re-download
-    # 13a's review hardened lived here: a cache that parsed to zero stops was
-    # unlinked and refetched, because a fresh mtime would otherwise wedge the
-    # single-system ferry group on a transiently-empty upstream until
-    # MAX_AGE_DAYS. That special case is now the general rule from two
-    # directions: validate_ferry_archive refuses to promote such a publication,
-    # and cached_archive_is_valid rejects one already on disk before it is
-    # parsed, so the retry re-fetches by itself.
-    # THE CACHED CHECK IS THE PUBLICATION GATE (D2), so "usable" means the load will
-    # read every member it opens, and a cache that rotted anywhere the load reads is
-    # treated as absent and re-downloaded rather than failing every attempt.
-    usable = await cached_archive_is_usable(zip_path, validate_ferry_publication)
-    fresh = cache_is_fresh(zip_path, usable=usable, max_age_days=MAX_AGE_DAYS)
-    if not fresh:
+    # A USABLE CACHE IS SERVED, WHATEVER ITS AGE (Q10; the design's "Open at the build",
+    # item 65): the refresh worker checks an archive that came from one at once.
+    #
+    # USABLE MEANS VALID (C5), AND THE CACHED CHECK IS THE PUBLICATION GATE (D2): the load
+    # will read every member it opens. So a cache that rotted anywhere the load reads, or
+    # that parses to no stops, is treated as absent and downloaded again rather than
+    # failing every attempt.
+    if not await cached_archive_is_usable(zip_path, validate_ferry_publication):
         try:
             await _download_zip()
         except Exception as exc:
-            if not usable:
-                logger.warning("NYC Ferry static GTFS download failed (%s); no cached copy", exc)
-                return {} if build is None else None
-            # Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age
-            # policy exists to pick up upstream's corrections, so it yields to
-            # validity rather than dropping a working system. staged_fetch
-            # recorded the reason for /api/status.
-            logger.warning(
-                "NYC Ferry static GTFS re-download failed (%s); using the cached copy", exc
-            )
+            logger.warning("NYC Ferry static GTFS download failed (%s); no cached copy", exc)
+            return {} if build is None else None
     try:
         if build is not None:
             return arrived(await build_off_the_loop(build, zip_path))

@@ -1,11 +1,12 @@
 """The reader rule and the live-state rule for the subway, the railroads, PATH and the ferry
 (Release 2, Step 4a; docs/design/static-refresh.md 3.1, "Open at the build" items 50 and 51).
 
-Production assigns each of these archives once per process until Step 4b, so every swap here
-is made by hand: two editions of each archive with the same ids and different names,
-coordinates, stop orders and route names, the second assigned while a poll is held at its
-request or between two polls. The real refreshers poll, through a client whose transport
-answers bodies this module writes, and the boards are asked over HTTP.
+Two editions of each archive with the same ids and different names, coordinates, stop orders
+and route names, the second assigned while a poll is held at its request or between two polls.
+EVERY SWAP IS MADE BOTH WAYS: by hand, as Step 4a drove the rules before anything in the app
+replaced one of these, and since Step 4b by the refresh worker's own check of a publisher that
+has put edition two in the place of one. The real refreshers poll, through a client whose
+transport answers bodies this module writes, and the boards are asked over HTTP.
 
 Every place a row or a board could take from the wrong edition differs between the two: a
 name ends in "one" or "two", a latitude begins 40 or 41, PATH's line runs the other way, and
@@ -15,20 +16,32 @@ the subway's and the ferry's trips are another route's.
 from __future__ import annotations
 
 import asyncio
+import threading
 import types
 from collections.abc import Callable
 
 import httpx
 import pytest
 from test_static_answers_pin import NOW, _feed, _update, _vehicle
-from test_static_builders import ROUTES, STOP_TIMES, TABLES, TRIPS, _build, _table, _write
+from test_static_builders import (
+    ROUTES,
+    STOP_TIMES,
+    TABLES,
+    TRIPS,
+    _build,
+    _table,
+    _write,
+    caches,  # noqa: F401
+)
 from test_static_stability import REFRESHERS, URLS, under_way
 
 import feeds
 import main
 import pollers
 import static_generations
+import static_refresh
 from feeds.subway import SUBWAY_FEED_URLS
+from static_shared import Answer
 
 pytestmark = pytest.mark.anyio
 
@@ -56,6 +69,18 @@ ALSO = {
 }
 
 
+# The id one station of each archive has in editions one and two, and in the edition
+# "renumbered", which is edition two but for it. The second of BOARDS' station, but PATH's and
+# the ferry's, by the same length.
+RENUMBERED = {
+    "subway": ("101", "109"),
+    LIRR: ("12", "13"),
+    MNR: ("12", "13"),
+    "path": ("26729", "26799"),
+    "ferry": ("20", "21"),
+}
+
+
 def moved_north(stops: str) -> str:
     """A stops table one degree north: no coordinate of edition one is edition two's."""
     return stops.replace(",40.", ",41.")
@@ -63,18 +88,29 @@ def moved_north(stops: str) -> str:
 
 @pytest.fixture
 def editions(tmp_path):
-    """build(archive, "one" or "two"): a generation built from that edition's archive by the
-    real builder, a new object at each call."""
+    """write(archive, edition): that edition's archive, on disk."""
 
-    def build(archive: str, edition: str):
+    def write(archive: str, edition: str):
         more = {}
-        if edition == "two":
+        if edition != "one":
             stops = moved_north(TABLES[archive]("two")["stops"])
             more = {"stops": stops, **ALSO.get(archive, {})}
-        path = _write(tmp_path / f"{archive}-{edition}.zip", archive, edition, **more)
-        return _build(archive, path)
+        if edition == "renumbered":
+            old, new = RENUMBERED[archive]
+            tables = {**TABLES[archive]("two"), **more}
+            more = {
+                name: text.replace(old, new)
+                for name, text in tables.items()
+                if name in ("stops", "stop_times", "transfers")
+            } | {name: text for name, text in more.items() if name in ("trips", "routes")}
+        return _write(
+            tmp_path / f"{archive}-{edition}.zip",
+            archive,
+            "one" if edition == "one" else "two",
+            **more,
+        )
 
-    return build
+    return write
 
 
 # ---------------------------------------------------------------------------
@@ -85,22 +121,53 @@ def editions(tmp_path):
 class Stage:
     """The real app with these systems' state fresh, the clock, and what the feeds answer."""
 
-    def __init__(self, editions, clock: list[float]) -> None:
+    def __init__(self, editions, clock: list[float], how: str) -> None:
         self.app = main.app
         self.state = main.app.state
         self.editions = editions
+        self.how = how
         self.clock = clock
         self.bodies: dict[str, list] = {}
         self.refused: set[str] = set()
         self.during: Callable[[], None] | None = None
 
     def assign(self, edition: str, *archives: str) -> None:
-        """Make this edition the one readers hold for these archives (all five by default)."""
-        static_generations.assign(
-            self.app,
-            *(self.editions(archive, edition) for archive in archives or FAMILY),
-            now=self.clock[0],
-        )
+        """Make this edition the one readers hold for these archives (all five by default). The
+        first is a cold start's, assigned by hand; another is assigned as the test's
+        parameter says."""
+        if edition == "one" or self.how == "by hand":
+            built = [
+                _build(archive, self.editions(archive, edition)) for archive in archives or FAMILY
+            ]
+            static_generations.assign(self.app, *built, now=self.clock[0])
+            return
+        for archive in archives or FAMILY:
+            self.refresh(archive, edition)
+
+    def refresh(self, archive: str, edition: str) -> None:
+        """One check of the refresh worker's, to its end, of a publisher serving `edition`.
+
+        In a loop of its own while this one waits, so that a swap comes at the instant a test
+        makes it, inside a request handler or between two lines, as one made by hand does."""
+        body = self.editions(archive, edition).read_bytes()
+
+        async def ask(url, held):
+            return Answer(body)
+
+        async def no_sleep(_seconds):
+            raise AssertionError("the cold start has settled")
+
+        io = static_refresh.RefreshIO(clock=lambda: self.clock[0], ask=ask, sleep=no_sleep)
+        found: list = []
+
+        def check() -> None:
+            worker = static_refresh.RefreshWorker(self.app, io)
+            found.append(asyncio.run(worker.check_public(archive, "timer")))
+
+        thread = threading.Thread(target=check)
+        thread.start()
+        thread.join(30)
+        assert found == ["promoted"]
 
     def live(self, archive: str):
         return self.state.static[archive]
@@ -149,8 +216,8 @@ class Stage:
         return self.state.feed_cache[name]["data"] or []
 
 
-@pytest.fixture
-def stage(editions, monkeypatch):
+@pytest.fixture(params=["by hand", "by the refresh"])
+def stage(request, editions, caches, monkeypatch):  # noqa: F811
     clock = [NOW]
     for name, value in {
         "static": {},
@@ -158,6 +225,7 @@ def stage(editions, monkeypatch):
         **dict.fromkeys(static_generations.GROUPS, "loading"),
         "njt_static_status": "not-configured",
         "poll_wake": None,
+        "bus_index_task": None,
         "path_identity": feeds.new_path_identity_state("t"),
         "feed_cache": {
             name: main._fresh_entry()
@@ -181,7 +249,7 @@ def stage(editions, monkeypatch):
         monkeypatch.setattr(main.app.state, name, value, raising=False)
     monkeypatch.setattr(main.time, "time", lambda: clock[0])
     assert SUBWAY_FEED_URLS["ACE"] == URLS["ACE"]
-    return Stage(editions, clock)
+    return Stage(editions, clock, request.param)
 
 
 async def get(path: str) -> httpx.Response:
@@ -507,6 +575,15 @@ async def test_paths_identities_start_a_new_epoch(stage, monkeypatch):
     assert list(draws) == []
 
 
+@pytest.mark.parametrize("draws,epoch", [(["t", "t", "u"], "u"), (["t"] * 1000, "tx")])
+def test_a_new_epoch_is_never_the_old_one_and_always_comes(draws, epoch, monkeypatch):
+    """Drawn again where the draw repeats it, and not for ever: a source that only repeats used
+    to hang the poll, and with it the pin under a fault that swaps at every poll."""
+    left = iter(draws)
+    monkeypatch.setattr(pollers.secrets, "token_hex", lambda _n=None: next(left))
+    assert pollers._new_path_epoch("t") == epoch
+
+
 async def test_a_failed_subway_groups_trains_do_not_cross_a_swap(stage):
     """Q22. A group that fails is retained for ten minutes under one generation. At the first
     decoded poll under another its trains and its rows are the old publication's, so none is
@@ -575,6 +652,60 @@ async def test_a_railroad_whose_rows_the_cap_took_is_named_from_the_live_generat
     assert of("MNR", trains) == []
     assert stage.rows(MNR) is None
     assert await board(MNR) == ("Jamaica MNR two", {})
+
+
+# ---------------------------------------------------------------------------
+# A board for a station the rows' generation does not name (item 70)
+# ---------------------------------------------------------------------------
+
+
+def board_of(archive: str, station: str) -> str:
+    """The path of another station's board."""
+    return BOARDS[archive][0].rsplit("/", 1)[0] + f"/{station}"
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_a_station_only_the_live_generation_names_is_answered_from_it(stage, archive):
+    """A feed fails whole until every arrival it kept has departed, and a swap gives one station
+    a new id before it answers. The page draws the live table, so the new id is what a rider
+    opens: its board is the live generation's, with no arrivals, where it was a 404 for as long
+    as the outage lasted."""
+    old, new = RENUMBERED[archive]
+    failing = tuple(URLS)
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(30, 60))
+    # Within a railroad system's retention, past every arrival kept.
+    await stage.poll(FAMILY[archive], 120, failing=failing)
+    assert (await get(board_of(archive, new))).status_code == 404
+
+    stage.assign("renumbered", archive)
+    assert stage.rows(archive) is not stage.live(archive)
+    answer = await get(board_of(archive, new))
+    assert answer.status_code == 200
+    body = answer.json()
+    name = body["station_name"] if archive == "subway" else body["stop_name"]
+    assert name == named(archive, "two")
+    rows = body["routes"] if archive == "ferry" else body["directions"]
+    assert [row for bucket in rows.values() for row in bucket] == []
+    # The old id, which the live one does not name, is still the rows'.
+    assert (await board(archive))[0] == named(archive, "one")
+    # And an id neither names is no station.
+    assert (await get(board_of(archive, "99"))).status_code == 404
+
+    # The feed answers, and the rows' generation is the live one: the old id is gone.
+    await stage.poll(FAMILY[archive], 140)
+    assert (await get(board_of(archive, new))).status_code == 200
+    assert (await get(board_of(archive, old))).status_code == 404
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_a_station_both_generations_name_is_answered_from_the_rows(stage, archive):
+    """Whatever has departed: the same id can be another station in the newer table."""
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(30, 60))
+    await stage.poll(FAMILY[archive], 120, failing=tuple(URLS))
+    stage.assign("two", archive)
+    assert await board(archive) == (named(archive, "one"), {})
 
 
 def test_no_rows_held_is_not_another_generation():

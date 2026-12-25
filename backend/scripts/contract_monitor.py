@@ -3689,7 +3689,8 @@ def _refresh_excused(refreshes: FailingRefreshes, untaken: frozenset[str]) -> bo
 
 
 def _refresh_raised_for(refreshes: FailingRefreshes) -> str:
-    """The archives static-refresh-failing is raised for, each with its arms."""
+    """The archives static-refresh-failing is raised for, each with its arms. It names the code,
+    since another code's note can come between it and its own."""
     names = []
     for archive, (arms, more) in refreshes.archives.items():
         words = list(arms)
@@ -3699,7 +3700,7 @@ def _refresh_raised_for(refreshes: FailingRefreshes) -> str:
     raised = [", ".join(names)] if names else []
     if refreshes.unknown:
         raised.append(f"{_plural(refreshes.unknown, 'archive')} this monitor does not know")
-    return "raised for " + "; and ".join(raised)
+    return "static-refresh-failing raised for " + "; and ".join(raised)
 
 
 def _refresh_excuse(refreshes: FailingRefreshes | None) -> str:

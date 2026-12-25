@@ -5890,7 +5890,7 @@ Each edited script was run at the fork point and at the tip, and the two outputs
 
 #### Step 4b: the mutations
 
-Each in a scratch copy of the tree, the runner outside the repository. Numbered as 6.4 and Step 4b's prompt number them; a letter is one of several ways to make the same mistake; R is the review round's, by its finding.
+Each in a scratch copy of the tree, the runner outside the repository. Numbered as 6.4 and Step 4b's prompt number them; a letter is one of several ways to make the same mistake; R is the review round's, by its finding. Each ran against the test files written for it and not the whole suite, so "and N more" counts those files' failures alone, and other tests may hold the same behaviour (R14's was held by five before).
 
 | # | The mutant | Killed by |
 | --- | --- | --- |
@@ -5969,6 +5969,19 @@ One round of the `adversarial-review` workflow on `486f4fe`: five finders, a tri
 | F11 | `last_download_error` stays after a later `unchanged` check | 3.5's table: the last download that failed, until a promotion; NJ Transit's reads the same. Known gaps |
 | F15 | Two fixture scripts now join a live capture to a cache of any age | **Fixed** in their words: each says to delete the cached archive |
 
+**A second round, on those fixes and this record** (`486f4fe` to `720ca66`; three finders, a triage and a verifier). Six candidates, two of them one finding, so five; all low, all confirmed, none about what the app does. The monitor's clause named the archive and not its code, so beside another code's note it could be read as that code's: it says "static-refresh-failing raised for" now. The rest were this record's and the ledger's, each corrected: the measuring script's table was cited and not given (below); the ferry's republication was counted in the three days before Step 4a's deploy and came 83 h 53 min before it; a mutant's count read as the whole suite's; and a gap named three lifetimes where there are two.
+
+#### Step 4b: `measure_subway_validation.py`'s table
+
+Item 71's debt, on July's archive from a developer's cache (5,614,607 bytes), one attempt of each kind, no request made. The loaders inside the real `_warm_subway_static`, wall time, those starred seen to run in a worker thread and the rest seen to hold the loop:
+
+| Start | stops | stops* | shapes* | stations* | routes* | complexes* | The attempt |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cold | 11 ms | 10 ms | 1,832 ms | 6 ms | 4,900 ms | 17 ms | 12,653 ms |
+| cached | 7 ms | 6 ms | 1,334 ms | 7 ms | 4,156 ms | 23 ms | 11,107 ms |
+
+One small parse of `stops.txt` holds the loop, the one that ends `load_subway_stops`, and the build's five loaders run off it, as item 56's list has them.
+
 #### Step 4b: choices made where the prompt is silent, each named so it can be rejected by name
 
 - **"Due together" is read when the worker looks**: NJ Transit's check goes before every other that is already due, whatever their instants, so it waits for the one in flight and for no other.
@@ -6005,7 +6018,7 @@ One round of the `adversarial-review` workflow on `486f4fe`: five finders, a tri
 | A railroad system the worker keeps failing to load raises no `/healthz` code: its retries are read off `failed_downloads` | Step 5 | the monitor's line over an entry with `generation` null and `failed_downloads` above 3 |
 | A publication whose decorative member fails is refused by the refresh while the monitor's own static line only WARNs of it, so `production:healthz` can be the run's one FAIL | Step 5 | that run, both lines |
 | The monitor's `subway-route-unmapped` note says a running process holds a route for its life, false now of a route the static index alone lists | the next branch that touches the monitor | the note's pin |
-| NJ Transit's start over an old cache can wait a further period where the trains are too few to judge by. Not production's, which starts over none | none proposed | the contract tier's three lifetimes that compress the period |
+| NJ Transit's start over an old cache can wait a further period where the trains are too few to judge by. Not production's, which starts over none | none proposed | the contract tier's two starts over an aged cache that compress the period (`NJT_REFRESH_PERIOD_S`) |
 | The contract tier fails two scenarios on macOS (the gates, above), and six of its NJ Transit lines still read `last_promoted_at` for "a generation is held" | a tests-only branch | the simulator with a backlog of 128, with no shim |
 | A09's check 1d.1 and the e2e scan A1w, as Step 4a recorded them | a tests-only branch | as there |
 | No swap of one of the five has been seen in production | the watch, after the merge | the day-one list's last line |

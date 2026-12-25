@@ -7534,7 +7534,10 @@ _FAILING_REFRESH = "degraded: static-refresh-failing; " + _REFRESH_FAILING_NOTE
 
 def _raised_for(raised: str) -> str:
     """The line's detail where /api/status names whose refresh is failing: the names first."""
-    return f"degraded: static-refresh-failing; raised for {raised}; {_REFRESH_FAILING_NOTE}"
+    return (
+        f"degraded: static-refresh-failing; static-refresh-failing raised for {raised}; "
+        f"{_REFRESH_FAILING_NOTE}"
+    )
 
 
 _WARNED_REFRESH = "static-refresh-failing is a WARN in this run, whose "
@@ -7859,7 +7862,7 @@ def test_the_phone_push_says_whose_refresh_is_failing(monkeypatch):
     )
     detail = lines["production:healthz"].detail
     assert len(detail) > 600
-    assert "raised for ferry (failures and age)" in mp._cut(detail)
+    assert "static-refresh-failing raised for ferry (failures and age)" in mp._cut(detail)
 
 
 def test_an_excused_refresh_excuses_nothing_beside_it(monkeypatch):
@@ -7875,7 +7878,7 @@ def test_an_excused_refresh_excuses_nothing_beside_it(monkeypatch):
     assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
         cm.FAIL,
         "degraded: subway-groups-down, static-refresh-failing; "
-        f"raised for ferry (failures); {_REFRESH_FAILING_NOTE}; "
+        f"static-refresh-failing raised for ferry (failures); {_REFRESH_FAILING_NOTE}; "
         f"{_WARNED_REFRESH}ferry-static line refused or could not download it",
     )
     assert reading.failing == ("subway-groups-down",)

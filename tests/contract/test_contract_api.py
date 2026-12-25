@@ -819,6 +819,11 @@ _PUBLIC = {
 # The gate's reason for each "headers-only-stops" publication used below, as /api/status words it.
 _NO_DOCKS = "invalid archive: stops.txt yielded no usable docks"
 _NO_STOPS = "invalid archive: stops.txt yielded no usable stops"
+# And the refresh's own, of an archive every gate passes (public_archives.refuse_a_loss).
+_NO_PATH_LINES = (
+    "invalid archive: the build has none of these, and the schedule serving has: "
+    "routes, lines drawn"
+)
 
 
 def _await_all_held(app) -> dict[str, dict]:
@@ -1009,6 +1014,53 @@ def test_a_refused_republication_leaves_the_old_table_serving_and_reaches_health
         assert entry["last_check_body_bytes"] == 0, "the validators sent are the serving archive's"
         assert entry["consecutive_failures"] == 0 and "failures" not in entry["refresh_failing"]
         assert entry["generation"] == held["ferry"]
+
+
+def test_a_republication_that_draws_no_line_is_refused_and_paths_lines_stay(harness):
+    """PATH REPUBLISHES A shapes.txt CUT TO ITS HEADER, every other table whole ("Open at the
+    build", item 75). Each member is there and reads, so no gate of a cold start's refuses it,
+    and until item 75 the next check took it: within the hour a map that drew PATH's lines had
+    none, /healthz passing with nothing named. Now the check is `refused`, says what would have
+    gone, and the lines are answered as they were: status, headers and bytes.
+
+    A START ON THE SAME BYTES STILL LOADS THEM, which is why the refusal is a refresh's alone:
+    with nothing to keep, stations without lines are better than neither.
+
+    Hermetic counterpart: backend/tests/test_public_refresh.py::
+    test_a_publication_that_would_take_a_layer_from_riders_is_refused.
+    """
+
+    def lines(app) -> tuple[int, dict[str, str], bytes]:
+        status, headers, body = _answer(app, "/api/path-routes")
+        return status, {k: v for k, v in headers.items() if k != "date"}, body
+
+    def path(status: dict) -> dict:
+        return status["static_archives"]["path"]
+
+    with harness.launch(PUBLIC_REFRESH_PERIOD_S="2") as app:
+        held = _await_all_held(app)
+        before = lines(app)
+        assert before[0] == 200 and before[1]["cache-control"] == "public, max-age=3600"
+        assert all(route["shape"] for route in json.loads(before[2])) and len(before[2]) > 1000
+
+        shapes = harness.sim.archives["path"].members["shapes.txt"]
+        harness.sim.republish("path", {"shapes.txt": shapes.splitlines(keepends=True)[0]})
+        entry = path(
+            app.await_status(
+                lambda s: path(s)["last_check"] == "refused", "PATH's lineless archive refused"
+            )
+        )
+        assert _checked(entry) == ("refused", "timer")
+        assert entry["last_refresh_error"] == entry["last_download_error"] == _NO_PATH_LINES
+        assert entry["last_check_body_bytes"] == len(harness.sim.archive_body("path"))
+        assert entry["generation"] == held["path"]
+        assert lines(app) == before
+
+    # The start with nothing held, on those bytes.
+    (harness.data_dir / "gtfs_static" / "gtfs_path.zip").unlink()
+    with harness.launch() as app:
+        app.await_status(lambda s: s["path_static"] == "ready", "PATH to load the same bytes")
+        assert app.get("/api/path-stops") and app.get("/api/path-routes") == []
 
 
 def test_metro_north_refused_at_boot_recovers_with_no_restart(harness):

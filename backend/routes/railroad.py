@@ -150,14 +150,15 @@ async def get_railroad_arrivals(request: Request, system: str, stop_id: str) -> 
     entry = app.state.feed_cache["railroads"]
     _require_filled_cache(entry)
     # This system's rows' own generation, never the newest (3.1's live-state rule), unless
-    # only the newest names the station (static_generations._board).
-    generation = static_generations.railroad_board(app.state, system, stop_id)
+    # only the newest names the station, whose board then serves none of those rows (items 70
+    # and 76, static_generations._board).
+    board = static_generations.railroad_board(app.state, system, stop_id)
+    generation = board.generation
     stops = generation.stops if generation is not None else {}
     if not _RAILROAD_STATION_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown {system} station {stop_id}.")
-    station_arrivals = (
-        (getattr(app.state, "railroad_arrivals", None) or {}).get(system, {}).get(stop_id, {})
-    )
+    arrivals = board.of(getattr(app.state, "railroad_arrivals", None))
+    station_arrivals = arrivals.get(system, {}).get(stop_id, {})
     return {
         # THIS SYSTEM'S OWN poll time, not the aggregate's (C2). The audit's sharpest
         # sub-claim: a retained MNR arrival used to be stamped with the envelope's

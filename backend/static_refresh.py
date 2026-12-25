@@ -1463,7 +1463,7 @@ async def _public_candidate(
             raise _BuildRaised(exc) from exc
         finally:
             record.last_build_memory = build_memory(before, io.memory())
-        public_archives.refuse_the_build(archive, candidate, failed_members)
+        public_archives.refuse_the_build(archive, candidate, failed_members, live)
         handed_back = True
         return stage, candidate
     finally:
@@ -1510,8 +1510,10 @@ class RefreshWorker:
         and its build is the attempt's, whose memory the warmup read around it.
 
         A START OVER A CACHE IS CHECKED AT ONCE (Q10; item 65), as the timer: the file may be
-        of any age. The token is the pollers' to lend, so that check waits for the trains
-        poll's first decode as any other with nothing to borrow does."""
+        of any age. The token is the pollers' to lend, so that check waits, as any other with
+        nothing to borrow does, for the first mint of either NJ Transit poll, the alerts' as
+        well as the trains': it can run with no trains decoded, and then holds back a changed
+        publication it has nothing to judge by."""
         at = generation.identity.promoted_at or self.io.clock()
         finish(self.njt, PROMOTED, trigger=COLD_START, ended_at=at, rand=self.io.rand)
         if generation.identity.from_cache:

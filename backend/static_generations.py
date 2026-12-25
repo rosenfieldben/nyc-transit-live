@@ -14,9 +14,9 @@ finishes on the publication they started with.
 THE LIVE-STATE RULE: the rows a poll writes carry the generation it decoded them under
 (app.state.rows_generations, by archive, as njt_rows_generation is NJ Transit's), and a
 board names them from that one, never from the newest; only a station that one does not
-name is the newest's to answer for (_board). At its first decoded poll under
-another generation a system's older live state is not carried in (pollers' refreshers say
-what each drops).
+name is the newest's to answer for, and then with none of those rows (_board). At its first
+decoded poll under another generation a system's older live state is not carried in (pollers'
+refreshers say what each drops).
 
 THE STATUSES ARE DERIVED, so none can read `ready` beside tables that are not there. The
 strings the warmups store beside them (app.state.<group>_static_status) are the warmups'
@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, Generic, NamedTuple, TypeVar
 
 from fastapi import FastAPI
 
@@ -132,41 +132,59 @@ def note_rows(app: FastAPI, archive: str, generation: Generation | None) -> None
     app.state.rows_generations = rows
 
 
-def _board(state: object, archive: str, station: str, table: str = "stops") -> Any:
-    """The generation the board of `station` is answered from, `table` its stations' (item 70
-    of "Open at the build"): the one `archive`'s live rows were decoded under, or the live one
-    while none are held.
+_Held = TypeVar("_Held")
+
+
+class Board(NamedTuple, Generic[_Held]):
+    """What one station's board is answered from: a generation of its archive's type, None while
+    none is held, and whether the live rows held are its to serve (_board)."""
+
+    generation: _Held | None
+    serves_the_rows: bool
+
+    def of(self, held: dict[str, Any] | None) -> dict[str, Any]:
+        """What this board may read of `held`, one of app.state's indexes of live rows: all of
+        it, or nothing."""
+        return (held or {}) if self.serves_the_rows else {}
+
+
+def _board(state: object, archive: str, station: str, table: str = "stops") -> Board[Any]:
+    """What the board of `station` is answered from, `table` its generation's stations (items
+    70 and 76 of "Open at the build"): the generation `archive`'s live rows were decoded under,
+    or the live one while none are held.
 
     AND THE LIVE ONE FOR A STATION THE ROWS' DOES NOT NAME AND IT DOES. A feed that fails keeps
     its rows, so across a swap that brings a station a new id the rows' generation can go on
     for as long as the outage, and the page, which draws the live table, would open a 404
-    there. Answered from the live one the board names the station, over the arrivals held for
-    that id, which is none. An id both name is the rows' always: the same id can be another
-    station in the newer table."""
+    there. Answered from the live one the board names the station, AND SERVES NONE OF THE ROWS
+    HELD, even one kept for that very id: the ferry's decoder keeps a departure at any id the
+    feed names, joined to the route the older schedule gives its boat, and one answer is of one
+    generation. The first poll decoded under the live one fills it. An id both name is the
+    rows' always: the same id can be another station in the newer table."""
     rows, live = _rows(state).get(archive), _held(state).get(archive)
     if rows is None:
-        return live
+        return Board(live, True)
     if live is not None and station in getattr(live, table) and station not in getattr(rows, table):
-        return live
-    return rows
+        return Board(live, False)
+    return Board(rows, True)
 
 
-def subway_board(state: object, station_id: str) -> SubwayGeneration | None:
+def subway_board(state: object, station_id: str) -> Board[SubwayGeneration]:
     """What the subway's board of this station is answered from (_board)."""
     return _board(state, SUBWAY, station_id, "stations")
 
 
-def railroad_board(state: object, system: str, stop_id: str) -> RailroadGeneration | None:
+def railroad_board(state: object, system: str, stop_id: str) -> Board[RailroadGeneration]:
     """The same for a station of one railroad system."""
     return _board(state, RAILROADS[system], stop_id)
 
 
-def path_board(state: object, stop_id: str) -> PathGeneration | None:
+def path_board(state: object, stop_id: str) -> Board[PathGeneration]:
     """The same for a PATH station."""
     return _board(state, PATH, stop_id)
 
 
-def ferry_board(state: object, stop_id: str) -> FerryGeneration | None:
+def ferry_board(state: object, stop_id: str) -> Board[FerryGeneration]:
     """The same for a ferry dock, whose rows' buckets are keyed by the routes' long names."""
     return _board(state, FERRY, stop_id)
 

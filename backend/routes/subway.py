@@ -94,13 +94,16 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     _require_filled_cache(entry)
     # THE ROWS' OWN GENERATION NAMES THEM, never the newest (3.1's live-state rule): until the
     # first decoded poll after a swap the rows below are keyed by the old publication's ids.
-    # A station only the newest names is answered from that one (static_generations._board).
-    generation = static_generations.subway_board(app.state, station_id)
+    # A station only the newest names is answered from that one, with none of the rows below:
+    # not the arrivals, and not the groups' own, which say who took part (items 70 and 76,
+    # static_generations._board).
+    board = static_generations.subway_board(app.state, station_id)
+    generation = board.generation
     stations = generation.stations if generation is not None else {}
     if generation is None or not _STATION_ID_RE.match(station_id) or station_id not in stations:
         raise HTTPException(status_code=404, detail=f"Unknown station {station_id}.")
-    station_arrivals = (getattr(app.state, "subway_arrivals", None) or {}).get(station_id, {})
-    by_system = getattr(app.state, "subway_arrivals_by_system", None) or {}
+    station_arrivals = board.of(getattr(app.state, "subway_arrivals", None)).get(station_id, {})
+    by_system = board.of(getattr(app.state, "subway_arrivals_by_system", None))
     # THE STATION'S STATIC ROUTES, which name the groups it EXPECTS (Amendment 1, Q1): the
     # three selectors below read the expected groups united with the ones that have rows
     # here, so a group whose last row at this station has expired, or that has never

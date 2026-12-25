@@ -3,9 +3,9 @@ PATH's and the ferry's (Release 2, Step 4b; the design's 3.2 and 3.3).
 
 ONE ENTRY AN ARCHIVE, AND NO RULE OF ITS OWN HERE. The gates, the builder, the cache path and
 the URL are each loader's, looked up on its module when they are used; the refresh's rules are
-the design's 3.3 as "Open at the build", item 62, has them, one function for all five. What a
-COLD START does with these archives is the loaders' and the warmups' and does not pass through
-this module, so nothing here changes what one promotes.
+the design's 3.3 as "Open at the build", items 62 and 75, have them, one function for all five.
+What a COLD START does with these archives is the loaders' and the warmups' and does not pass
+through this module, so nothing here changes what one promotes.
 
 static_refresh.check_public runs a check over an entry; NJ Transit's archive is not here, since
 its transfer, its gates and its interlock are its own (static_refresh.check_njt).
@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import io
 import zipfile
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import ferry_static
@@ -24,6 +25,7 @@ import path_static
 import railroad_static
 import static_data
 import static_shared
+from ferry_static import FerryGeneration
 from static_data import SubwayGeneration
 from static_generations import ARCHIVES, FERRY, PATH, RAILROADS, SUBWAY, Generation
 from static_shared import StaticValidationError
@@ -51,6 +53,8 @@ class PublicArchive:
     cache: Callable[[], Path]
     gate: Gate  # the always-gate: the one its cold start runs on a download
     build: Callable[..., Generation]  # Step 4a's builder, on a path, with a `clock`
+    lines: str  # where an entry of its routes endpoint keeps the lines it draws
+    stations: str = "stops"  # the table its stops endpoint serves
     decoration: Decoration | None = None  # PATH and the ferry have none
 
 
@@ -62,6 +66,7 @@ def _railroad(system: str) -> PublicArchive:
         cache=lambda: railroad_static.RAILROAD_STATIC_ZIPS[system],
         gate=lambda zf: railroad_static.validate_railroad_publication(zf),
         build=lambda path, **more: railroad_static.build_railroad_generation(system, path, **more),
+        lines="polylines",
         decoration=Decoration(
             "stop_times.txt",
             gate=lambda zf: railroad_static.validate_railroad_stop_times(zf),
@@ -78,6 +83,8 @@ _ENTRIES = (
         cache=lambda: static_data.SUBWAY_GTFS_ZIP,
         gate=lambda zf: static_data.validate_subway_archive(zf),
         build=lambda path, **more: static_data.build_subway_generation(path, **more),
+        lines="polylines",
+        stations="stations",
         decoration=Decoration(
             "shapes.txt",
             gate=lambda zf: static_data.validate_subway_geometry(zf),
@@ -92,6 +99,7 @@ _ENTRIES = (
         cache=lambda: path_static.PATH_STATIC_ZIP,
         gate=lambda zf: path_static.validate_path_publication(zf),
         build=lambda path, **more: path_static.build_path_generation(path, **more),
+        lines="shape",
     ),
     PublicArchive(
         key=FERRY,
@@ -100,6 +108,7 @@ _ENTRIES = (
         cache=lambda: ferry_static.FERRY_STATIC_ZIP,
         gate=lambda zf: ferry_static.validate_ferry_publication(zf),
         build=lambda path, **more: ferry_static.build_ferry_generation(path, **more),
+        lines="shape",
     ),
 )
 # In static_generations.ARCHIVES' order, which is the order checks due together run in.
@@ -143,10 +152,106 @@ def refuse_the_stage(
     return frozenset()
 
 
-def refuse_the_build(archive: PublicArchive, candidate: Generation, failed: frozenset[str]) -> None:
-    """The refusals a refresh makes of what the builder returned (item 62), as
-    StaticValidationError: a candidate that serves no station, and 5.1's item 39, a lenient
-    loader's empty table. `failed` is refuse_the_stage's.
+def _holds_something(value: object) -> bool:
+    """Whether a value gives a reader anything: not None, an empty string, list or mapping, or a
+    number that is not finite, which no map places and which is served as null. 0 is something,
+    and so is False. (By comparison, which nan fails as inf does, and not by a call of math's:
+    2026-09-05's F09 counts those, for a check this is not. A row whose coordinate is nan is
+    still loaded and served.)"""
+    if isinstance(value, (str, list, dict)):
+        return bool(value)
+    if isinstance(value, float):
+        return abs(value) < float("inf")
+    return value is not None
+
+
+def _entries(table: dict | list) -> Collection:
+    return table.values() if isinstance(table, dict) else table
+
+
+def _draws(line: list) -> bool:
+    return len(line) >= 2 and all(_holds_something(at) for point in line for at in point)
+
+
+def served(archive: PublicArchive, generation: Generation) -> dict[str, int]:
+    """What `generation` gives a reader, counted (item 75), by the name a refusal says it by.
+
+    EVERY TABLE OF ITS TYPE, read from the type, so that one added later is counted too: the
+    entries that hold something. EVERY ATTRIBUTE OF ITS RECORDS, read from the records for the
+    same reason, as `stops.name`: the entries that have one, since a publication can keep every
+    station and lose each one's name.
+
+    AND WHAT TWO TABLES GIVE TOGETHER, or one that an entry's being there does not say. The
+    stations served that have a route, looked up as the stops endpoint looks them up: an index
+    whose every key is some other id gives a rider what an empty one does. The entries of the
+    routes endpoint that draw a line, two points or more and every coordinate a number. The
+    ferry's trips whose route is on record, the join feeds.ferry makes for every boat and every
+    departure. The subway's stations that share a transfer complex: every station has one, its
+    own where it shares none."""
+    tables = {
+        field.name: getattr(generation, field.name)
+        for field in fields(generation)
+        if field.name != "identity"
+    }
+    counts = {name: sum(map(_holds_something, _entries(t))) for name, t in tables.items()}
+    for name, table in tables.items():
+        held = Counter(
+            key
+            for record in _entries(table)
+            if isinstance(record, dict)
+            for key, value in record.items()
+            if _holds_something(value)
+        )
+        counts.update({f"{name}.{key}": count for key, count in held.items()})
+    stations = tables[archive.stations]
+    counts["stations with a route"] = sum(
+        bool(generation.station_routes.get(station)) for station in stations
+    )
+    counts["lines drawn"] = sum(
+        any(map(_draws, route.get(archive.lines) or ())) for route in generation.routes
+    )
+    if isinstance(generation, FerryGeneration):
+        counts["trips with a route on record"] = sum(
+            trip.get("route_id") in generation.route_records for trip in generation.trips.values()
+        )
+    if isinstance(generation, SubwayGeneration):
+        complexes = [generation.station_complexes.get(station) for station in stations]
+        sizes = Counter(complexes)
+        counts["stations sharing a complex"] = sum(
+            of is not None and sizes[of] > 1 for of in complexes
+        )
+    return counts
+
+
+def refuse_a_loss(archive: PublicArchive, candidate: Generation, live: Generation) -> None:
+    """NOTHING `served` COUNTS GOES FROM SOMETHING TO NOTHING in a refresh (item 75): where the
+    live generation has some of it and the candidate none, the candidate is refused, by the
+    names of what would go. (A table that would go is named without its attributes.)
+
+    Assigned, it would take that away within the hour, where a start alone could before Step
+    4b, and every later check would read it `unchanged`. WHERE THE LIVE ONE HAS NONE EITHER
+    nothing is lost, so a publication no better is taken for whatever else it changed: the
+    two-mode rule, read off what is served.
+
+    ABOUT LOSS, AND NEVER ABOUT WHETHER WHAT IS THERE IS RIGHT: every station at 0, 0 is taken,
+    and names exchanged between stations, and a table cut to half. No count of those goes to
+    zero, and nothing held here can say which of two publications is right."""
+    left = served(archive, candidate)
+    gone = [what for what, count in served(archive, live).items() if count and not left.get(what)]
+    if gone:
+        named = [what for what in gone if "." not in what or what.partition(".")[0] not in gone]
+        raise StaticValidationError(
+            f"the build has none of these, and the schedule serving has: {', '.join(named)}"
+        )
+
+
+def refuse_the_build(
+    archive: PublicArchive, candidate: Generation, failed: frozenset[str], live: Generation
+) -> None:
+    """The refusals a refresh makes of what the builder returned (items 62 and 75), as
+    StaticValidationError: a candidate that serves no station; 5.1's item 39, a lenient
+    loader's empty table; and one that would take from riders all of something the live
+    generation serves (refuse_a_loss), whatever `failed`, refuse_the_stage's, let through.
 
     Some loaders answer a fault with an empty table and a log line: the subway's stations and
     its lines, and a railroad's read of stop_times.txt. Behind the gates that is right at a
@@ -164,3 +269,4 @@ def refuse_the_build(archive: PublicArchive, candidate: Generation, failed: froz
                 f"the build made nothing of a {archive.decoration.member} its gate passed",
                 member=archive.decoration.member,
             )
+    refuse_a_loss(archive, candidate, live)

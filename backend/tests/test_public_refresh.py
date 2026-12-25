@@ -1,5 +1,5 @@
 """One check of the subway's, a railroad's, PATH's or the ferry's archive (Release 2, Step 4b;
-the design's 3.2 and 3.3, "Open at the build" items 60 to 62): each way it can end, what it
+the design's 3.2 and 3.3, "Open at the build" items 60 to 62 and 75): each way it can end, what it
 sends, and what it refuses.
 
 The checks are the worker's own (RefreshWorker.check_public) over the real transfer, the real
@@ -9,8 +9,10 @@ the code under test (test_static_builders.KNOWN).
 """
 
 import asyncio
+import dataclasses
 import io
 import logging
+import math
 import threading
 import zipfile
 
@@ -22,13 +24,17 @@ from test_static_builders import (
     CACHES,
     KNOWN,
     ONE,
+    ROUTES,
     SHAPES,
     STOP_TIMES,
+    TABLES,
     _table,
     _tables,
     caches,  # noqa: F401
 )
 
+import ferry_static
+import path_static
 import public_archives
 import railroad_static
 import static_data
@@ -633,6 +639,540 @@ async def test_a_cold_start_promotes_what_a_refresh_refuses(caches, monkeypatch)
     assert generation.stations and generation.routes == []
     assert generation.identity.trailing_bytes == 5
     assert list(generation.identity.degraded_members) == ["shapes.txt"]
+
+
+# ---------------------------------------------------------------------------
+# Nothing a reader is served goes from something to nothing (item 75)
+# ---------------------------------------------------------------------------
+
+
+def only_its_header(archive: str, table: str, edition: str) -> str:
+    return TABLES[archive](edition)[table].splitlines()[0] + "\n"
+
+
+def matching_nothing(archive: str, table: str, column: str, edition: str) -> str:
+    """The table with every row kept and every id of one column another. The dash matters for
+    the subway alone, whose shape ids name their route themselves: "none-1..N03R" names none,
+    where "none1..N03R" would be a line of the route none1."""
+    head, *rows = TABLES[archive](edition)[table].splitlines()
+    at = head.split(",").index(column)
+    cells = [row.split(",") for row in rows]
+    return _table(head, *(",".join((*c[:at], f"none-{c[at]}", *c[at + 1 :])) for c in cells))
+
+
+# Six ways a publication can lose a layer: the table each damages, and how.
+DAMAGE = {
+    "shapes.txt cut": ("shapes", None),
+    "trips.txt cut": ("trips", None),
+    "stop_times.txt cut": ("stop_times", None),
+    "its shape ids": ("shapes", "shape_id"),
+    "its calls' trip ids": ("stop_times", "trip_id"),
+    "its calls' stop ids": ("stop_times", "stop_id"),
+}
+
+
+def damaged(archive: str, damage: str, edition: str = "two") -> bytes:
+    table, column = DAMAGE[damage]
+    text = (
+        only_its_header(archive, table, edition)
+        if column is None
+        else matching_nothing(archive, table, column, edition)
+    )
+    return body(archive, edition, **{table: text})
+
+
+def lost(*what: str) -> str:
+    return f"the build has none of these, and the schedule serving has: {', '.join(what)}"
+
+
+NO_LINES = lost("routes", "lines drawn")
+LINE_NAMES = ("routes.name", "routes.color", "routes.text_color")
+NO_INDEX = "stop_times.txt yielded no usable routes-per-station index"
+RAILROAD = {
+    "shapes.txt cut": NO_LINES,
+    "trips.txt cut": NO_INDEX,
+    "stop_times.txt cut": "stop_times.txt yielded no usable stop times",
+    "its shape ids": NO_LINES,
+    "its calls' trip ids": NO_INDEX,
+    "its calls' stop ids": lost("stations with a route"),
+}
+# What refuses each of the thirty: a gate, by its first words, or what would go, whole.
+REFUSED_FOR = {
+    "subway": {
+        "shapes.txt cut": "shapes.txt yielded no usable drawable route shapes",
+        "trips.txt cut": "trips.txt yielded no usable trips",
+        "stop_times.txt cut": "stop_times.txt yielded no usable stop times",
+        "its shape ids": "shapes.txt yielded no usable drawable route shapes",
+        "its calls' trip ids": "stop_times.txt yielded no usable call of a trip",
+        "its calls' stop ids": "stop_times.txt yielded no usable call of a trip",
+    },
+    "railroad_LIRR": RAILROAD,
+    "railroad_MNR": RAILROAD,
+    "path": {
+        "shapes.txt cut": NO_LINES,
+        "trips.txt cut": lost(
+            "routes", "station_order", "station_routes", "stations with a route", "lines drawn"
+        ),
+        "stop_times.txt cut": lost("station_order", "station_routes", "stations with a route"),
+        "its shape ids": NO_LINES,
+        "its calls' trip ids": lost("station_order", "station_routes", "stations with a route"),
+        # The index keeps its entries, each of a station nobody serves.
+        "its calls' stop ids": lost("station_order", "stations with a route"),
+    },
+    "ferry": {
+        "shapes.txt cut": NO_LINES,
+        "trips.txt cut": lost(
+            "routes",
+            "station_routes",
+            "trips",
+            "stations with a route",
+            "lines drawn",
+            "trips with a route on record",
+        ),
+        "stop_times.txt cut": lost("station_routes", "stations with a route"),
+        "its shape ids": NO_LINES,
+        "its calls' trip ids": lost("station_routes", "stations with a route"),
+        "its calls' stop ids": lost("stations with a route"),
+    },
+}
+THIRTY = [(archive, damage) for archive in ARCHIVES for damage in DAMAGE]
+# Promoted until item 75, and by a cold start still.
+EIGHTEEN = [
+    (archive, damage)
+    for archive, damage in THIRTY
+    if REFUSED_FOR[archive][damage].startswith("the build has none")
+]
+
+
+async def refused_and_untouched(process: Process, archive: str, served: bytes, why: str) -> None:
+    """One check of a publisher serving this: refused, for this, with nothing moved by it."""
+    live = process.held(archive)
+    process.publishers.serve(archive, served, etag='"damaged"', last_modified=THURSDAY)
+    assert await process.check(archive) == "refused"
+    record = process.record(archive)
+    assert record.last_refresh_error.startswith(f"invalid archive: {why}")
+    if why.startswith("the build has none"):
+        assert record.last_refresh_error == f"invalid archive: {why}"
+    assert record.last_check_body_bytes == len(served)
+    assert record.next_check_at == process.clock.now + 3600
+    untouched(process, archive, live)
+    download = static_shared.archive_status()[archive]
+    assert download["last_download_error"] == record.last_refresh_error
+    assert download["failed_downloads"] == record.consecutive_failures == 1
+    # And the next request carries what was held before it.
+    await process.check(archive)
+    assert process.carried(archive) == [(f'"{archive}-one"', WEDNESDAY)] * 2
+
+
+@pytest.mark.parametrize("archive,damage", THIRTY)
+async def test_a_publication_that_would_take_a_layer_from_riders_is_refused(
+    archive, damage, process
+):
+    """Each of the five, each of the six ways. A cold start would load most of these, as it
+    always has; until item 75 a refresh took eighteen of them, so a map that drew its lines
+    stopped drawing them within the hour, with nothing on /healthz."""
+    await refused_and_untouched(
+        process, archive, damaged(archive, damage), REFUSED_FOR[archive][damage]
+    )
+
+
+def test_eighteen_of_the_thirty_are_item_75s():
+    """All of PATH's, all of the ferry's, and three of each railroad's."""
+    counted = {archive: [a for a, _ in EIGHTEEN].count(archive) for archive in ARCHIVES}
+    assert counted == {
+        "subway": 0,
+        "railroad_LIRR": 3,
+        "railroad_MNR": 3,
+        "path": 6,
+        "ferry": 6,
+    }
+
+
+@pytest.mark.parametrize("table", ["routes", "trips"])
+async def test_ferry_trips_that_name_no_route_on_record_are_refused(table, process):
+    """The feed's trips carry no route, so this join is every boat's and every departure's:
+    without it each is served uncoloured, under no route's name. Every table keeps its rows. (The
+    lines are joined to the same records, and lose their names and colours with it.)"""
+    served = body("ferry", "two", **{table: matching_nothing("ferry", table, "route_id", "two")})
+    why = lost(*LINE_NAMES, "trips with a route on record")
+    await refused_and_untouched(process, "ferry", served, why)
+
+
+def hold(process: Process, archive: str, served: bytes) -> None:
+    """What a cold start holds of these bytes."""
+    path = CACHES[archive]()
+    path.write_bytes(served)
+    process.assign_cold(public_archives.PUBLIC[archive].build(path))
+    process.built.clear()
+
+
+@pytest.mark.parametrize("archive,damage", EIGHTEEN)
+async def test_a_publication_no_worse_than_what_serves_is_promoted(archive, damage, process):
+    """The same loss, already the live generation's: a cold start loaded it so. Nothing more
+    goes, and what else the publisher changed is gained."""
+    hold(process, archive, damaged(archive, damage, "one"))
+    process.publishers.serve(archive, damaged(archive, damage), etag='"two"')
+    assert await process.check(archive) == "promoted"
+    names = {stop["name"] for stop in process.held(archive).stops.values()}
+    assert any("two" in name for name in names)
+
+
+@pytest.mark.parametrize("archive", ["path", "ferry"])
+async def test_a_mended_publication_is_promoted_after_a_refused_one(archive, process):
+    """The publisher takes the damage back with its next upload, and nothing about the refusal
+    is remembered against it."""
+    process.publishers.serve(archive, damaged(archive, "trips.txt cut"), etag='"damaged"')
+    assert await process.check(archive) == "refused"
+    process.publishers.serve(archive, body(archive, "two"), etag='"mended"')
+    assert await process.check(archive) == "promoted"
+    assert process.held(archive).identity.sha256 == KNOWN[archive, "two"].sha256
+    record = process.record(archive)
+    assert (record.last_refresh_error, record.consecutive_failures) == (None, 0)
+
+
+async def test_a_loss_counts_whatever_the_stages_gate_let_through(process):
+    """The stage's gate lets a failing member by where the live generation is already without
+    it. That says nothing of the rest: this one has no index of routes and has its lines, which
+    go on being kept."""
+    hold(process, "railroad_LIRR", body("railroad_LIRR", stop_times=_table(STOP_TIMES)))
+    live = process.held("railroad_LIRR")
+    assert list(live.identity.degraded_members) == ["stop_times.txt"] and live.routes
+    served = body("railroad_LIRR", "two", stop_times=_table(STOP_TIMES), shapes=_table(SHAPES))
+    process.publishers.serve("railroad_LIRR", served, etag='"two"')
+    assert await process.check("railroad_LIRR") == "refused"
+    assert process.record("railroad_LIRR").last_refresh_error == f"invalid archive: {NO_LINES}"
+    assert process.held("railroad_LIRR") is live
+
+
+# A loss that leaves every row in its place: what it does to edition two's tables, for the
+# archives it can be done to, and what would go. The rider's end of each is the comment.
+def with_column(archive: str, table: str, column: str, value: str, edition: str) -> str:
+    head, *rows = TABLES[archive](edition)[table].splitlines()
+    at = head.split(",").index(column)
+    cells = [row.split(",") for row in rows]
+    return _table(head, *(",".join((*c[:at], value, *c[at + 1 :])) for c in cells))
+
+
+def renamed_column(archive: str, table: str, column: str, edition: str) -> str:
+    return TABLES[archive](edition)[table].replace(column, f"no_{column}", 1)
+
+
+def every(*what: str) -> dict[str, tuple[str, ...]]:
+    """The same of each archive's stops, and of the subway's stations beside them."""
+    both = (*(f"stops.{w}" for w in what), *(f"stations.{w}" for w in what))
+    return {archive: both if archive == "subway" else both[: len(what)] for archive in ARCHIVES}
+
+
+ROUTED = ("railroad_LIRR", "railroad_MNR", "path")
+EMPTY_IN_PLACE = {
+    # No marker and no board has a name.
+    "stop_name's column renamed": (
+        lambda a, e: {"stops": renamed_column(a, "stops", "stop_name", e)},
+        every("name"),
+    ),
+    # No marker can be placed: each is served at null.
+    "every latitude nan": (
+        lambda a, e: {"stops": with_column(a, "stops", "stop_lat", "nan", e)},
+        every("lat"),
+    ),
+    # No line can be drawn, for the same reason; the subway's gate counts two points of nan.
+    "every shape point's latitude nan": (
+        lambda a, e: {"shapes": with_column(a, "shapes", "shape_pt_lat", "nan", e)},
+        {archive: ("lines drawn",) for archive in ARCHIVES},
+    ),
+    # Every line is drawn, unnamed and in one colour.
+    "its routes' ids": (
+        lambda a, e: {"routes": matching_nothing(a, "routes", "route_id", e)},
+        dict.fromkeys(ROUTED, LINE_NAMES),
+    ),
+    # No interchange is one: Times Square is five stations apart.
+    "its transfers' stations": (
+        lambda a, e: {"transfers": _table("from_stop_id,to_stop_id,transfer_type", "X1,X2,2")},
+        {"subway": ("stations sharing a complex",)},
+    ),
+}
+NINETEEN = [(archive, how) for how, (_, whose) in EMPTY_IN_PLACE.items() for archive in whose]
+# And the same losses made another way.
+ALSO_EMPTY = {
+    "every longitude inf": (
+        lambda a, e: {"stops": with_column(a, "stops", "stop_lon", "inf", e)},
+        every("lon"),
+    ),
+    "every station's name blank": (
+        lambda a, e: {"stops": with_column(a, "stops", "stop_name", "", e)},
+        every("name"),
+    ),
+    "every route's name and colours blank": (
+        lambda a, e: {"routes": _table(ROUTES, *(f"{r},,,," for r in route_ids(a, e)))},
+        {
+            **dict.fromkeys(ROUTED, LINE_NAMES),
+            "ferry": (
+                *LINE_NAMES,
+                *(f"route_records.{k}" for k in ("long_name", "short_name", "color", "text_color")),
+            ),
+        },
+    ),
+}
+IN_PLACE = {**EMPTY_IN_PLACE, **ALSO_EMPTY}
+EVERY_IN_PLACE = [(archive, how) for how, (_, whose) in IN_PLACE.items() for archive in whose]
+
+
+def route_ids(archive: str, edition: str) -> list[str]:
+    return [row.split(",")[0] for row in TABLES[archive](edition)["routes"].splitlines()[1:]]
+
+
+def emptied_in_place(archive: str, how: str, edition: str = "two") -> bytes:
+    # agency.txt says which edition, where the only names that did are the ones now blank.
+    more = {"agency": _table("agency_id,agency_name", f"1,{edition}")}
+    return body(archive, edition, **IN_PLACE[how][0](archive, edition), **more)
+
+
+def test_they_are_the_nineteen_that_were_promoted_with_every_row_kept():
+    assert len(NINETEEN) == 19
+    for archive, how in EVERY_IN_PLACE:
+        for name, text in IN_PLACE[how][0](archive, "two").items():
+            if name != "transfers":  # one row of one, joined to nothing
+                assert len(text.splitlines()) == len(TABLES[archive]("two")[name].splitlines())
+
+
+@pytest.mark.parametrize("archive,how", EVERY_IN_PLACE)
+async def test_a_publication_that_empties_what_its_rows_say_is_refused(archive, how, process):
+    """No gate refuses one, and until item 75 was widened neither did a refresh: every table
+    has its entries, and what a rider reads off each is gone."""
+    why = lost(*IN_PLACE[how][1][archive])
+    await refused_and_untouched(process, archive, emptied_in_place(archive, how), why)
+
+
+@pytest.mark.parametrize("archive,how", EVERY_IN_PLACE)
+async def test_one_no_emptier_than_what_serves_is_promoted(archive, how, process):
+    hold(process, archive, emptied_in_place(archive, how, "one"))
+    live = process.held(archive)
+    process.publishers.serve(archive, emptied_in_place(archive, how), etag='"two"')
+    assert await process.check(archive) == "promoted"
+    assert process.held(archive) is not live
+
+
+async def test_one_mended_is_promoted_after_it_was_refused(process):
+    process.publishers.serve("subway", emptied_in_place("subway", "every latitude nan"))
+    assert await process.check("subway") == "refused"
+    process.publishers.serve("subway", body("subway", "two"), etag='"mended"')
+    assert await process.check("subway") == "promoted"
+    assert process.record("subway").consecutive_failures == 0
+
+
+@pytest.mark.parametrize("archive", ARCHIVES)
+async def test_a_value_that_is_there_and_wrong_is_taken(archive, process):
+    """Where the rule ends. Every station at 0, 0 is a loss to a rider and no count goes to
+    zero for it: nothing this process holds can say which of two publications is right."""
+    head, *rows = with_column(archive, "stops", "stop_lat", "0", "two").splitlines()
+    at = head.split(",").index("stop_lon")
+    cells = [row.split(",") for row in rows]
+    stops = _table(head, *(",".join((*c[:at], "0", *c[at + 1 :])) for c in cells))
+    process.publishers.serve(archive, body(archive, "two", stops=stops), etag='"0"')
+    assert await process.check(archive) == "promoted"
+    assert {(s["lat"], s["lon"]) for s in process.held(archive).stops.values()} == {(0.0, 0.0)}
+
+
+# The measures alone. Each archive's type, and every table it holds.
+def tables_of(generation) -> list[str]:
+    return [field.name for field in dataclasses.fields(generation) if field.name != "identity"]
+
+
+EVERY_TABLE = [
+    (archive, table)
+    for archive, kind in {
+        "subway": static_data.SubwayGeneration,
+        "railroad_LIRR": railroad_static.RailroadGeneration,
+        "railroad_MNR": railroad_static.RailroadGeneration,
+        "path": path_static.PathGeneration,
+        "ferry": ferry_static.FerryGeneration,
+    }.items()
+    for table in tables_of(kind)
+]
+
+
+def names_what_goes(archive: str, candidate, live) -> list[str]:
+    """What refuse_a_loss says would go, [] where it refuses nothing."""
+    try:
+        public_archives.refuse_a_loss(public_archives.PUBLIC[archive], candidate, live)
+    except static_shared.StaticValidationError as exc:
+        said = str(exc)
+        assert said.startswith(lost(""))
+        return said.removeprefix(lost("")).split(", ")
+    return []
+
+
+@pytest.mark.parametrize(
+    "value,something",
+    [
+        *((nothing, False) for nothing in (None, "", [], {}, math.nan, math.inf, -math.inf)),
+        *((held, True) for held in (0, 0.0, -73.9, False, True, "0", [None], {"name": None})),
+    ],
+    ids=repr,
+)
+def test_what_holds_something(value, something):
+    """0 is a coordinate and False an answer. A container is judged by its being empty alone:
+    what is in a record is measured attribute by attribute."""
+    assert public_archives._holds_something(value) is something
+
+
+@pytest.mark.parametrize("archive", ARCHIVES)
+def test_every_attribute_of_every_record_is_measured(archive, process):
+    """Driven by the records' own keys, so an attribute a later step gives a record is asked for
+    here as it is counted there."""
+    live = process.held(archive)
+    asked = []
+    for table in tables_of(live):
+        held = getattr(live, table)
+        records = held.values() if isinstance(held, dict) else held
+        for key in {key: None for record in records if isinstance(record, dict) for key in record}:
+            blank = [{**record, key: None} for record in records]
+            blanked = dict(zip(held, blank)) if isinstance(held, dict) else blank
+            candidate = dataclasses.replace(live, **{table: blanked})
+            assert f"{table}.{key}" in names_what_goes(archive, candidate, live), (table, key)
+            assert names_what_goes(archive, candidate, candidate) == []
+            assert names_what_goes(archive, live, candidate) == []
+            asked.append(f"{table}.{key}")
+            # One record that has it, the last, is enough.
+            full = getattr(thickened(live), table)
+            rows = list(full.values()) if isinstance(full, dict) else full
+            few = 2 if table == "stations" else 1  # a complex is of two, whatever they are called
+            left = [*({**row, key: None} for row in rows[:-few]), *rows[-few:]]
+            most = dict(zip(full, left)) if isinstance(full, dict) else left
+            thinned = dataclasses.replace(thickened(live), **{table: most})
+            assert names_what_goes(archive, thinned, thickened(live)) == [], (table, key)
+    assert {"stops.name", "stops.lat", "stops.lon"} <= set(asked) and len(asked) >= 8, asked
+
+
+def test_an_attribute_only_some_records_carry_is_one_that_can_go(process):
+    """And one the candidate's records do not carry at all is one they do not hold."""
+    one = process.held("path")
+    first, *others = one.stops
+    live = dataclasses.replace(one, stops={**one.stops, first: {**one.stops[first], "code": "NWK"}})
+    assert others and names_what_goes("path", one, live) == ["stops.code"]
+    assert names_what_goes("path", live, one) == []
+
+
+@pytest.mark.parametrize("archive,table", EVERY_TABLE)
+def test_every_table_of_every_type_is_measured(archive, table, process):
+    """Driven by the types' own fields, so a table a later step adds is asked for here as it is
+    counted there; and it has to have an entry in edition one, or this says nothing of it. A
+    table that goes is named without its attributes, which go with it."""
+    live = process.held(archive)
+    assert len(getattr(live, table)) > 0, f"edition one gives {archive} no {table}"
+    emptied = dataclasses.replace(live, **{table: type(getattr(live, table))()})
+    named = names_what_goes(archive, emptied, live)
+    assert table in named and not any(what.startswith(f"{table}.") for what in named)
+    assert names_what_goes(archive, emptied, emptied) == []
+    assert names_what_goes(archive, live, live) == []
+    # A generation that lacks it is no reason to refuse one that has it.
+    assert names_what_goes(archive, live, emptied) == []
+
+
+def test_a_table_added_to_a_type_later_is_measured_too(process):
+    live = process.held("path")
+    later = dataclasses.make_dataclass(
+        "Later", [("platforms", dict)], bases=(path_static.PathGeneration,), frozen=True
+    )
+    tables = {name: getattr(live, name) for name in ("identity", *tables_of(live))}
+    with_it, without_it = (later(**tables, platforms=held) for held in ({"26733": "1"}, {}))
+    assert names_what_goes("path", without_it, with_it) == ["platforms"]
+
+
+@pytest.mark.parametrize("archive", ARCHIVES)
+def test_an_index_of_stations_nobody_serves_is_none(archive, process):
+    """Counted by the stops endpoint's own lookup: the index has as many entries as before, or
+    the same stations with nothing against them, and every popup's list of routes is empty."""
+    live = process.held(archive)
+    for index, gone in (
+        ({f"none-{sid}": routes for sid, routes in live.station_routes.items()}, []),
+        ({sid: [] for sid in live.station_routes}, ["station_routes"]),
+    ):
+        candidate = dataclasses.replace(live, station_routes=index)
+        assert len(candidate.station_routes) == len(live.station_routes)
+        assert names_what_goes(archive, candidate, live) == [*gone, "stations with a route"]
+
+
+@pytest.mark.parametrize("archive", ARCHIVES)
+def test_an_entry_that_draws_nothing_is_no_line(archive, process):
+    """The routes endpoint serves an entry whose polylines are of one point, or of points that
+    are nowhere, or none at all. One that draws beside a stray point is a line, kept as one and
+    lost as one."""
+    live = process.held(archive)
+    key = "shape" if archive in ("path", "ferry") else "polylines"
+    (drawn,), point = live.routes[0][key], [[40.7, -73.9]]
+
+    def drawing(*lines):
+        return dataclasses.replace(live, routes=[{**live.routes[0], key: list(lines)}])
+
+    # A line with one coordinate that is no number is one the page cannot draw.
+    broken = [[*drawn[0]], [math.nan, drawn[1][1]]]
+    for nothing in (drawing(point), drawing(broken), drawing(point, broken)):
+        assert names_what_goes(archive, nothing, live) == ["lines drawn"]
+        assert names_what_goes(archive, nothing, drawing(point, drawn)) == ["lines drawn"]
+    assert names_what_goes(archive, drawing(), live) == [f"routes.{key}", "lines drawn"]
+    for something in (drawing(drawn, point), drawing(point, drawn)):
+        assert names_what_goes(archive, something, live) == []
+
+
+def test_a_subway_platform_is_not_a_station_with_a_route(process):
+    """Its stops endpoint serves the stations. Named by platform alone, the index gives the
+    markers and the boards nothing."""
+    live = process.held("subway")
+    by_platform = {f"{sid}N": routes for sid, routes in live.station_routes.items()}
+    assert set(by_platform) < set(live.stops)
+    candidate = dataclasses.replace(live, station_routes=by_platform)
+    assert names_what_goes("subway", candidate, live) == ["stations with a route"]
+
+
+def thickened(generation):
+    """The generation with two more entries like the first in every table, before its own, so
+    that each table, and each measure read across two of them, can lose most of what it has and
+    keep some."""
+
+    def more(table):
+        if isinstance(table, list):
+            return [*table[:1] * 2, *table]
+        first = next(iter(table.values()))
+        return {"more-0": first, "more-1": first, **table}
+
+    return dataclasses.replace(
+        generation, **{name: more(getattr(generation, name)) for name in tables_of(generation)}
+    )
+
+
+@pytest.mark.parametrize("archive,table", EVERY_TABLE)
+def test_a_layer_thinned_and_not_lost_is_not_refused(archive, table, process):
+    """Item 75 is about a total loss. One entry left of a table is a table left, and so with
+    its attributes, the stations that have a route, the lines drawn and the ferry's trips on
+    record."""
+    live = thickened(process.held(archive))
+    # Two for the subway's stations and their complexes: a complex is of two.
+    few = 2 if table in ("stations", "station_complexes") else 1
+    # The last of them and not the first, so that a count which stops at the first is caught.
+    held = getattr(live, table)
+    left = held[-few:] if isinstance(held, list) else dict(list(held.items())[-few:])
+    assert len(held) > len(left) == few
+    thinned = dataclasses.replace(live, **{table: left})
+    assert names_what_goes(archive, thinned, live) == []
+
+
+async def test_a_ferry_route_that_ends_is_taken(process):
+    """The publisher drops one of two routes, with its dock, its boat's trip and its line: a
+    smaller schedule and a true one."""
+    one = TABLES["ferry"]("one")
+    extra = {
+        "stops": "87,Rockaway one,40.59,-73.8,,,\n",
+        "routes": "RW,RW,Rockaway,B218AA,FFFFFF\n",
+        "trips": "RW,wk,r1,Rockaway,0,R1\n",
+        "stop_times": "r1,18,1\nr1,87,2\n",
+        "shapes": "R1,1,40.703,-74.005\nR1,2,40.59,-73.8\n",
+    }
+    hold(process, "ferry", body("ferry", **{name: one[name] + extra[name] for name in extra}))
+    assert set(process.held("ferry").route_records) == {"ER", "RW"}
+    process.publishers.serve("ferry", body("ferry", "two"), etag='"two"')
+    assert await process.check("ferry") == "promoted"
+    assert set(process.held("ferry").route_records) == {"ER"}
 
 
 # ---------------------------------------------------------------------------

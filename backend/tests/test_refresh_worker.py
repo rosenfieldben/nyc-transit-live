@@ -27,12 +27,14 @@ import main
 import models
 import njt_auth
 import njt_static
+import pollers
 import public_archives
 import railroad_static
 import static_generations
 import static_refresh
 import static_shared
 import warmups
+from conftest import configure_njt
 from feeds import njt as njt_feed
 from routes import status as status_routes
 
@@ -525,31 +527,39 @@ async def test_a_start_over_an_old_cache_takes_the_publishers_archive_at_once(st
     assert process.held("subway").identity.sha256 == KNOWN["subway", "two"].sha256
 
 
-async def test_nj_transits_start_over_a_cache_is_checked_after_the_first_decode(
-    njt_beside, monkeypatch
-):
-    """The one change to NJ Transit's path (item 65). The check due at once has no token to
-    borrow yet, so it is `deferred` until a decode, as any other is, and mints nothing."""
-    process = njt_beside
-    cache = njt_static.NJT_STATIC_ZIP
-    cache.write_bytes(njt_world.archive())
-    monkeypatch.setattr(njt_auth, "is_configured", lambda: True)
+async def njt_starts_over_a_cache(process: Process, monkeypatch) -> static_refresh.ArchiveRefresh:
+    """NJ Transit's own warmup over a usable cache, configured and sending nothing, with the
+    other five's checks out of the way. Returns the record of its refresh."""
+    njt_static.NJT_STATIC_ZIP.write_bytes(njt_world.archive())
+    configure_njt(monkeypatch)
     monkeypatch.setattr(warmups.time, "time", process.clock)
     process.app.state.njt_static_status = "loading"
-    day = njt_static.service_day
     process.clock.now = njt_world.TU_NOW
     monkeypatch.setattr(njt_static.time, "time", process.clock)
 
     async def no_request(url, form, timeout_s):
         raise AssertionError(f"a start over a cache sent {url}")
 
-    monkeypatch.setattr(njt_auth, "_httpx_post", no_request)
-    await asyncio.wait_for(warmups._warm_njt_static(process.app), 30)
+    with monkeypatch.context() as patched:
+        patched.setattr(njt_auth, "_httpx_post", no_request)
+        await asyncio.wait_for(warmups._warm_njt_static(process.app), 30)
     record = process.worker.njt
     assert process.app.state.static["njt"].identity.from_cache is True
     assert (record.last_check, record.last_check_trigger) == ("promoted", "cold-start")
     assert record.next_check_at == record.last_checked_at == njt_world.TU_NOW
+    for archive in ARCHIVES:
+        process.record(archive).next_check_at = None
+    return record
 
+
+async def test_nj_transits_start_over_a_cache_is_checked_once_there_is_a_token_to_borrow(
+    njt_beside, monkeypatch
+):
+    """The one change to NJ Transit's path (item 65). The check due at once has no token to
+    borrow yet, so it is `deferred` until there is one, as any other is, and mints nothing.
+    Here the trains poll's mint is the first."""
+    process = njt_beside
+    record = await njt_starts_over_a_cache(process, monkeypatch)
     lent, posts = [None], []
 
     async def fetch(token):
@@ -557,16 +567,98 @@ async def test_nj_transits_start_over_a_cache_is_checked_after_the_first_decode(
         return njt_world.archive()
 
     process.io.borrow, process.io.fetch = lambda: lent[0], fetch
-    for archive in ARCHIVES:
-        process.record(archive).next_check_at = None
     made = await run_until(process, njt_world.TU_NOW + 5)
     assert [m[1:] for m in made] == [("njt", "timer", "deferred")]
     lent[0] = njt_auth.BorrowedToken("tok-1", 1)  # the trains poll has decoded a body
     process.worker.note_njt_decode()
     made = await run_until(process, njt_world.TU_NOW + 5)
     assert [m[1:] for m in made] == [("njt", "timer", "unchanged")]
-    assert len(posts) == 1 and day(process.clock.now)
+    assert len(posts) == 1
     assert record.next_check_at == njt_world.TU_NOW + 5 + 6 * HOUR
+
+
+class NjTransit:
+    """NJ Transit as the token door meets it: a mint, no active alert, and getGTFS."""
+
+    def __init__(self, archive: bytes) -> None:
+        self.archive = archive
+        self.posts: list[tuple[str, str | None]] = []
+
+    async def __call__(self, url, form, timeout_s):
+        name = {
+            njt_auth.NJT_TOKEN_URL: "getToken",
+            njt_static.NJT_STATIC_URL: "getGTFS",
+        }.get(url, "getAlerts")
+        self.posts.append((name, form.get("token")))
+        body = {"getToken": b'{"UserToken": "tok-1"}', "getGTFS": self.archive}.get(name, b"")
+        return 200, body
+
+
+async def the_alerts_poll_mints(process: Process, monkeypatch, njt: NjTransit) -> None:
+    """One alerts poll of this app's, which posts through njt_auth.njt_post as the trains poll
+    does and so mints where the cache is cold. The other feeds' requests are refused here."""
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    monkeypatch.setattr(njt_auth, "_httpx_post", njt)
+
+    def refused(request):
+        return httpx.Response(503, request=request)
+
+    process.app.state.alerts_cache = main._fresh_alerts_entry()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refused)) as client:
+        await pollers._refresh_alerts(process.app, client)
+    assert njt.posts == [("getToken", None), ("getAlerts", "tok-1")]
+
+
+@pytest.mark.parametrize("lent", ["before the worker looks", "after it was deferred"])
+async def test_a_token_the_alerts_poll_minted_starts_it_before_any_decode(
+    lent, njt_beside, monkeypatch
+):
+    """WHAT IT WAITS FOR IS A TOKEN, NOT A DECODE (item 65, amended). The trains poll is not the
+    only one that mints: the alerts poll posts through the same door, and the refresh borrows
+    whatever token the pollers are being served. So a check due at once can run with no trains
+    decoded in this process: at the worker's first look, or, deferred there, at its next, which
+    a lent token does not itself bring on."""
+    process = njt_beside
+    record = await njt_starts_over_a_cache(process, monkeypatch)
+    njt = NjTransit(njt_world.archive())
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    if lent == "after it was deferred":
+        made = await run_until(process, njt_world.TU_NOW)
+        assert [m[1:] for m in made] == [("njt", "timer", "deferred")]
+        assert process.worker.next_check() is None, "nothing to borrow, so nothing to make"
+        process.worker._wake.clear()
+    await the_alerts_poll_mints(process, monkeypatch, njt)
+    assert getattr(process.app.state, "njt_trip_update_body", None) is None, "no trains decoded"
+    if lent == "after it was deferred":
+        assert not process.worker._wake.is_set(), "the alerts poll wakes no worker"
+    made = await run_until(process, njt_world.TU_NOW)
+    assert [m[1:] for m in made] == [("njt", "timer", "unchanged")]
+    assert njt.posts[2:] == [("getGTFS", "tok-1")], "posted once, on that token, and no mint"
+    assert record.next_check_at == njt_world.TU_NOW + 6 * HOUR
+
+
+async def test_a_changed_publication_met_before_any_decode_is_held_back(njt_beside, monkeypatch):
+    """What that costs where NJ Transit has republished since the cache was written: the check
+    has no trains to judge the new publication by, so it is held back, unjudged, and the hold's
+    own rung looks again, by when the trains poll has decoded."""
+    process = njt_beside
+    record = await njt_starts_over_a_cache(process, monkeypatch)
+    held = process.app.state.static["njt"]
+    njt = NjTransit(njt_world.archive(njt_world.retitled()))
+    await the_alerts_poll_mints(process, monkeypatch, njt)
+    made = await run_until(process, njt_world.TU_NOW)
+    assert [m[1:] for m in made] == [("njt", "timer", "held_back")]
+    assert process.app.state.static["njt"] is held
+    assert record.held_back_since == record.held_unjudged_since == njt_world.TU_NOW
+    assert record.interlock_counts == {"trip_updates": None, "live": None, "candidate": None}
+    assert njt.posts[2:] == [("getGTFS", "tok-1")]
+
+    rung = record.next_check_at
+    assert njt_world.TU_NOW < rung < njt_world.TU_NOW + 6 * HOUR
+    process.app.state.njt_trip_update_body = njt_feed.TripUpdateBody(njt_world.TU, njt_world.TU_NOW)
+    process.io.max_body_age_s = rung - njt_world.TU_NOW + 60
+    made = await run_until(process, rung)
+    assert [m[1:] for m in made] == [("njt", "timer", "promoted")]
 
 
 async def test_nj_transits_cold_start_with_no_cache_waits_its_six_hours(njt_beside):

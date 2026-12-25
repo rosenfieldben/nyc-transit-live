@@ -1,5 +1,6 @@
 """The reader rule and the live-state rule for the subway, the railroads, PATH and the ferry
-(Release 2, Step 4a; docs/design/static-refresh.md 3.1, "Open at the build" items 50 and 51).
+(Release 2, Step 4a; docs/design/static-refresh.md 3.1, "Open at the build" items 50 and 51,
+and 70 and 76).
 
 Two editions of each archive with the same ids and different names, coordinates, stop orders
 and route names, the second assigned while a poll is held at its request or between two polls.
@@ -655,7 +656,7 @@ async def test_a_railroad_whose_rows_the_cap_took_is_named_from_the_live_generat
 
 
 # ---------------------------------------------------------------------------
-# A board for a station the rows' generation does not name (item 70)
+# A board for a station the rows' generation does not name (items 70 and 76)
 # ---------------------------------------------------------------------------
 
 
@@ -706,6 +707,150 @@ async def test_a_station_both_generations_name_is_answered_from_the_rows(stage, 
     await stage.poll(FAMILY[archive], 120, failing=tuple(URLS))
     stage.assign("two", archive)
     assert await board(archive) == (named(archive, "one"), {})
+
+
+# The two stations each trip below calls at: the first of BOARDS' archive, which every edition
+# names alike, and the second by its new id.
+FIRST_STATION = {"subway": "103", LIRR: "8", MNR: "8", "path": "26733", "ferry": "18"}
+
+
+def calls_at_the_new_id(first: int, second: int) -> dict[str, list]:
+    """Every feed's one trip, calling at its archive's first station and then at the id only the
+    renumbered edition names: a feed that moved to the new ids before the schedule here did."""
+    return {
+        "1-7+S": [under_way("s1", "1", ("103N", first), ("109N", second))],
+        "LIRR": [_update("t1", "5", ("8", first), ("13", second), direction=1)],
+        "MNR": [_update("t1", "5", ("8", first), ("13", second), direction=1)],
+        "PATH": [
+            _update("h1", "862", ("26733", first), direction=1),
+            _update("h2", "862", ("26799", second), direction=1),
+        ],
+        "boats": [_vehicle("f1", "", 40.71, -73.99)],
+        "docks": [_update("f1", "", ("18", first), ("21", second))],
+    }
+
+
+# Every request of a poll refused, the subway's six quiet groups' too: nothing decodes, so the
+# rows held and the generation they are recorded under stay.
+WHOLE = (*URLS, "a subway group this module leaves quiet")
+
+
+async def served_at(archive: str, station: str) -> tuple[str, dict[str, list[float]], dict]:
+    """(name, {bucket: seconds after NOW of each row}, the whole answer) of a station's board."""
+    answer = await get(board_of(archive, station))
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    name = body["station_name"] if archive == "subway" else body["stop_name"]
+    buckets = body["routes"] if archive == "ferry" else body["directions"]
+    rows = {b: [row["arrival"] - NOW for row in held] for b, held in buckets.items() if held}
+    return name, rows, body
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_a_new_ids_board_serves_no_row_decoded_under_the_old_schedule(stage, archive):
+    """Item 76, for a feed that names the new id before the schedule here does. The ferry's
+    decoder keeps such a call, under the route the OLD schedule gives its boat, so the new dock
+    was served with the East River's boat until a poll decoded under the new schedule, which
+    says the boat is South Brooklyn's: through every failed poll, for as long as they lasted."""
+    _, new = RENUMBERED[archive]
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **calls_at_the_new_id(300, 600))
+    one = stage.rows(archive)
+    assert (await get(board_of(archive, new))).status_code == 404
+
+    stage.assign("renumbered", archive)
+    for at in (None, 20):
+        if at is not None:
+            await stage.poll(FAMILY[archive], at, failing=WHOLE)
+        assert stage.rows(archive) is one and stage.live(archive) is not one
+        name, rows, body = await served_at(archive, new)
+        assert (name, rows) == (named(archive, "two"), {})
+        if archive in ("path", "ferry"):
+            assert body["feed_timestamp"] is None, "the clock of rows it does not serve"
+
+    await stage.poll(FAMILY[archive], 40)
+    assert stage.rows(archive) is stage.live(archive)
+    name, rows, _ = await served_at(archive, new)
+    assert name == named(archive, "two") and sum(rows.values(), []) == [600.0]
+    if archive == "ferry":
+        assert list(rows) == ["South Brooklyn"]
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_an_id_both_generations_name_keeps_its_name_and_its_row(stage, archive):
+    """Beside it, across the same swap and the same failed poll: the row still ahead is served
+    under the name the schedule it was decoded by gives the station, as before."""
+    station = FIRST_STATION[archive]
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **calls_at_the_new_id(300, 600))
+    before = await served_at(archive, station)
+    assert before[0].endswith("one") and sum(before[1].values(), []) == [300.0]
+
+    stage.assign("renumbered", archive)
+    assert await served_at(archive, station) == before
+    await stage.poll(FAMILY[archive], 20, failing=WHOLE)
+    assert (await served_at(archive, station))[:2] == before[:2]
+
+    await stage.poll(FAMILY[archive], 40)
+    name, rows, _ = await served_at(archive, station)
+    assert name.endswith("two") and sum(rows.values(), []) == [300.0]
+
+
+# A row at a station, in each system's own index of live rows, as its board reads one.
+INDEXES = {
+    "subway": ("subway_arrivals", lambda station, row: {station: {"Northbound": [row]}}),
+    LIRR: ("railroad_arrivals", lambda station, row: {"LIRR": {station: {"Outbound": [row]}}}),
+    MNR: ("railroad_arrivals", lambda station, row: {"MNR": {station: {"Outbound": [row]}}}),
+    "path": ("path_arrivals", lambda station, row: {station: {"To New York": [row]}}),
+    "ferry": ("ferry_arrivals", lambda station, row: {station: {"East River": [row]}}),
+}
+
+
+def keep_a_row_at(stage: Stage, archive: str, station: str) -> None:
+    """What a decoder that keeps a call at an id its schedule does not name would leave. Only
+    the ferry's does today."""
+    index, holding = INDEXES[archive]
+    row = {
+        "route_id": "A",
+        "trip_id": "kept",
+        "train_num": None,
+        "arrival": NOW + 900,
+        "departure": None,
+        "observed_at": NOW - 5,
+        "provenance": "reported",
+    }
+    setattr(stage.state, index, holding(station, row))
+    if archive == "subway":
+        # And whose it is, by which a board says who took part: a group no route of the
+        # station's expects there, so its row is all that could name it.
+        stage.state.subway_arrivals_by_system = {"BDFM": holding(station, row)}
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_whatever_a_decoder_kept_at_a_new_id_its_board_reads_as_none(stage, archive):
+    """One rule for all five, and not a fact about today's decoders: with a row planted at the
+    new id the board is, field for field, the one served with none."""
+    _, new = RENUMBERED[archive]
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    stage.assign("renumbered", archive)
+    *_, empty = await served_at(archive, new)
+    keep_a_row_at(stage, archive, new)
+    assert await served_at(archive, new) == (named(archive, "two"), {}, empty)
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_with_no_rows_generation_recorded_a_board_serves_what_is_held(stage, archive):
+    """Nothing says which generation the rows are of, so nothing says they are not this one's:
+    the live generation's board, with whatever is held."""
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    stage.state.rows_generations = {}
+    stage.assign("renumbered", archive)
+    _, new = RENUMBERED[archive]
+    keep_a_row_at(stage, archive, new)
+    name, rows, _ = await served_at(archive, new)
+    assert name == named(archive, "two") and sum(rows.values(), []) == [900.0]
 
 
 def test_no_rows_held_is_not_another_generation():

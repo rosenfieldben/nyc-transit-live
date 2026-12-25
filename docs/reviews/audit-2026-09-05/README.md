@@ -91,7 +91,8 @@ Blanking in the parent shell does not save you either: `NJT_USERNAME= script.py`
 an empty value that `load_dotenv` will not overwrite, and then the script's own `pop`
 deletes it and the next import refills it from the `.env`.
 
-So the rule is two walls, and the first one is the load-bearing one:
+So the rule is two walls, and the first one is the load-bearing one (and, since Release 2's
+Step 4b, a third for every other publisher, below):
 
 1. **The address.** Every NJ Transit URL seam is pointed at `127.0.0.1:9` before any
    backend import. `env_seams` reads these once at import and `load_dotenv` never
@@ -102,6 +103,14 @@ So the rule is two walls, and the first one is the load-bearing one:
 2. **The credentials.** Set **empty**, never deleted, so no `load_dotenv` anywhere,
    now or later, can refill them. Every consumer reads them through a helper that
    treats empty as missing.
+3. **The socket** (`claude/release2-step4b-refresh`, 2026-12-24). The first two are about
+   NJ Transit, whose mints are counted. Since Release 2's Step 4b a running app also asks
+   the subway's, the railroads', PATH's and the ferry's publishers by itself, at once after a
+   start over a cache, so a script that boots the app and does not know it asks the real
+   ones, and passes. Three did, the first times these scripts ran on that code: F07 and F13
+   once each a run, and A06c several hundred times a run (347 attempts counted under this
+   wall), all of them read-only GETs. `contain()` now refuses, at the socket, every name and
+   every address that is not this machine's, as a publisher that is down refuses.
 
 `verify()` then asserts, on the far side of the imports, that `is_configured()` is
 false (or that the credentials are the script's own fabricated pair) and that no
@@ -198,6 +207,26 @@ states, recorded here so a script's history tells the two apart (the form of the
     without `railway.app` exits 0, VERIFIED, which is the escape that marker closes;
   - the narrowed witness over this branch's tree: exit 0, VERIFIED.
 
+- **F06, F07 and F08, on `claude/release2-step4b-refresh`, 2026-12-24.** Release 2,
+  Step 4b refreshes the subway's, LIRR's, Metro-North's, PATH's and the ferry's archives in the
+  running process, retries a railroad system the cold start left without a generation, and
+  removes the 30-day rule from every loader but the bus index's. Two records change with the
+  behaviour, and one drive:
+  - F06's railroad half is rewritten to pin its repair, **PARTLY**: the real railroad warmup and
+    the real worker, Metro-North's publisher refusing from boot, on the script's clock.
+    Metro-North is asked at 0, 15, 45, 105 and 405 s and recovers at the last with no restart,
+    LIRR serving one generation throughout. BEFORE, printed beside it: one attempt per system
+    across 100 shortened intervals. The old arm is kept as a control, the warmup with no worker
+    behind it, and still measures that. Its bus half is as it was, and reproduces (Step 4d).
+  - F07's five arms are rewritten to pin theirs, **PARTLY** as before for the bus index alone
+    (Step 4d): a Part D of its own, each archive checked five times through the real worker
+    (two answered 304 with no body, one publication promoted at a timer tick, a bad one
+    refused with it serving, the next taken at the crossing of its last service day). BEFORE:
+    loaded once, checked never. Killed, exit 1, by the worker choosing no public check and by
+    a refresh with no gates.
+  - F08 aged its cache 40 days so that the loader would download over it, which none does now.
+    It drives the refresh, where a publication meets lines that draw since Step 4b, and
+    `staged_fetch` by name beside it; its claims and its FIXED stand.
 - **F01, F02, F03, F06, F07, F08, F09, F10 and F13, on `claude/release2-step4a-generations`, 2026-12-22.** The
   facts these record are unchanged. Release 2, Step 4a holds the subway's, each railroad's,
   PATH's and the ferry's tables in one generation per archive, `app.state.static[...]`,
@@ -234,9 +263,9 @@ states, recorded here so a script's history tells the two apart (the form of the
 | `f03_arrivals_content_freshness.py` | F03 | The acceptance world of `backend/tests/test_f03_boards.py` (the committed subway capture re-stamped 600s behind the poll clock on one feed group, a current copy on another) through the real fetch path, `_refresh_subways` and the ASGI app, then the real popup and panel in a `node:vm` over the served board. |
 | `f04_airtrain_historical_reference.py` | F04 | The real `load_airtrain` and `/api/airtrain`, then the shipped `stations.js` and `helpers.js` renderers in a `node:vm` against six injected New York instants. |
 | `f05_njt_failed_mint_storm.py` | F05 | The real `TokenCache`, `njt_auth.mint`, `_refresh_njt`, `_refresh_alerts` and `_warm_njt_static` against an in-process fake RailData. |
-| `f06_partial_startup_no_recovery.py` | F06 | The real `_warm_railroad_static`, `bus_static.ensure_index` and `main.lifespan` with one injected download failure. |
-| `f07_static_never_refreshes.py` | F07 (NJ Transit arm **FIXED**, `claude/release2-step1-njt-refresh`; the other five archives and the bus index open until the design's Step 4, so it reads **PARTLY**) | Parts A and B: the real `main.lifespan` across forty poll cycles, its tasks and every loader's call sites; the five archives' and the bus index's tasks still return after one load each. Part C, rewritten to pin the repair: the real lifespan, NJ Transit warmup, trains poll and refresh worker over a real socket to a fake getToken, getGTFS and getTripUpdates on 127.0.0.1, through publications A to E (B taken at a timer tick, a bad C refused with B serving, D taken at the crossing of B's last service day, E held back until the trains move onto it), the clock moved by the script, printing each tick. BEFORE (its record at `e96e4cc`): a backdated, calendar-expired NJT archive served as ready with `max-age` across forty poll cycles while nothing reloaded. Killed by the design's mutations 5, 6, 7 and 11 and by two of the review round's, a refused check keeping the last counts and a refresh promotion spending no crossing (both C's row), each exit 1. Its getToken count is the world's, one: the script's clock never ages the token, so the refresh's own budget is A06b's. |
-| `f08_bad_geometry_replaces_good.py` | F08 (**FIXED**, `claude/a02-publication-validation`) | The real staged download, validate and promote path over archives built on disk, with only the socket transfer faked, in both arms of the two-mode rule: four bad geometries refused over a cache that draws, and promoted on a cold start with `shapes.txt` named a degraded member. Since the repair it pins it, each kill in a scratch copy of the final tree, each exit 1: the geometry gate's parse removed, presence kept (twenty-two checks: three bad archives accepted by the gate and promoted over the good cache, geometry down to 0 routes, no refusal recorded, and the cold arm's degraded member gone); the geometry gate not handed to `staged_fetch` (twenty-one); a geometry failure on a cold start refusing instead of degrading (seventeen: every cold variant leaves no subway at all, and phase B2 finds no degraded archive to replace); the drawable-shapes floor accepting an empty parse (fifteen: the header-only and format-drift archives promoted over the good cache); and D2 reverted whole (twenty-five). **Exit 0, by design:** a re-check that counts an environment fault as no cache, or asks only whether the cache opens, and a floor that counts points per route rather than per shape (`test_static_shared.py`'s and `test_static_data.py`'s two-mode and geometry tests fail instead). |
+| `f06_partial_startup_no_recovery.py` | F06 (railroad half **FIXED**, `claude/release2-step4b-refresh`; the bus index open until the design's Step 4d, so it reads **PARTLY**) | The real `_warm_railroad_static` and refresh worker with Metro-North's publisher refusing from boot, on the script's clock: attempts per system, when each recovered, and the old record's one attempt beside them; the real `bus_static.ensure_index` and `main.lifespan` with one injected borough failure, as before. Killed by the warmup handing nothing to the worker (exit 1). |
+| `f07_static_never_refreshes.py` | F07 (NJ Transit arm **FIXED**, `claude/release2-step1-njt-refresh`; the other five archives' arms **FIXED**, `claude/release2-step4b-refresh`; the bus index open until the design's Step 4d, so it reads **PARTLY**) | Parts A and B: the real `main.lifespan` across forty poll cycles, its tasks and every loader's call sites; the bus index's task still returns after one load, and nothing runs it again. Part D, the five archives' (the entry of 2026-12-24 above): per archive, checks made, 304s, body bytes downloaded, promotions and refusals. Part C, rewritten to pin the repair: the real lifespan, NJ Transit warmup, trains poll and refresh worker over a real socket to a fake getToken, getGTFS and getTripUpdates on 127.0.0.1, through publications A to E (B taken at a timer tick, a bad C refused with B serving, D taken at the crossing of B's last service day, E held back until the trains move onto it), the clock moved by the script, printing each tick. BEFORE (its record at `e96e4cc`): a backdated, calendar-expired NJT archive served as ready with `max-age` across forty poll cycles while nothing reloaded. Killed by the design's mutations 5, 6, 7 and 11 and by two of the review round's, a refused check keeping the last counts and a refresh promotion spending no crossing (both C's row), each exit 1. Its getToken count is the world's, one: the script's clock never ages the token, so the refresh's own budget is A06b's. |
+| `f08_bad_geometry_replaces_good.py` | F08 (**FIXED**, `claude/a02-publication-validation`) | The refresh's check over a generation whose lines draw, and the real staged download, validate and promote path over archives built on disk, with only the socket transfer faked, in both arms of the two-mode rule: four bad geometries refused over lines that draw, and promoted on a cold start with `shapes.txt` named a degraded member. Since the repair it pins it, each kill in a scratch copy of the final tree, each exit 1: the geometry gate's parse removed, presence kept (twenty-two checks: three bad archives accepted by the gate and promoted over the good cache, geometry down to 0 routes, no refusal recorded, and the cold arm's degraded member gone); the geometry gate not handed to `staged_fetch` (twenty-one); a geometry failure on a cold start refusing instead of degrading (seventeen: every cold variant leaves no subway at all, and phase B2 finds no degraded archive to replace); the drawable-shapes floor accepting an empty parse (fifteen: the header-only and format-drift archives promoted over the good cache); and D2 reverted whole (twenty-five). **Exit 0, by design:** a re-check that counts an environment fault as no cache, or asks only whether the cache opens, and a floor that counts points per route rather than per shape (`test_static_shared.py`'s and `test_static_data.py`'s two-mode and geometry tests fail instead). |
 | `f09_nonfinite_coordinates.py` | F09 (its NJ Transit warmup arm **FIXED**, `claude/release2-step1-njt-refresh`; still **PARTLY**) | The real static parsers, the ASGI app, the real geometry builder, the real NJT warmup, and the vendored Leaflet 1.9.4 in a `node:vm`. Since Release 2, Step 1 its (b2) arm pins the warmup's repair, BEFORE beside AFTER (the builder's `ValueError` now a failed attempt the warmup retries, nothing published, the status `failed`), and a new (b3) arm has a refresh refuse the same publication keeping the live generation (the design's 5.1 item 40). The subway half and the parsers' acceptance of `nan` and `inf` still reproduce. Its census of finite checks pins three sites by file, none of which keeps a coordinate out of what is served: `env_seams.positive_seconds` (A01), the contract monitor's `_finite` (PR #162) and, from Release 2, Step 2, the stop witness's `_distance_m` in `backend/feeds/njt.py`, which leaves a pair with a NaN or infinite place out of `measured_pairs` (Claude's pass on PR #165, item 7). A finite check anywhere else, the fix this finding asks for included, still turns the record red. |
 | `f10_deadline_health_disagreement.py` | F10 | The real nested refresh composition and the real status route, served through the app. |
 | `f11_station_panel_hides_alerts.mjs` | F11 | `helpers.js`, `systems/shared.js`, `systems/subway.js` and `stations.js` in a `node:vm` over a DOM parsed from `index.html`. |

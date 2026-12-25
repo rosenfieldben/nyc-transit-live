@@ -1,4 +1,5 @@
-"""F06 (P2), "Partial static startup failures persist until restart": reproduction.
+"""F06 (P2), "Partial static startup failures persist until restart": reproduction of its
+bus half, and since Release 2, Step 4b, the pin of its railroad half's repair.
 
 THE AUDIT'S CLAIM (section 1 of docs/reviews/audit-2026-09-05.md, verbatim):
 
@@ -13,23 +14,60 @@ THE AUDIT'S CLAIM (section 1 of docs/reviews/audit-2026-09-05.md, verbatim):
     Evidence links: backend/warmups.py L192, backend/bus_static.py L301,
     backend/main.py L323.
 
+RECORDED DISPOSITION: PARTLY (claude/release2-step4b-refresh). The railroad half is FIXED:
+a system that failed at boot is tried again, alone, on the warmups' rungs until it loads,
+the other serving throughout (docs/design/static-refresh.md, 3.2 and 6.4; "Open at the
+build", items 58 and 64). The bus half still reproduces, and Step 4d owes it.
+
+BEFORE (this script's record at 31ee2d5, its railroad part as it measured there):
+
+    A partial railroad warmup (LIRR cached, one injected Metro-North download failure)
+    reaches status 'ready' with MNR stops None after exactly 1 attempt per system, and
+    makes no further attempt across 100 shortened retry intervals, while the
+    both-systems-fail control retries 76 times in the same window (that last count is the
+    machine's: 92 in the 2026-09-05 ledger's run).
+
+AMENDED ON claude/release2-step4b-refresh (Release 2, Step 4b; the design's 6.4), and Part A
+is the only part that moved. Until that branch the warmup's return was the last anybody
+heard of a railroad system whose first load had failed. Now the warmup hands that system to
+the refresh worker (RefreshWorker.take_over), which loads it by the same call the warmup
+makes (railroad_static._load_one), on the same rungs, until it holds a generation, and then
+checks it on its timer like the other archives. So Part A drives the worker beside the
+warmup, as main.lifespan starts them, and what it asserts of Metro-North is the recovery
+where it asserted that none came. The old arm stays as the first control, the same warmup
+with no worker behind it: 1 attempt per system across the same 100 intervals still, which
+says that the recovery is the worker's. The both-systems-fail control is as it was, and the
+test archives carry a stop_times.txt now, so that neither system loads with a member missing.
+Parts B, C and D, their checks and their numbers did not move; Part D had counted the
+worker's one task since Step 1. The old record passed on that branch unedited, because its
+bare app has no worker, so it is this amendment that would notice the repair being undone.
+
 WHAT THIS SCRIPT MEASURES, AND HOW.
 
-  Part A (warmups.py, the railroad warmup). Production code: the real
-  warmups._warm_railroad_static loop, the real railroad_static.load_railroad_static
-  gather, the real railroad_static._load_one (cache validation, freshness, parse),
-  the real archive validators, run as an asyncio task exactly the way
-  backend/main.py line 324 schedules it. Injected: (1) two hand-built minimal GTFS
-  zips in a temp dir, with railroad_static.RAILROAD_STATIC_ZIPS pointed at them, so
-  nothing downloads; LIRR's is present and valid before the run, MNR's is absent;
-  (2) railroad_static._download_zip is replaced by a fake that RAISES on its first
-  MNR call and WRITES a valid MNR archive on every later call, so the second
-  attempt was programmed to succeed; (3) a counting wrapper around the real
-  _load_one, which is how attempts per system are counted; (4) main.STATIC_RETRY_S
-  shortened to 0.01s through the documented monkeypatch seam (warmups._rung caps
-  every schedule rung at it), so a 1.0s observation window spans roughly 100 retry
-  intervals. No module source is edited. A control run, where BOTH systems fail,
-  measures how many retries that same window actually produces.
+  Part A (warmups.py and static_refresh.py, the railroads). Production code: the real
+  warmups._warm_railroad_static, the real railroad_static loader (the cached check, the
+  staged download over the real httpx client, the publication gates in their cold mode, the
+  build), the real static_refresh.RefreshWorker and its own run() loop, both started as
+  backend/main.py's lifespan starts them, and the real /api/railroad-stops and
+  /api/railroad-routes over ASGI. Injected: (1) two hand-built minimal GTFS zips in a temp
+  dir, with railroad_static.RAILROAD_STATIC_ZIPS pointed at them; LIRR's is present and valid
+  before the run, Metro-North's is absent; (2) httpx's transport, answered by
+  backend/tests/publishers.py, so no socket opens and a url it does not serve is an error:
+  Metro-North's answers 503 from boot until 120 s in, and its archive after that; (3) a
+  counting wrapper around the real _load_one, which is how attempts per system are counted,
+  as they always were here; (4) the clock: time.time is this script's for the length of the
+  arm, moved a second at a time, so the rungs are production's own 15, 30, 60 and 300 s and
+  nothing waits for them; (5) the jitter, held at the middle of its 0.9 to 1.1.
+
+  Its two controls run on the real clock with main.STATIC_RETRY_S shortened to 0.01s through
+  the documented monkeypatch seam (warmups._rung caps every schedule rung at it), so a 1.0s
+  observation window spans roughly 100 retry intervals, and with railroad_static._download_zip
+  replaced by a fake that raises or writes a valid archive. The first is the partial load with
+  no worker, the old record's own world. In the second BOTH systems fail, which measures how
+  many retries that same window actually produces. No module source is edited.
+
+  A page that was already open when Metro-North recovered is not measured here: what it does
+  with the stations is A06's record, and Step 4c owes it.
 
   Part B (bus_static.py, the index task). Production code: the real
   bus_static.ensure_index, the real _build_index_sync, _download_borough and
@@ -53,8 +91,9 @@ WHAT THIS SCRIPT MEASURES, AND HOW.
 
 NO NJ TRANSIT ANYTHING. No NJT module is imported by this script's own code paths,
 no NJT function is called, and the three credential variables that backend/.env
-may carry are deleted from the environment after the imports. Nothing here can
-reach raildata.njtransit.com or spend a mint.
+may carry are deleted from the environment after the imports. The refresh worker Part A
+runs also checks NJ Transit's archive, but only one it holds, and its app holds none; it
+never mints in any case. Nothing here can reach raildata.njtransit.com or spend a mint.
 
 Fully hermetic and deterministic: no network, no live feed, no dependence on
 today's date. Every archive it reads it wrote itself, seconds earlier.
@@ -62,8 +101,8 @@ today's date. Every archive it reads it wrote itself, seconds earlier.
 RUN:
   .venv/bin/python docs/reviews/audit-2026-09-05/f06_partial_startup_no_recovery.py
 
-Exits 0 while F06 still behaves as recorded, non-zero (with the failed assertion
-named) if the code has changed underneath the audit record.
+Exits 0 while the record holds as written above (the railroad half repaired, the bus half
+still open), non-zero (with the failed assertion named) if the code has changed underneath it.
 """
 
 from __future__ import annotations
@@ -104,8 +143,12 @@ from fastapi import FastAPI  # noqa: E402
 import bus_static  # noqa: E402
 import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
+import publishers  # noqa: E402  (the archives' publishers under httpx: Release 2, Step 4b)
 import railroad_static  # noqa: E402
+import static_refresh  # noqa: E402
+import static_shared  # noqa: E402
 import warmups  # noqa: E402
+from routes import railroad as railroad_routes  # noqa: E402
 
 # CONTAINMENT, ASSERTED NOW THAT THE BACKEND HAS BEEN IMPORTED. env_seams ran
 # load_dotenv during those imports, so this is where the credentials it may have
@@ -157,8 +200,16 @@ _SAVED_HANDLERS = list(_ROOT.handlers)
 _ROOT.handlers = [CAP]
 _ROOT.setLevel(logging.INFO)
 
-RETRY_CEILING_S = 0.01  # main.STATIC_RETRY_S for the run; caps every backoff rung
+RETRY_CEILING_S = 0.01  # main.STATIC_RETRY_S for the controls; caps every backoff rung
 OBSERVE_S = 1.0  # how long we watch a finished warmup for a retry it never makes
+
+BRANCH = "claude/release2-step4b-refresh"
+# The railroad half of this script's DISPOSITION line at 31ee2d5, the branch's fork point.
+BEFORE = (
+    "A partial railroad warmup (LIRR cached, one injected Metro-North download failure) reaches "
+    "status 'ready' with MNR stops None after exactly 1 attempt per system, and makes no further "
+    "attempt across 100 shortened retry intervals"
+)
 
 FAILURES: list[str] = []
 
@@ -185,6 +236,7 @@ STOPS_COLS = ["stop_id", "stop_name", "stop_lat", "stop_lon"]
 TRIPS_COLS = ["route_id", "service_id", "trip_id", "trip_headsign", "direction_id", "shape_id"]
 SHAPES_COLS = ["shape_id", "shape_pt_sequence", "shape_pt_lat", "shape_pt_lon"]
 ROUTES_COLS = ["route_id", "route_short_name", "route_long_name", "route_color"]
+STOP_TIMES_COLS = ["trip_id", "stop_id", "stop_sequence"]
 
 
 def csv_text(columns: list[str], rows: list[dict]) -> str:
@@ -198,7 +250,7 @@ def csv_text(columns: list[str], rows: list[dict]) -> str:
 
 def write_rail_zip(path: Path, system: str) -> None:
     """A minimal but genuinely valid archive for one railroad system: it passes
-    railroad_static.validate_railroad_archive and parses through _parse_system."""
+    railroad_static's two gates and builds, its routes-per-station index included."""
     stops = [
         {"stop_id": f"{system}1", "stop_name": f"{system} Terminal", "stop_lat": "40.7506",
          "stop_lon": "-73.9935"},
@@ -219,42 +271,307 @@ def write_rail_zip(path: Path, system: str) -> None:
         {"route_id": f"{system}R", "route_short_name": "", "route_long_name": f"{system} Line",
          "route_color": "00B2A9"},
     ]
+    stop_times = [
+        {"trip_id": f"{system}_t1", "stop_id": f"{system}{n}", "stop_sequence": str(n)}
+        for n in (1, 2)
+    ]
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("stops.txt", csv_text(STOPS_COLS, stops))
         zf.writestr("trips.txt", csv_text(TRIPS_COLS, trips))
         zf.writestr("shapes.txt", csv_text(SHAPES_COLS, shapes))
         zf.writestr("routes.txt", csv_text(ROUTES_COLS, routes))
+        zf.writestr("stop_times.txt", csv_text(STOP_TIMES_COLS, stop_times))
 
 
 # --------------------------------------------------------------------------
-# Part A: the railroad warmup
+# Part A: the railroad warmup, and the refresh worker behind it
 # --------------------------------------------------------------------------
+BOOT = 1_797_958_800.0  # the instant the script's clock starts at: 2026-12-22 17:00:00 UTC
+OUTAGE_ENDS_S = 120  # Metro-North's publisher answers again from here, two minutes after boot
+WATCHED_S = 4100  # past each system's first hourly timer after its assignment (3600, 4005)
+SETTLE_LIMIT_S = 20.0  # real seconds the worker may take over what is due at one clock reading
+
+# What the two endpoints serve, by id: the test archives name each stop and route after its
+# system.
+LIRR_ALONE = {"stops": ["LIRR1", "LIRR2"], "routes": ["LIRRR"]}
+BOTH = {"stops": ["LIRR1", "LIRR2", "MNR1", "MNR2"], "routes": ["LIRRR", "MNRR"]}
+
+
 async def part_a(tmp: Path) -> dict:
-    rule("PART A  backend/warmups.py:192  _warm_railroad_static, partial load")
+    rule("PART A  the railroads' partial load: backend/warmups.py _warm_railroad_static,\n"
+         "        and backend/static_refresh.py RefreshWorker behind it")
 
     saved = {
         "zips": railroad_static.RAILROAD_STATIC_ZIPS,
         "download": railroad_static._download_zip,
         "load_one": railroad_static._load_one,
         "retry_s": main.STATIC_RETRY_S,
+        "transport": httpx.AsyncHTTPTransport.handle_async_request,
+        "time": time.time,
     }
     real_load_one = saved["load_one"]
-
     zips = {"LIRR": tmp / "gtfs_lirr.zip", "MNR": tmp / "gtfs_mnr.zip"}
-    railroad_static.RAILROAD_STATIC_ZIPS = zips
-    main.STATIC_RETRY_S = RETRY_CEILING_S
-
-    load_calls: dict[str, int] = {"LIRR": 0, "MNR": 0}
-    download_calls: dict[str, int] = {"LIRR": 0, "MNR": 0}
-    aggregate_calls = {"n": 0}
+    # Every _load_one in the order it began: (system, time.time() then).
+    loads: list[tuple[str, float]] = []
 
     async def counting_load_one(system: str, *build: object):
         """`build` is the loader's own (Release 2, Step 4a: what each system's archive is
         built into) and is not this counter's business: it goes to the real one as it came."""
-        load_calls[system] += 1
-        if system == "LIRR":
-            aggregate_calls["n"] += 1  # one per load_railroad_static gather
+        loads.append((system, time.time()))
         return await real_load_one(system, *build)
+
+    railroad_static.RAILROAD_STATIC_ZIPS = zips
+    railroad_static._load_one = counting_load_one
+    # For the whole part, the controls included: from here no request of httpx's async client
+    # can leave the process, whatever makes it.
+    world = publishers.publish(types.SimpleNamespace(setattr=setattr))
+    try:
+        recovery = await part_a_recovery(zips, world, loads)
+        time.time = saved["time"]
+        main.STATIC_RETRY_S = RETRY_CEILING_S
+        return {**recovery, **await part_a_controls(zips, loads)}
+    finally:
+        railroad_static.RAILROAD_STATIC_ZIPS = saved["zips"]
+        railroad_static._download_zip = saved["download"]
+        railroad_static._load_one = saved["load_one"]
+        main.STATIC_RETRY_S = saved["retry_s"]
+        httpx.AsyncHTTPTransport.handle_async_request = saved["transport"]
+        time.time = saved["time"]
+
+
+async def part_a_recovery(zips: dict[str, Path], world: publishers.World,
+                          loads: list[tuple[str, float]]) -> dict:
+    """The finding's own world with the app's refresh worker in it: LIRR cached, Metro-North's
+    publisher down at boot and for two minutes after it."""
+    clock = {"now": BOOT}
+    time.time = lambda: clock["now"]
+
+    def seconds() -> int:
+        return round(time.time() - BOOT)
+
+    def attempts() -> dict[str, list[int]]:
+        return {s: [round(at - BOOT) for system, at in loads if system == s] for s in zips}
+
+    # LIRR starts with a valid cache; Metro-North starts with nothing.
+    write_rail_zip(zips["LIRR"], "LIRR")
+    write_rail_zip(zips["MNR"], "MNR")
+    mnr_archive = zips["MNR"].read_bytes()
+    zips["MNR"].unlink()
+
+    app = FastAPI()
+    app.include_router(railroad_routes.router)
+    app.state.railroad_static_status = "loading"  # what main.lifespan sets
+    # NO OTHER WARMUP RUNS HERE, and the worker waits for each one's first attempt to end
+    # before it tries a system again (static_refresh.cold_start_settled). A group this state
+    # names no status for has none to wait for; NJ Transit's is what a deployment with no
+    # credentials reads, and it is the one that has to be said.
+    app.state.njt_static_status = "not-configured"
+
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://f06")
+
+    async def served() -> dict:
+        """What the two endpoints answer now: the ids they serve, or the status of a refusal."""
+        out = {}
+        for name, key in (("stops", "id"), ("routes", "route")):
+            answer = await client.get(f"/api/railroad-{name}")
+            out[name] = (sorted(row[key] for row in answer.json()) if answer.status_code == 200
+                         else answer.status_code)
+        return out
+
+    asked: list[dict] = []  # one row per request Metro-North's publisher got
+
+    async def on_request() -> None:
+        """Runs while the request is unanswered, so `served` is what a rider got meanwhile."""
+        asked.append({"at": seconds(), "by": "the worker" if warmup.done() else "the warmup",
+                      "answer": world.serving["railroad_MNR"].status, "served": await served()})
+
+    world.serve("railroad_LIRR", zips["LIRR"].read_bytes(), etag='"lirr-one"')
+    world.serve("railroad_MNR", b"", status=503, before=on_request)
+
+    def held(system: str) -> object:
+        return (getattr(app.state, "static", None) or {}).get(f"railroad_{system}")
+
+    def entry(system: str) -> dict:
+        """The system's static_archives entry, by the function /api/status serves it from."""
+        return static_refresh.archive_entries(
+            app.state, static_shared.archive_status(), now=time.time()
+        )[f"railroad_{system}"]
+
+    before = len(CAP.records)
+    # As main.lifespan makes them: the warmup's task, the worker, and the worker's one task.
+    warmup = asyncio.create_task(warmups._warm_railroad_static(app))
+    worker = static_refresh.RefreshWorker(app, static_refresh.RefreshIO(rand=lambda: 0.5))
+    app.state.static_refresh = worker
+    running = asyncio.create_task(worker.run())
+
+    async def at_rest() -> bool:
+        """Wait until the worker has done everything due by the clock as it stands."""
+        limit = time.monotonic() + SETTLE_LIMIT_S
+        while time.monotonic() < limit:
+            await asyncio.sleep(0)
+            due = worker.next_check()
+            if due is None or due[0] > time.time():
+                return True
+            await asyncio.sleep(0.001)
+        return False
+
+    try:
+        await asyncio.wait_for(asyncio.shield(warmup), timeout=10)
+        rested = await at_rest()
+        tables = held_generations.held(app.state)
+        at_boot = {
+            "attempts": attempts(),
+            "status": app.state.railroad_static_status,
+            "stops": tables.railroad_stops,
+            "routes": tables.railroad_routes,
+            "served": await served(),
+            "lirr": entry("LIRR"),
+            "warmup_done": warmup.done(),
+        }
+        lirr = held("LIRR")
+        lirr_kept = True
+        after = [entry("MNR")]  # Metro-North's record after each of its attempts
+        recovered = None
+
+        # THE CLOCK, A SECOND AT A TIME. The worker is told to look again at each, as its
+        # poke() is for, and decides for itself what is due.
+        while rested and seconds() < WATCHED_S:
+            clock["now"] += 1
+            if seconds() == OUTAGE_ENDS_S:
+                world.serve("railroad_MNR", mnr_archive, etag='"mnr-one"', before=on_request)
+            worker.poke()
+            rested = await at_rest()
+            lirr_kept &= held("LIRR") is lirr
+            if len(attempts()["MNR"]) > len(after):
+                after.append(entry("MNR"))
+            if recovered is None and held("MNR") is not None:
+                recovered = {"at": seconds(), "served": await served(), "entry": entry("MNR")}
+        new_logs = CAP.messages()[before:]
+        tried = attempts()
+        at_end = {system: entry(system) for system in zips}
+        worker_alive = not running.done()
+    finally:
+        warmup.cancel()
+        running.cancel()
+        await asyncio.gather(warmup, running, return_exceptions=True)
+        await client.aclose()
+
+    def since_boot(instant: float | None) -> str:
+        return "None" if instant is None else f"{instant - BOOT:.0f} s"
+
+    recovered = recovered or {"at": None, "served": None, "entry": after[-1]}
+    print(f"  BEFORE (31ee2d5): {BEFORE}")
+    print()
+    print(f"  the rungs main.STATIC_RETRY_SCHEDULE_S : {main.STATIC_RETRY_SCHEDULE_S} s, "
+          "their jitter held at 1.0")
+    print(f"  Metro-North's publisher                : 503 until {OUTAGE_ENDS_S} s after boot, "
+          "then its archive")
+    print()
+    print("  THE COLD START, at 0 s on the script's clock:")
+    print(f"    _load_one attempts                   : LIRR={len(at_boot['attempts']['LIRR'])}  "
+          f"MNR={len(at_boot['attempts']['MNR'])}")
+    print(f"    app.state.railroad_static_status     : {at_boot['status']!r}")
+    print(f"    railroad_stops['LIRR']               : {sorted(at_boot['stops']['LIRR'] or {})}")
+    print(f"    railroad_stops['MNR']                : {at_boot['stops']['MNR']!r}")
+    print(f"    railroad_routes['MNR']               : {at_boot['routes']['MNR']!r}")
+    print(f"    warmup task done()                   : {at_boot['warmup_done']}")
+    print(f"    LIRR's check over its cached file    : {at_boot['lirr'].get('last_check')!r}, "
+          "the same publication")
+    print(f"    /api/railroad-stops                  : {at_boot['served']['stops']}")
+    print(f"    /api/railroad-routes                 : {at_boot['served']['routes']}")
+    print()
+    print("  EACH ATTEMPT AT METRO-NORTH, and its download's record after it:")
+    print("    at      by          answer  failed_downloads  last_download_error  "
+          "/api/railroad-stops meanwhile")
+    for row, record in zip(asked, after):
+        print(f"    {row['at']:>3} s   {row['by']}  {row['answer']}     "
+              f"{record['failed_downloads']}                 "
+              f"{record['last_download_error']!s:<19}  {row['served']['stops']}")
+    print()
+    print("  attempts per system, and when each recovered:")
+    print(f"    LIRR  {len(tried['LIRR'])} attempt, at {tried['LIRR']} s; serving from 0 s, "
+          f"one generation throughout: {lirr_kept}")
+    print(f"    MNR   {len(tried['MNR'])} attempts, at {tried['MNR']} s; recovered at "
+          f"{recovered['at']} s")
+    print("    BEFORE: 1 attempt per system across 100 shortened retry intervals, and "
+          "Metro-North never recovered")
+    print(f"  once Metro-North loaded, at {recovered['at']} s, in the same process:")
+    for name in ("stops", "routes"):
+        shown = recovered["served"][name] if recovered["served"] else None
+        print(f"    /api/railroad-{name:<23}: {shown}")
+    first = recovered["entry"]
+    print(f"    its first check                      : {first.get('last_check')!r}, trigger "
+          f"{first.get('last_check_trigger')!r}")
+    print(f"    its next check, on its timer         : {since_boot(first.get('next_check_at'))}")
+    print(f"  by {WATCHED_S} s:")
+    for system, end in at_end.items():
+        print(f"    {system:<4}  last check {end.get('last_check')!r}, trigger "
+              f"{end.get('last_check_trigger')!r}, at {since_boot(end.get('last_checked_at'))}, "
+              f"body bytes {end.get('last_check_body_bytes')}")
+    print(f"    requests Metro-North's publisher got : at {[row['at'] for row in asked]} s")
+    print(f"    the worker's one task still running  : {worker_alive}")
+    print()
+    print("  log records emitted by the warmup and the worker (this script's own reads of the "
+          "endpoints left out):")
+    for m in new_logs:
+        if "http://f06/" not in m:
+            print(f"    | {m.splitlines()[0].replace(str(zips['MNR'].parent), '<temp dir>')}")
+
+    check("A: the worker finished what was due at every reading of the clock", rested)
+    # The cold start, as the record had it.
+    check("A: aggregate status is ready", at_boot["status"] == "ready")
+    check("A: MNR stops are None", at_boot["stops"]["MNR"] is None)
+    check("A: MNR routes are empty", at_boot["routes"]["MNR"] == [])
+    check("A: LIRR loaded 2 stops", len(at_boot["stops"]["LIRR"] or {}) == 2)
+    check("A: exactly one attempt per system at settle",
+          at_boot["attempts"] == {"LIRR": [0], "MNR": [0]})
+    check("A: the warmup task terminated", at_boot["warmup_done"])
+    check("A: no failure was logged for the partial load",
+          not [m for m in new_logs if "railroad_static_status failed" in m])
+    check("A: the cold start serves LIRR alone", at_boot["served"] == LIRR_ALONE)
+    # The repair.
+    check("A: Metro-North is tried again on the rungs 15, 30, 60 and 300 s until it loads",
+          tried["MNR"] == [0, 15, 45, 105, 405])
+    check("A: the first attempt is the warmup's and every later one the worker's",
+          [row["by"] for row in asked[:5]] == ["the warmup"] + ["the worker"] * 4)
+    check("A: each attempt is one request, and its timer's check the only other",
+          [row["at"] for row in asked] == [0, 15, 45, 105, 405, 4005])
+    check("A: LIRR is loaded once", tried["LIRR"] == [0])
+    check("A: LIRR alone is served while each of the worker's tries is out",
+          [row["served"] for row in asked[1:5]] == [LIRR_ALONE] * 4)
+    check("A: LIRR serves one and the same generation throughout",
+          lirr is not None and lirr_kept)
+    check("A: Metro-North's record counts each failed download, and the one that loaded clears it",
+          [(e["failed_downloads"], e["last_download_error"]) for e in after]
+          == [(1, "HTTPStatusError"), (2, "HTTPStatusError"), (3, "HTTPStatusError"),
+              (4, "HTTPStatusError"), (0, None)])
+    check("A: while it holds none it has no generation and no check of one on its record",
+          all(e["generation"] is None and e.get("last_check") is None for e in after[:4]))
+    check("A: Metro-North is held at 405 s, its first rung after its publisher's return",
+          recovered["at"] == 405)
+    check("A: both systems' stops and routes are served from then", recovered["served"] == BOTH)
+    check("A: its assignment is its first check, a promoted cold-start",
+          (first.get("last_check"), first.get("last_check_trigger")) == ("promoted", "cold-start"))
+    check("A: from then on it is on its timer, an hour later",
+          first.get("next_check_at") == BOOT + 4005)
+    check("A: each system's timer then finds its publication unchanged",
+          [(e.get("last_check"), e.get("last_check_trigger"), e.get("last_checked_at"),
+            e.get("last_check_body_bytes")) for e in (at_end["LIRR"], at_end["MNR"])]
+          == [("unchanged", "timer", BOOT + 3600, 0), ("unchanged", "timer", BOOT + 4005, 0)])
+    check("A: one worker task did it, and it is still running", worker_alive)
+
+    return {"attempts": tried, "recovered_at": recovered["at"]}
+
+
+async def part_a_controls(zips: dict[str, Path], loads: list[tuple[str, float]]) -> dict:
+    """The old record's two worlds, on the real clock and the shortened rungs, no worker in
+    either."""
+    load_calls: dict[str, int] = {"LIRR": 0, "MNR": 0}
+    download_calls: dict[str, int] = {"LIRR": 0, "MNR": 0}
+
+    def count_loads() -> dict[str, int]:
+        """The attempts made since the last call to loads.clear()."""
+        return {s: sum(system == s for system, _ in loads) for s in load_calls}
 
     async def fake_download(system: str, **_kwargs: object) -> None:
         """The injected fault, and only here. Metro-North's FIRST download raises;
@@ -267,133 +584,76 @@ async def part_a(tmp: Path) -> dict:
             raise RuntimeError("injected first-call-only Metro-North download failure")
         write_rail_zip(zips[system], system)
 
-    railroad_static._load_one = counting_load_one
     railroad_static._download_zip = fake_download
+    write_rail_zip(zips["LIRR"], "LIRR")
+    zips["MNR"].unlink(missing_ok=True)
+    loads.clear()
 
-    try:
-        # LIRR starts with a valid, recently written cache; MNR starts with nothing.
-        write_rail_zip(zips["LIRR"], "LIRR")
-        zips["MNR"].unlink(missing_ok=True)
+    rung0 = warmups._rung(0)
+    print()
+    print("  CONTROL 1 (the warmup alone, no refresh worker behind it: the old record's world):")
+    app = FastAPI()
+    app.state.railroad_static_status = "loading"
+    await asyncio.wait_for(warmups._warm_railroad_static(app), timeout=10)
+    at_settle = count_loads()
+    await asyncio.sleep(OBSERVE_S)
+    after_wait = count_loads()
+    stops = held_generations.held(app.state).railroad_stops
+    print(f"    retry ceiling main.STATIC_RETRY_S       : {main.STATIC_RETRY_S}s")
+    print(f"    observation window after it settled     : {OBSERVE_S}s "
+          f"(= {OBSERVE_S / rung0:.0f} retry intervals)")
+    print(f"    _load_one attempts at settle            : LIRR={at_settle['LIRR']}  "
+          f"MNR={at_settle['MNR']}")
+    print(f"    _load_one attempts after the window     : LIRR={after_wait['LIRR']}  "
+          f"MNR={after_wait['MNR']}")
+    print(f"    railroad_stops['MNR']                   : {stops['MNR']!r}")
+    check("A-control: with no worker, still exactly one attempt per system after the window",
+          at_settle == after_wait == {"LIRR": 1, "MNR": 1})
+    check("A-control: with no worker, MNR was never re-downloaded", download_calls["MNR"] == 1)
+    check("A-control: with no worker, MNR stops are None", stops["MNR"] is None)
 
-        app = FastAPI()
-        app.state.railroad_static_status = "loading"  # what main.lifespan sets
+    # ---- control: prove the window really does contain many retries ----
+    print()
+    print("  CONTROL 2 (both systems failing, same shortened interval and window):")
+    loads.clear()
+    download_calls["LIRR"] = download_calls["MNR"] = 0
+    gate = {"open": False}
 
-        before = len(CAP.records)
-        started = time.monotonic()
-        # The exact call backend/main.py line 324 makes.
-        task = asyncio.create_task(warmups._warm_railroad_static(app))
-        await asyncio.wait_for(task, timeout=10)
-        settle_s = time.monotonic() - started
+    async def gated_download(system: str, **_kwargs: object) -> None:
+        download_calls[system] += 1
+        if not gate["open"]:
+            raise RuntimeError("injected outage for both systems")
+        write_rail_zip(zips[system], system)
 
-        at_settle = dict(load_calls)
-        rung0 = warmups._rung(0)
-        await asyncio.sleep(OBSERVE_S)
-        after_wait = dict(load_calls)
-        new_logs = CAP.messages()[before:]
+    railroad_static._download_zip = gated_download
+    zips["LIRR"].unlink(missing_ok=True)
+    zips["MNR"].unlink(missing_ok=True)
 
-        tables = held_generations.held(app.state)
-        stops = tables.railroad_stops
-        routes = tables.railroad_routes
-        status = app.state.railroad_static_status
+    app2 = FastAPI()
+    app2.state.railroad_static_status = "loading"
+    ctask = asyncio.create_task(warmups._warm_railroad_static(app2))
+    await asyncio.sleep(OBSERVE_S)
+    control_attempts = count_loads()
+    control_status = app2.state.railroad_static_status
+    gate["open"] = True
+    for _ in range(400):
+        if app2.state.railroad_static_status == "ready":
+            break
+        await asyncio.sleep(0.005)
+    control_final = app2.state.railroad_static_status
+    ctask.cancel()
+    await asyncio.gather(ctask, return_exceptions=True)
 
-        print(f"  retry ceiling main.STATIC_RETRY_S      : {main.STATIC_RETRY_S}s")
-        print(f"  first backoff rung warmups._rung(0)    : {rung0}s")
-        print(f"  warmup task settled after              : {settle_s * 1000:.1f} ms")
-        print(f"  observation window after it settled    : {OBSERVE_S}s "
-              f"(= {OBSERVE_S / rung0:.0f} retry intervals)")
-        print()
-        print(f"  aggregate load_railroad_static calls   : {aggregate_calls['n']}")
-        print(f"  _load_one attempts at settle           : LIRR={at_settle['LIRR']}  "
-              f"MNR={at_settle['MNR']}")
-        print(f"  _load_one attempts after the window    : LIRR={after_wait['LIRR']}  "
-              f"MNR={after_wait['MNR']}")
-        print(f"  _download_zip calls                    : LIRR={download_calls['LIRR']}  "
-              f"MNR={download_calls['MNR']}  (LIRR served from its valid cache)")
-        print()
-        print(f"  app.state.railroad_static_status       : {status!r}")
-        print(f"  railroad_stops['LIRR']                 : "
-              f"{len(stops['LIRR'])} stops {sorted(stops['LIRR'])}")
-        print(f"  railroad_stops['MNR']                  : {stops['MNR']!r}")
-        print(f"  railroad_routes['MNR']                 : {routes['MNR']!r}")
-        print(f"  railroad_station_routes['MNR']         : {tables.railroad_station_routes['MNR']!r}")
-        print(f"  warmup task done()                     : {task.done()}")
-        print()
-        print("  log records emitted by the warmup:")
-        for m in new_logs:
-            print(f"    | {m}")
+    print(f"    attempts inside the SAME {OBSERVE_S}s window : "
+          f"LIRR={control_attempts['LIRR']}  MNR={control_attempts['MNR']}")
+    print(f"    status while both were failing           : {control_status!r}")
+    print(f"    status once the outage cleared           : {control_final!r}")
+    check("A-control: the all-fail loop retries many times in the same window",
+          min(control_attempts.values()) >= 10)
+    check("A-control: all-fail is marked failed, not ready", control_status == "failed")
+    check("A-control: all-fail recovers by itself", control_final == "ready")
 
-        ok = True
-        ok &= check("A: aggregate status is ready", status == "ready")
-        ok &= check("A: MNR stops are None", stops["MNR"] is None)
-        ok &= check("A: MNR routes are empty", routes["MNR"] == [])
-        ok &= check("A: LIRR loaded 2 stops", len(stops["LIRR"]) == 2)
-        ok &= check("A: exactly one attempt per system at settle",
-                    at_settle == {"LIRR": 1, "MNR": 1})
-        ok &= check("A: still exactly one attempt per system after the window",
-                    after_wait == {"LIRR": 1, "MNR": 1})
-        ok &= check("A: MNR was never re-downloaded", download_calls["MNR"] == 1)
-        ok &= check("A: the warmup task terminated", task.done())
-        ok &= check("A: no failure was logged for the partial load",
-                    not [m for m in new_logs if "railroad_static_status failed" in m])
-
-        # ---- control: prove the window really does contain many retries ----
-        print()
-        print("  CONTROL (both systems failing, same shortened interval and window):")
-        load_calls["LIRR"] = load_calls["MNR"] = 0
-        download_calls["LIRR"] = download_calls["MNR"] = 0
-        aggregate_calls["n"] = 0
-        gate = {"open": False}
-
-        async def gated_download(system: str, **_kwargs: object) -> None:
-            download_calls[system] += 1
-            if not gate["open"]:
-                raise RuntimeError("injected outage for both systems")
-            write_rail_zip(zips[system], system)
-
-        railroad_static._download_zip = gated_download
-        zips["LIRR"].unlink(missing_ok=True)
-        zips["MNR"].unlink(missing_ok=True)
-
-        app2 = FastAPI()
-        app2.state.railroad_static_status = "loading"
-        ctask = asyncio.create_task(warmups._warm_railroad_static(app2))
-        await asyncio.sleep(OBSERVE_S)
-        control_attempts = dict(load_calls)
-        control_status = app2.state.railroad_static_status
-        gate["open"] = True
-        for _ in range(400):
-            if app2.state.railroad_static_status == "ready":
-                break
-            await asyncio.sleep(0.005)
-        control_final = app2.state.railroad_static_status
-        ctask.cancel()
-        await asyncio.gather(ctask, return_exceptions=True)
-
-        print(f"    attempts inside the SAME {OBSERVE_S}s window : "
-              f"LIRR={control_attempts['LIRR']}  MNR={control_attempts['MNR']}")
-        print(f"    status while both were failing           : {control_status!r}")
-        print(f"    status once the outage cleared           : {control_final!r}")
-        ok &= check("A-control: the all-fail loop retries many times in the same window",
-                    min(control_attempts.values()) >= 10)
-        ok &= check("A-control: all-fail is marked failed, not ready",
-                    control_status == "failed")
-        ok &= check("A-control: all-fail recovers by itself", control_final == "ready")
-
-        return {
-            "ok": ok,
-            "attempts_at_settle": at_settle,
-            "attempts_after_window": after_wait,
-            "downloads": dict(download_calls),
-            "status": status,
-            "mnr_stops": stops["MNR"],
-            "control_attempts": control_attempts,
-            "rung0": rung0,
-        }
-    finally:
-        railroad_static.RAILROAD_STATIC_ZIPS = saved["zips"]
-        railroad_static._download_zip = saved["download"]
-        railroad_static._load_one = saved["load_one"]
-        main.STATIC_RETRY_S = saved["retry_s"]
+    return {"alone_attempts": after_wait, "control_attempts": control_attempts, "rung0": rung0}
 
 
 # --------------------------------------------------------------------------
@@ -842,14 +1102,16 @@ async def amain() -> int:
         d = await part_d()
 
     rule("SUMMARY  measured numbers")
-    print(f"  (a) railroad partial startup, Metro-North failing once")
-    print(f"      attempts per system, at settle and after {OBSERVE_S}s "
-          f"({OBSERVE_S / a['rung0']:.0f} retry intervals):")
-    print(f"        LIRR {a['attempts_at_settle']['LIRR']} -> "
-          f"{a['attempts_after_window']['LIRR']}     "
-          f"MNR {a['attempts_at_settle']['MNR']} -> {a['attempts_after_window']['MNR']}")
-    print(f"      aggregate status {a['status']!r}, railroad_stops['MNR'] "
-          f"{a['mnr_stops']!r}")
+    tries = ", ".join(str(at) for at in a["attempts"]["MNR"])
+    print(f"  (a) railroad partial startup, Metro-North's publisher down until "
+          f"{OUTAGE_ENDS_S} s after boot")
+    print(f"      attempts per system: LIRR {len(a['attempts']['LIRR'])}, "
+          f"MNR {len(a['attempts']['MNR'])} (at {tries} s)")
+    print(f"      recovered: LIRR serving from 0 s, MNR from {a['recovered_at']} s, no restart")
+    print("      BEFORE: LIRR 1, MNR 1 across 100 shortened retry intervals; MNR never recovered")
+    print(f"      control (the warmup with no worker, {OBSERVE_S / a['rung0']:.0f} shortened "
+          f"intervals): LIRR {a['alone_attempts']['LIRR']} attempt, "
+          f"MNR {a['alone_attempts']['MNR']} attempt")
     print(f"      control (both systems failing, same window): "
           f"LIRR {a['control_attempts']['LIRR']} attempts, "
           f"MNR {a['control_attempts']['MNR']} attempts")
@@ -873,16 +1135,17 @@ async def amain() -> int:
         print("DISPOSITION: FAILED TO CONFIRM THE RECORD (see the list above)")
         return 1
 
-    print("DISPOSITION: VERIFIED  A partial railroad warmup (LIRR cached, one injected "
-          "Metro-North download failure) reaches status 'ready' with MNR stops None after "
-          "exactly 1 attempt per system, and makes no further attempt across "
-          f"{OBSERVE_S / a['rung0']:.0f} shortened retry intervals, while the both-systems-fail "
-          f"control retries {a['control_attempts']['MNR']} times in the same window; "
+    print(f"DISPOSITION: PARTLY ({BRANCH})  RAILROAD HALF FIXED: with Metro-North's publisher "
+          f"down at boot, the refresh worker tried Metro-North again, alone, on the warmups' "
+          f"rungs, {len(a['attempts']['MNR'])} attempts in all at {tries} s, and it serves from "
+          f"{a['recovered_at']} s with no restart, LIRR loaded once and serving one generation "
+          "throughout. BUS HALF STILL REPRODUCES, owed to Step 4d: "
           "ensure_index runs _build_index_sync exactly once and never reaches the "
           "second build that was programmed to succeed; a partial build leaves "
           "staten_island and mta_bus_co missing (5 of 8 routes) until another "
-          "ensure_index, which only a new startup makes; and main.lifespan schedules "
-          "each warmup exactly once with no re-scheduling and no done callback.")
+          "ensure_index, which only a new startup makes, since main.lifespan schedules "
+          "it exactly once with no re-scheduling and no done callback. "
+          f"BEFORE: DISPOSITION: VERIFIED  {BEFORE}.")
     return 0
 
 

@@ -51,6 +51,17 @@ assert, because for them "no credentials" is also the state under test.
      not this machine's is refused at the socket, as a publisher that is down refuses, for
      the life of the process and whatever a script replaces or forgets to.
 
+     A REFUSAL FAILS THE SCRIPT. The app takes it for an upstream that is down and goes on, so
+     by itself it changes no record: F13 went on trying the MTA's archive once a run behind
+     this wall, and passed. So each is kept, and a process that was refused anything exits 1
+     naming the host, whatever its own verdict (_exit_if_refused); run_all.sh counts it failed.
+     A process that means to try one says so (on_purpose), and the self test alone does.
+
+     AND A PROXY DOES NOT OPEN IT. A client that is given a proxy on this machine connects to
+     that, which is loopback and is let through, and the outside host's name is only in what it
+     sends. contain() blanks the proxy variables, so a client connects for itself and meets
+     the wall.
+
 USE IT LIKE THIS. Before touching any backend module:
 
     import _hermetic
@@ -66,8 +77,12 @@ and still gets the loopback default for any seam it did not think of.
 
 from __future__ import annotations
 
+import atexit
+import contextlib
+import ipaddress
 import os
 import sys
+from collections.abc import Iterator
 
 # The loopback discard port. Nothing listens on TCP 9 on a developer machine or on
 # a CI runner, so a request addressed here fails immediately and locally rather than
@@ -94,20 +109,71 @@ CREDENTIAL_VARS = ("NJT_USERNAME", "NJT_PASSWORD")
 FORBIDDEN_HOSTS = ("raildata.njtransit.com", "njtransit.com")
 
 
-_LOCAL = ("", "localhost", "::", "::1", "0.0.0.0")
 _socket_walled = False
+# Every host the wall refused this process, in order, but those tried on_purpose.
+REFUSED: list[str] = []
+_on_purpose = False
+
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+
+def _outside_host(event: str, args: tuple) -> str | None:
+    """The outside host an audit event names, or None: a connection or a datagram to one, or a
+    lookup of its name or its address. A name is this machine's when it is localhost, and an
+    address when it is loopback's or none in particular, however either is spelled."""
+    if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        at = args[1]
+    elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
+        at = args[:1]
+    elif event == "socket.getnameinfo":
+        at = args[0]
+    else:
+        return None
+    if not isinstance(at, tuple):
+        return None  # a path is a local socket's, and a connected socket's datagram names none
+    host = at[0].decode("ascii", "replace") if isinstance(at[0], bytes) else str(at[0] or "")
+    try:
+        ip = ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return None if host.lower().rstrip(".") in ("", "localhost") else host
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return None if ip.is_loopback or ip.is_unspecified else host
 
 
 def _refuse_real_hosts(event: str, args: tuple) -> None:
-    if event == "socket.connect":
-        host = args[1][0] if isinstance(args[1], tuple) else ""  # a path is a local socket
-    elif event in ("socket.getaddrinfo", "socket.gethostbyname"):
-        host = args[0]
-    else:
-        return
-    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
-    if host not in _LOCAL and not host.startswith("127."):
+    if host := _outside_host(event, args):
+        if not _on_purpose:
+            REFUSED.append(host)
         raise ConnectionRefusedError(f"contained: this script reaches no real host, {host} included")
+
+
+def _exit_if_refused() -> None:
+    """At the process's end, whatever it decided about itself: exit 1 and name what it tried.
+
+    os._exit, because an exit handler cannot change the status any other way: with the output
+    flushed, and after every handler registered since contain(). One registered before it does
+    not run, so a refused run of a script that clears its temporary directory leaves it."""
+    if REFUSED:
+        counts = ", ".join(f"{host} ({REFUSED.count(host)})" for host in dict.fromkeys(REFUSED))
+        sys.stdout.flush()
+        print(
+            f"CONTAINMENT: this script tried an outside host, and was refused: {counts}. A record "
+            "is not made by asking a publisher: answer that request inside the script.",
+            file=sys.stderr,
+            flush=True,
+        )
+        os._exit(1)
+
+
+@contextlib.contextmanager
+def on_purpose() -> Iterator[None]:
+    """For a test of the wall: what is refused in here does not fail the process."""
+    global _on_purpose
+    _on_purpose = True
+    try:
+        yield
+    finally:
+        _on_purpose = False
 
 
 def wall_the_socket() -> None:
@@ -115,7 +181,16 @@ def wall_the_socket() -> None:
     global _socket_walled
     if not _socket_walled:
         _socket_walled = True
+        atexit.register(_exit_if_refused)
         sys.addaudithook(_refuse_real_hosts)
+
+
+def open_no_proxy() -> None:
+    """Every client of this process connects for itself, and so meets wall 3. BLANKED for the
+    reason the credentials are, and NO_PROXY=* because with no variable set
+    urllib.request.getproxies, which httpx asks, reads the machine's own settings on macOS."""
+    blank(*PROXY_VARS, *(name.lower() for name in PROXY_VARS))
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 
 
 def contain(*, keep_credentials: bool = False) -> None:
@@ -131,6 +206,7 @@ def contain(*, keep_credentials: bool = False) -> None:
         # has already put its own address here and must keep it.
         os.environ.setdefault(name, f"{LOOPBACK}/blocked/{name.lower()}")
     wall_the_socket()
+    open_no_proxy()
     if not keep_credentials:
         drop_credentials()
 

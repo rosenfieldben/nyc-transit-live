@@ -1594,7 +1594,11 @@ def arm4(consts: dict) -> dict:
         "ARM4 the fresh interpreter ran the drive and reported",
         proc.returncode == 0 and payload is not None,
         f"exit {proc.returncode}"
-        + ("" if payload is not None else f"; stderr tail: {proc.stderr[-600:]!r}"),
+        + (
+            ""
+            if proc.returncode == 0 and payload is not None
+            else f"; stderr tail: {proc.stderr[-600:]!r}"
+        ),
     )
     if payload is None:
         return {}

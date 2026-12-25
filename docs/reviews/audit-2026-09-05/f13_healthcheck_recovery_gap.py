@@ -91,7 +91,13 @@ INJECTED (explicitly, because no committed fixture can supply these faults):
      shape from backend/tests/test_api.py::test_lifespan_starts_polls_and_shuts_down_cleanly,
      so startup and polling reach no network at all. NJ Transit stays unconfigured
      (credentials are scrubbed from the environment below), so no NJT mint is spent
-     and no NJT host is contacted.
+     and no NJT host is contacted. AMENDED ON claude/release2-step4b-refresh, 2026-12-25
+     (Release 2, Step 4b): and the refresh's transfer, answered here with a 304. The one
+     worker checks the subway's archive too since then, and at once when a start found it
+     in the cache, which is what the canned archive below reads as: it is on the cache path
+     and no download of this process put it there. So this script tried the MTA's archive
+     host once a run, for real until the containment refused it. The cold start's download
+     refuses to run. No check, count or claim moved.
   2. THE FAULT ITSELF: on the second poll cycle the stubbed bus fetcher raises a
      BaseException subclass. That is not caught by _poll_feeds's `except Exception`
      (its own comment says so), so the real poll loop dies exactly as that comment
@@ -709,6 +715,7 @@ async def part3_dead_task(cadence: dict) -> dict:
     import pollers
     import railroad_static
     import static_data
+    import static_shared
 
     kill = {"armed": False, "cycles": 0}
 
@@ -755,6 +762,14 @@ async def part3_dead_task(cadence: dict) -> dict:
     async def fake_ensure_index():
         return None
 
+    async def not_modified(url, held, **_):
+        # The transfer of the worker's check of the subway's canned archive, due at once: its
+        # publisher's word that nothing changed (Release 2, Step 4b).
+        return static_shared.Answer(None)
+
+    async def no_download(url, *_):
+        raise SystemExit(f"GUARD: refused a download of {url!r}")
+
     async def fake_refresh_alerts(app, client):
         # No network. The alerts feed is not a /healthz input; this stub only keeps
         # the second background task off the wire.
@@ -778,6 +793,8 @@ async def part3_dead_task(cadence: dict) -> dict:
         (path_static, "load_path_static", fake_load_path_static),
         (ferry_static, "load_ferry_static", fake_load_ferry_static),
         (bus_static, "ensure_index", fake_ensure_index),
+        (static_shared, "conditional_get", not_modified),
+        (static_shared, "_stream_to_file", no_download),
         (pollers, "_refresh_alerts", fake_refresh_alerts),
         (pollers, "POLL_INTERVAL_S", 0.05),
         (pollers, "ALERT_POLL_INTERVAL_S", 0.05),

@@ -4,10 +4,25 @@ pytest's rootless collection puts this directory on sys.path, so test modules
 import from here directly (`from conftest import golden_fixture_guard`).
 """
 
+import atexit
+import ipaddress
 import os
 import sys
 
 import pytest
+
+# ---------------------------------------------------------------------------
+# No proxy (Release 2, Step 4b), before anything below or any test makes a client
+# ---------------------------------------------------------------------------
+# A CLIENT THAT IS GIVEN A PROXY CONNECTS TO THE PROXY, and where that listens on this machine
+# the wall below lets it through: the outside host's name is only ever in what is sent. (A
+# workspace whose HTTPS_PROXY is on loopback ran this suite whole, wall and all, and reached
+# five real hosts.) So a client here connects for itself and meets the wall. SET EMPTY, for a
+# variable that is absent is one load_dotenv fills; and NO_PROXY=* because with none set
+# urllib.request.getproxies, which httpx asks, reads the machine's own proxy settings on macOS.
+for _name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+    os.environ[_name] = os.environ[_name.lower()] = ""
+os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 
 
 def golden_fixture_guard(sentinel, gen_script):
@@ -33,6 +48,10 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "missing_golden(reason): golden fixture absent in CI; fails the test at setup",
+    )
+    config.addinivalue_line(
+        "markers",
+        "tries_outside_hosts: a test of the wall, which tries an outside host on purpose",
     )
 
 
@@ -90,7 +109,31 @@ def static_state_ends_with_its_test():
 # No test reaches a real host (Release 2, Step 4b)
 # ---------------------------------------------------------------------------
 
-_LOOPBACK = ("", "localhost", "::", "::1", "0.0.0.0")
+# Every host refused since the last test was asked about it, in order (_tried).
+_REFUSED: list[str] = []
+
+
+def _outside_host(event: str, args: tuple) -> str | None:
+    """The outside host an audit event names, or None: a connection or a datagram to one, or a
+    lookup of its name or its address. A name is this machine's when it is localhost, and an
+    address when it is loopback's or none in particular, however either is spelled."""
+    if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        at = args[1]
+    elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
+        at = args[:1]
+    elif event == "socket.getnameinfo":
+        at = args[0]
+    else:
+        return None
+    if not isinstance(at, tuple):
+        return None  # a path is a local socket's, and a connected socket's datagram names none
+    host = at[0].decode("ascii", "replace") if isinstance(at[0], bytes) else str(at[0] or "")
+    try:
+        ip = ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return None if host.lower().rstrip(".") in ("", "localhost") else host
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return None if ip.is_loopback or ip.is_unspecified else host
 
 
 def _refuse_real_hosts(event, args):
@@ -101,19 +144,68 @@ def _refuse_real_hosts(event, args):
     for their archives by itself, one of them at once after a start over a cache, and downloads
     again a railroad system that failed. A test that boots the app and does not know that asks
     the real ones, and passes. (One did already: the lifespan smoke test's alerts poll asked
-    five real alert feeds at every run, until this.)"""
-    if event == "socket.connect":
-        host = args[1][0] if isinstance(args[1], tuple) else ""  # a path is a local socket
-    elif event in ("socket.getaddrinfo", "socket.gethostbyname"):
-        host = args[0]
-    else:
-        return
-    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
-    if host not in _LOOPBACK and not host.startswith("127."):
+    five real alert feeds at every run.)
+
+    AND A REFUSAL IS HEARD. It is raised inside app code that takes it for an upstream that is
+    down, records it and goes on, so by itself it changes no test's result: the smoke test went
+    on trying its five behind this wall, and passed. So each is kept, and the test that made it
+    fails (pytest_runtest_call); one made once no test is running fails the run
+    (_exit_if_refused). A thread that outlives its test can be heard in a later one.
+
+    THIS PROCESS'S ALONE. A process a test starts has the blank proxy variables above and not
+    the wall."""
+    if host := _outside_host(event, args):
+        _REFUSED.append(host)
         raise ConnectionRefusedError(f"no test reaches {host}")
 
 
 sys.addaudithook(_refuse_real_hosts)
+
+
+def _tried(item: pytest.Item | None) -> str | None:
+    """What to fail with for the hosts the wall has refused since this was last asked, or None
+    for none and for a test marked tries_outside_hosts, the one exception."""
+    hosts, _REFUSED[:] = list(_REFUSED), []
+    if not hosts or (item is not None and item.get_closest_marker("tries_outside_hosts")):
+        return None
+    counts = ", ".join(f"{host} ({hosts.count(host)})" for host in dict.fromkeys(hosts))
+    return f"tried an outside host, and the wall refused it: {counts}. Stub what asked."
+
+
+def pytest_collection_finish(session):
+    """An attempt made while the test modules were imported is no one test's."""
+    if said := _tried(None):
+        raise pytest.UsageError(f"importing the tests {said}")
+
+
+def _exit_if_refused():
+    """What the wall refused after the last test ended, to a thread that outlived it: too late
+    for any test, so the process says it and exits 1."""
+    if said := _tried(None):
+        sys.stdout.flush()
+        print(f"after the last test, something {said}", file=sys.stderr, flush=True)
+        os._exit(1)
+
+
+atexit.register(_exit_if_refused)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """A refusal during a test, or during its setup, fails it. A test that fails by itself keeps
+    its own failure, and the refusal is told at its teardown."""
+    result = yield
+    if said := _tried(item):
+        pytest.fail(f"this test {said}", pytrace=False)
+    return result
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    result = yield
+    if said := _tried(item):
+        pytest.fail(f"this test {said}", pytrace=False)
+    return result
 
 
 @pytest.fixture(autouse=True)
@@ -123,12 +215,15 @@ def no_check_reaches_a_publisher():
     A process that starts over a cache checks each archive at once (Q10), so a test that boots
     the app over archives on disk would otherwise ask the five real publishers for theirs.
     A test of the transfer itself takes the real one by its import (test_static_validators).
+    THIS STANDS IN FRONT OF THE WALL, and its refusal is taken by the check for a failed
+    transfer, so it is kept with the wall's: the test that asked fails, and is to answer it.
 
     A patch of its own and not the monkeypatch fixture's, which would then be set up before
     static_state_ends_with_its_test and undone after it."""
     import static_shared
 
     async def refused(url, held, **kwargs):
+        _REFUSED.append(url)
         raise AssertionError(f"a refresh check in this test asked {url}")
 
     with pytest.MonkeyPatch.context() as patch:

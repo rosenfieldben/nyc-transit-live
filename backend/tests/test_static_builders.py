@@ -378,7 +378,8 @@ def test_a_builder_makes_the_generation_of_the_file_it_is_given(archive, tmp_pat
         identity.service_from,
         identity.service_through,
     ) == FACTS[archive]
-    # Until Step 4b keeps a validator from the download, there is none to publish.
+    # The build reads a file: which response its bytes came in is the loader's to say
+    # (static_shared.arrived).
     assert (identity.etag, identity.last_modified) == (None, None)
     assert identity.degraded_members == {}
     assert identity.trailing_bytes == 0

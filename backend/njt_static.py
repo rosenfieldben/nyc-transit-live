@@ -1711,6 +1711,7 @@ async def load_njt_static(*, now: float | None = None) -> NjtGeneration | None:
             "NJ Transit stop_times.txt has no usable rows; "
             "routes-per-station and the scheduled stop schedule will be empty"
         )
+    generation = static_shared.arrived(generation)
     logger.info(
         "Loaded NJ Transit static GTFS: %d stations, %d route lines, %d trips, "
         "service %s to %s, content %s",

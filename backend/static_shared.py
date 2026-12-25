@@ -41,7 +41,7 @@ import tempfile
 import time
 import zipfile
 import zlib
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Set
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Set
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
@@ -526,8 +526,10 @@ class ArchiveIdentity:
     publishes as static_archives.<archive>.generation, and what a refresh compares by.
 
     `content` IS THE COMPARISON, not `sha256` (archive_content_digest says why). `etag` and
-    `last_modified` are the publisher's own, None where it sent none: NJ Transit's getGTFS
-    sent neither on Step 0's run 496, and its download path keeps no headers.
+    `last_modified` are the validators of the RESPONSE THESE BYTES CAME IN, as the publisher
+    sent them (`arrived`, `with_validators`), None where it sent none and where the bytes came
+    from a cache file, which keeps none: NJ Transit's getGTFS sent neither on Step 0's run
+    496, and its download path keeps no headers.
     `service_from` and `service_through` are read for identity, not as gates; for NJ
     Transit `service_through` is the gate's own service_span, so the valid-through date the
     operator reads and the one the gate judged cannot differ. `trailing_bytes` is what a
@@ -549,8 +551,12 @@ class ArchiveIdentity:
     trailing_bytes: int
     built_at: float
     promoted_at: float | None = None
-    # The bus index's per-borough identities (Step 4); None for every archive until then.
+    # The bus index's per-borough identities (Step 4d); None for every archive until then.
     boroughs: dict[str, ArchiveIdentity | None] | None = None
+    # NOT PUBLISHED, and about the start rather than the publication: whether these bytes are
+    # those of a cache file no download of this process wrote, so that the archive's first
+    # check is due at once (Q10; "Open at the build", item 65). False where nothing says so.
+    from_cache: bool = False
 
     def published(self) -> dict:
         """The identity as /api/status serves it (models.ArchiveIdentityStatus)."""
@@ -603,10 +609,71 @@ def archive_identity(
 
 
 # ---------------------------------------------------------------------------
+# A response's validators (Release 2, Step 4b; the design's 3.2, "Open at the build" item 61)
+# ---------------------------------------------------------------------------
+
+
+class Validators(NamedTuple):
+    """One response's `ETag` and `Last-Modified`, the text the publisher sent, None for each
+    it sent none of. A weak tag stays weak.
+
+    TO BE SENT BACK, AND NOTHING ELSE. No code compares one validator's text with another's,
+    and none reads one as the archive's identity or as proof of a change: the ferry's host has
+    printed two texts for one archive's bytes (6.3's "Owed to Step 4"). A 304 is the
+    publisher's own word that nothing changed; for a 200 only `content` and `sha256` say."""
+
+    etag: str | None = None
+    last_modified: str | None = None
+
+    def headers(self) -> dict[str, str]:
+        """The conditional headers of a request that carries these, each only where held.
+
+        A validator outside ASCII is not sent: httpx refuses to encode one, so carrying it
+        would end every later check as a failure, where a request without it costs a body."""
+        carried = {"If-None-Match": self.etag, "If-Modified-Since": self.last_modified}
+        return {name: held for name, held in carried.items() if held and held.isascii()}
+
+
+NO_VALIDATORS = Validators()
+
+
+def validators_of(headers: Mapping[str, str]) -> Validators:
+    """The validators a response carries; an empty header is one it did not send."""
+    return Validators(headers.get("etag") or None, headers.get("last-modified") or None)
+
+
+# ---------------------------------------------------------------------------
 # Building a generation (Release 2, Step 4a; the design's 3.1)
 # ---------------------------------------------------------------------------
 
 _Generation = TypeVar("_Generation", bound="DataclassInstance")
+
+
+# archive -> (sha256, validators) of the last response staged_fetch promoted in this process.
+# Beside _ARCHIVE_STATUS and not in it: what is there is served, and this is for `arrived`.
+_LAST_RESPONSE: dict[str, tuple[str, Validators]] = {}
+
+
+def with_validators(generation: _Generation, validators: Validators) -> _Generation:
+    """`generation`, its identity naming the validators of the response its bytes came in."""
+    identity: ArchiveIdentity = generation.identity  # type: ignore[attr-defined]
+    named = replace(identity, etag=validators.etag, last_modified=validators.last_modified)
+    return replace(generation, identity=named)  # type: ignore[call-arg]
+
+
+def arrived(generation: _Generation) -> _Generation:
+    """A cold start's generation, its identity saying which response its bytes came in ("Open
+    at the build", items 61 and 65): the one this process downloaded, whose validators it
+    names, or none, the bytes a cache file's from before this process (from_cache).
+
+    MATCHED BY THE BYTES' sha256, never by the order things happened in. The build reads a
+    path, and what is on it can be this attempt's download, an earlier attempt's whose build
+    failed, or a file the process found there; only the bytes say which."""
+    identity: ArchiveIdentity = generation.identity  # type: ignore[attr-defined]
+    sha256, validators = _LAST_RESPONSE.get(identity.archive, (None, NO_VALIDATORS))
+    if sha256 == identity.sha256:
+        return with_validators(generation, validators)
+    return replace(generation, identity=replace(identity, from_cache=True))  # type: ignore[call-arg]
 
 
 class GenerationBuildError(Exception):
@@ -1018,6 +1085,7 @@ def archive_status() -> dict[str, dict]:
 def reset_archive_status() -> None:
     """Clear the record. For tests: this is module state, so it outlives an app."""
     _ARCHIVE_STATUS.clear()
+    _LAST_RESPONSE.clear()
 
 
 def _entry(key: str) -> dict:
@@ -1090,8 +1158,10 @@ def describe_failure(exc: BaseException) -> str:
 DOWNLOAD_DEADLINE_S = 120
 
 
-async def _stream_to_file(url: str, dest: Path, deadline_s: float) -> None:
-    """The default transfer: stream `url` into `dest` under a whole-transfer deadline.
+async def _stream_to_file(url: str, dest: Path, deadline_s: float) -> Validators:
+    """The default transfer: stream `url` into `dest` under a whole-transfer deadline, and
+    return the response's validators (Release 2, Step 4b). It carries none: a start that
+    downloads has nothing for a publisher to match.
 
     follow_redirects=True IS LOAD-BEARING, not tidiness (14a). The ferry utility
     URL 302s to the resource zip, and httpx returns the 302 unfollowed by default,
@@ -1107,6 +1177,46 @@ async def _stream_to_file(url: str, dest: Path, deadline_s: float) -> None:
                 with dest.open("wb") as handle:
                     async for chunk in resp.aiter_bytes():
                         handle.write(chunk)
+                return validators_of(resp.headers)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What a conditional GET got: the whole body and its response's validators at a 200, and
+    at a 304 no body (`raw` None) and no validators, since a 304 changes nothing held."""
+
+    raw: bytes | None
+    validators: Validators = NO_VALIDATORS
+
+
+async def conditional_get(
+    url: str, held: Validators, *, deadline_s: float = DOWNLOAD_DEADLINE_S
+) -> Answer:
+    """THE REFRESH'S TRANSFER for an archive with a public URL (the design's 3.2): one GET
+    carrying the validators `held`, under the whole-transfer deadline.
+
+    THE STATUS IS READ BEFORE ANYTHING RAISES FOR IT: httpx's raise_for_status raises at a 304,
+    which is the answer an unchanged archive is meant to give. Any status but 200 and 304 is
+    raised as httpx's own error, a success with another status included (a 206 is part of a
+    body), so describe_failure words each as it words the cold start's.
+
+    Redirects are followed for the reason _stream_to_file gives; httpx carries both
+    conditional headers through them (measured for the ferry's 302, the design's 2.2). The
+    body is returned, not written: the check hashes it, and writes a stage only for a body
+    that is not the publication already serving."""
+    async with asyncio.timeout(deadline_s):
+        async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+            async with client.stream("GET", url, headers=held.headers()) as resp:
+                if resp.status_code == httpx.codes.NOT_MODIFIED:
+                    return Answer(None)
+                resp.raise_for_status()
+                if resp.status_code != httpx.codes.OK:
+                    raise httpx.HTTPStatusError(
+                        f"unexpected status {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                return Answer(await resp.aread(), validators_of(resp.headers))
 
 
 async def staged_fetch(
@@ -1117,7 +1227,7 @@ async def staged_fetch(
     key: str,
     label: str,
     deadline_s: float = DOWNLOAD_DEADLINE_S,
-    download: Callable[[str, Path, float], Awaitable[None]] | None = None,
+    download: Callable[[str, Path, float], Awaitable[Validators | None]] | None = None,
     validate_when_replacing: Callable[[zipfile.ZipFile], None] | None = None,
     cache_serves: bool | None = None,
 ) -> None:
@@ -1147,7 +1257,9 @@ async def staged_fetch(
     happens or does not.
 
     `download` is injectable so tests can publish bytes without a socket; it
-    defaults to the streaming transfer above.
+    defaults to the streaming transfer above. The validators it returns are kept beside the
+    promoted bytes' sha256 (_LAST_RESPONSE), for the generation built from them to name; a
+    transfer that returns none (NJ Transit's, a test's) promotes bytes with none.
 
     THE TWO-MODE RULE, for what `validate_when_replacing` checks (the operator's ruling
     on the A02 branch's review). `validate` is the always-gate: what the layer cannot
@@ -1198,7 +1310,7 @@ async def staged_fetch(
     logger.info("Downloading %s from %s", label, url)
     transfer = download or _stream_to_file
     try:
-        await transfer(url, stage, deadline_s)
+        received = await transfer(url, stage, deadline_s)
         # OFF THE SERVING LOOP (A02's measurement, A09's arm 1). Validation is
         # synchronous CPU, and the subway's parses every member its load reads: 1.1 to
         # 1.5 s on the live publication, during which every other coroutine sharing
@@ -1229,6 +1341,7 @@ async def staged_fetch(
                     exc,
                     dest,
                 )
+        sha256 = await asyncio.to_thread(_file_sha256, stage)
     except BaseException as exc:
         stage.unlink(missing_ok=True)
         # A cancellation is not a publication failure and must not be recorded as
@@ -1257,5 +1370,10 @@ async def staged_fetch(
         # did not happen.
         _record(key, promoted=False, error=describe_failure(exc))
         raise
+    _LAST_RESPONSE[key] = (sha256, received or NO_VALIDATORS)
     _record(key, promoted=True, degraded=degraded)
     logger.info("Promoted %s to %s", label, dest)
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()

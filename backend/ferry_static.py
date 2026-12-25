@@ -40,6 +40,7 @@ from static_routes import fold_stop_routes
 from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
+    arrived,
     build_generation,
     build_off_the_loop,
     cache_is_fresh,
@@ -539,7 +540,7 @@ async def load_ferry_static(build: Build | None = None) -> dict | FerryGeneratio
             )
     try:
         if build is not None:
-            return await build_off_the_loop(build, zip_path)
+            return arrived(await build_off_the_loop(build, zip_path))
         data = _parse_zip(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same

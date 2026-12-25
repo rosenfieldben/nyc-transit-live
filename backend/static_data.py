@@ -22,6 +22,7 @@ from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
     StaticValidationError,
+    arrived,
     build_generation,
     build_off_the_loop,
     cache_is_fresh,
@@ -891,4 +892,5 @@ async def load_subway_generation(loaders: SubwayLoaders | None = None) -> Subway
     discarded as it fails, as each loader discards one (the residual arm, A02)."""
     archive = SUBWAY_GTFS_ZIP
     with _discarding_an_unreadable_cache(archive):
-        return await build_off_the_loop(build_subway_generation, archive, loaders=loaders)
+        generation = await build_off_the_loop(build_subway_generation, archive, loaders=loaders)
+    return arrived(generation)

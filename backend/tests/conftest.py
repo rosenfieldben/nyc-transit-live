@@ -47,9 +47,11 @@ def pytest_runtest_setup(item):
 # ---------------------------------------------------------------------------
 
 # What main.app holds of the static archives (Release 2, Step 4a): the generations, the
-# generations its live rows were decoded under, and the four warmups' own records.
+# generations its live rows were decoded under, and the four warmups' own records; and the
+# refresh worker, whose records /api/status serves beside the generations (Step 4b).
 STATIC_STATE = (
     "static",
+    "static_refresh",
     "rows_generations",
     "subway_static_status",
     "railroad_static_status",
@@ -82,6 +84,31 @@ def static_state_ends_with_its_test():
             setattr(state, name, before[name])
         else:
             delattr(state, name)
+
+
+# ---------------------------------------------------------------------------
+# No refresh check reaches a publisher (Release 2, Step 4b)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def no_check_reaches_a_publisher():
+    """The refresh's conditional GET refuses, in every test that does not put its own in.
+
+    A process that starts over a cache checks each archive at once (Q10), so a test that boots
+    the app over archives on disk would otherwise ask the five real publishers for theirs.
+    A test of the transfer itself takes the real one by its import (test_static_validators).
+
+    A patch of its own and not the monkeypatch fixture's, which would then be set up before
+    static_state_ends_with_its_test and undone after it."""
+    import static_shared
+
+    async def refused(url, held, **kwargs):
+        raise AssertionError(f"a refresh check in this test asked {url}")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(static_shared, "conditional_get", refused)
+        yield
 
 
 # ---------------------------------------------------------------------------

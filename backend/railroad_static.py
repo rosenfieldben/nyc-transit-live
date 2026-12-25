@@ -31,6 +31,7 @@ from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
     GenerationBuildError,
+    arrived,
     build_generation,
     build_off_the_loop,
     cache_is_fresh,
@@ -632,7 +633,7 @@ async def _load_one(system: str, build: Build | None = None) -> dict | RailroadG
             )
     try:
         if build is not None:
-            return await build_off_the_loop(build, system, zip_path)
+            return arrived(await build_off_the_loop(build, system, zip_path))
         data = _parse_system(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same

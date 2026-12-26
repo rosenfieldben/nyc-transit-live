@@ -1,15 +1,17 @@
 """The README's runbook for a deploy and a Redeploy (Release 2, docs/design/static-refresh.md
-4.10, with Step 2's rulings of 2026-12-10), pinned where an operator reads it.
+4.10, with Step 2's rulings of 2026-12-10 and Step 4b's, "Open at the build", items 69 and
+74), pinned where an operator reads it.
 
 THE RUNBOOK IS A PROCEDURE, NOT PROSE. It is what an operator does before a merge Railway
 deploys and before a hand Redeploy, and the rulings that shaped it were each a decision with a
-reason (a cold start loads what the interlock holds back; a publisher refusing at a cold start
-leaves its system dark until the next one). Since ruling L (Ben's decision, 2026-12-11;
-Claude's fifth pass on PR #165) the Redeploy for NJ Transit's refresh is Ben's recorded
-decision and nothing licenses it: the licence, its sentence and the four clauses that voided
-it are withdrawn, and rulings F, G, H and K with them. So the sentences that carry those
-decisions are pinned here, as literals, and a change to one fails a test and has to be made on
-purpose. Whitespace is folded first, because the README wraps its lines where an editor likes.
+reason (a cold start loads what the interlock holds back; a cold start into a publisher's
+outage serves nothing of that system until the publisher answers). Since ruling L (Ben's
+decision, 2026-12-11; Claude's fifth pass on PR #165) the Redeploy for NJ Transit's refresh is
+Ben's recorded decision and nothing licenses it: the licence, its sentence and the four clauses
+that voided it are withdrawn, and rulings F, G, H and K with them. So the sentences that carry
+those decisions are pinned here, as literals, and a change to one fails a test and has to be
+made on purpose. Whitespace is folded first, because the README wraps its lines where an editor
+likes.
 
 PINNED CONTIGUOUS where a sentence slipped in between two could change what they mean (the
 fifth review round's F5): each part of ruling L's rule is pinned whole, through the opening of
@@ -29,6 +31,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import public_archives
 import static_refresh
 
 README = Path(__file__).resolve().parents[2] / "README.md"
@@ -60,12 +63,16 @@ def _contract_monitor() -> str:
     return re.sub(r"\s+", " ", text[start:end])
 
 
-def test_the_read_before_a_deploy_has_five_conditions():
-    """4.10's four conditions and Step 2's ruling 4's fifth, each as the operator reads it."""
+def test_the_read_before_a_deploy_has_six_conditions():
+    """4.10's four conditions, Step 2's ruling 4's fifth with the reason Step 4b's rulings
+    restate for it, and Step 4b's own sixth ("Open at the build", item 69, its reason as item
+    74 restates it), each as the operator reads it. The last two are pinned whole, on to the
+    sentence after them, their reasons being what a reader weighs them by; and the fifth's old
+    reason, a cold start as the only recovery, is gone, and the sixth's first one."""
     runbook = _runbook()
     assert (
         "before any merge Railway deploys, and before a hand Redeploy**, read `GET /api/status` "
-        "and `GET /healthz` and go ahead only when all five hold:"
+        "and `GET /healthz` and go ahead only when all six hold:"
     ) in runbook
     for condition in (
         "1. `static_archives.njt.last_check` is `unchanged` or `promoted`;",
@@ -77,14 +84,48 @@ def test_the_read_before_a_deploy_has_five_conditions():
         "cold start must mint);",
         "5. no publisher is refusing: `subway_feeds.failed`, `railroad_feeds.failed`, "
         "`path_feeds.failed`, `ferry_feeds.failed` and `njt_feeds.failed` are all empty, and the "
-        "newest scheduled monitor run's static lines show no publisher unreachable",
+        "newest scheduled monitor run's static lines show no publisher unreachable (the running "
+        "process holds a good generation of every archive and keeps serving it through a "
+        "publisher's outage, where a cold start into that outage serves nothing of that system "
+        "until the publisher answers: on 2026-12-10 NYC Ferry's whole host answered 503 for "
+        "hours); 6. ",
+        "6. each of `static_archives.subway`, `.railroad_LIRR`, `.railroad_MNR`, `.path` and "
+        "`.ferry` that holds a generation reads `last_check` `unchanged` or `promoted`, and "
+        "`/healthz`'s `degraded` does not name `static-refresh-failing` (a refused check means "
+        "the publisher is serving something a refresh keeps out, which a cold start would load "
+        "whole, load with less than is serving now, or not load at all; a failed one means the "
+        "publisher is not answering this process). This one holds from Step 4b's own merge on, "
+        "so the read before that merge is the first five. Otherwise wait: ",
     ):
         assert condition in runbook, condition
-    assert "Step 4's per-component retry is where this condition is read again" in runbook
     assert (
         "Otherwise wait: for a check that reads so, and under a mint hold for its end, the next "
         "Eastern midnight plus 60 s."
     ) in runbook
+    for gone in (
+        "all five hold",
+        "until the next cold start",
+        "per-component retry",
+        # The sixth's reason before item 74: a framing refusal is one a cold start loads whole.
+        "something the gates keep out",
+        "without the member a refresh refuses it for",
+    ):
+        assert gone not in runbook, gone
+
+
+def test_the_read_is_the_merges_own_and_watches_six_clocks():
+    """Item 74: the read is taken again if ANY archive's next check has come due since, and not
+    NJ Transit's alone: a check the read did not see can have been refused. Pinned whole, from
+    the sentence before it to the heading after it."""
+    assert (
+        "and the values read and the choice are recorded in that merge's pull request. "
+        "**The read is the merge's own**, or the Redeploy's. It is taken in the minutes before "
+        "it, and taken again if any archive's `next_check_at`, as the read gave it, has passed "
+        "before the merge or the Redeploy: a check the read did not see can have started a hold, "
+        "promoted a publication that the read's values do not show, or been refused. From Step "
+        "4b's merge on that is six clocks, `static_archives.njt`'s and the other five's, which "
+        "come round every hour. " + _HEADING
+    ) in _runbook()
 
 
 # Ruling L's rule, part by part, as the runbook states it (Claude's fifth pass on PR #165,
@@ -166,16 +207,55 @@ _E = (
     "case: a Redeploy would load the very publication the interlock is keeping out (Q21). "
 )
 _F = (
-    "Two rules stay rules. Conditions 4 and 5 of the read before a deploy apply to it (its "
+    "Two rules stay rules. Conditions 4, 5 and 6 of the read before a deploy apply to it (its "
     "first three are read, recorded and weighed above, not applied): under a mint hold it waits "
-    "for the hold's end, and while a publisher refuses, NJ Transit's usage limit included "
-    '(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits. And what '
+    "for the hold's end; while a publisher refuses, NJ Transit's usage limit included "
+    '(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits; and while '
+    "one of the other five archives reads `refused` or `failed`, or its `refresh_failing` names "
+    "an arm, it waits. `static-refresh-failing` named for NJ Transit's refresh alone, each of "
+    "the five's `refresh_failing` empty, is the question this Redeploy answers and does not stop "
+    "it. And what "
     "is recorded, in a day-one record in the ledger (`docs/reviews/audit-2026-10-12.md`) on a "
     "docs-only close-out branch: the values of the reads, the run (its number, databaseId and "
     "`created_at`), the decision either way, and the day-one read after a Redeploy. A Redeploy "
     "has no pull request; \"that merge's pull request\" is a deploying merge's place only. "
 )
 _AFTER = "**For another archive**"
+# Item 74: how the same read applies where the Redeploy is itself the answer to the sixth.
+_ANOTHER = (
+    _AFTER + " (the subway, the railroads, PATH, the ferry, whose publications a running "
+    "process checks every hour and takes itself since Step 4b; and the bus index, which it "
+    "does not refresh until the design's Step 4d): if its publication is good and the "
+    "process will not take it, the Redeploy is the cure, under the same read before a "
+    "deploy, its sixth condition read so: "
+    "- **for the archive being cured** the sixth is read, recorded and weighed, not applied, as "
+    "NJ Transit's first three are at NJ Transit's Redeploy: its `last_check`, "
+    "`last_refresh_error`, `consecutive_failures` and `refresh_failing`; "
+    "- **for every other archive** it applies. `static-refresh-failing` on `/healthz` is one "
+    "code for six archives, so read each archive's `refresh_failing` before saying whose it is: "
+    "the code stops the Redeploy only where another archive's names an arm; "
+    "- **the publication is checked independently first**: the newest scheduled monitor run's "
+    "static line for that archive downloaded it and passed the app's gate; "
+    "- **what is weighed is `last_refresh_error`**, because a cold start has only its own gates. "
+    "A publication a refresh refused for its framing (bytes after the archive's end or before "
+    "its start, a member named twice) a cold start loads whole; the framing is judged first, so "
+    "that refusal says nothing of what else is wrong with it. One refused for a decorative "
+    "member that does not draw, or for having none of something the schedule serving has "
+    '("the build has none of these, and the schedule serving has:" and their names), a cold '
+    "start loads with less than is serving now, so the Redeploy is a loss there and not a cure, "
+    "though the monitor's static line may pass it; where the publisher dropped the thing on "
+    "purpose and the publication is right, that Redeploy is how it is taken, as Ben's recorded "
+    "choice. Where it names the ferry's accessibility marks (`stops.wheelchair`), the docks go on "
+    "being served as the old publication marked them, so the marks are checked against the "
+    "operator before the Redeploy takes the publication or they are left standing. One the "
+    "always-gate refuses a cold start does not load at all; "
+    "- **a `failed` check is not a publication the process will not take.** It means the "
+    "publisher is not answering this process, and a cold start that meets the same answer serves "
+    "nothing of that system. There the Redeploy waits for a check that reads `unchanged` or "
+    "`promoted`, or goes ahead as Ben's recorded choice. "
+    "It is recorded where NJ Transit's is: a day-one record that opens a docs-only close-out "
+    "branch, with the read's values and the choice."
+)
 
 
 def test_ruling_l_heads_the_redeploy_for_nj_transits_refresh():
@@ -245,12 +325,16 @@ def test_ruling_l_e_the_served_record_shows_the_last_check_and_the_log_the_rest(
 
 def test_the_monitoring_section_names_held_unjudged_since_and_its_bound():
     """Ruling O (c) where the README lists the refresh's served fields: held_unjudged_since,
-    what it is, when its bound promotes, and when it is null."""
+    what it is, when its bound promotes, and when it is null, which on the five archives no
+    interlock judges is always (Step 4b's item 67)."""
     assert (
         "and since Step 2 `last_good_at`, `refresh_failing` and `held_unjudged_since`, the end "
         "of the first of an unbroken run of holds no decode could judge (Q21's bound promotes "
         "one timer period after it; null where the hold on record was judged or there is none: "
-        "ruling O, Claude's sixth pass on PR #165)); the other archives carry those fields null"
+        "ruling O, Claude's sixth pass on PR #165)); an archive that holds no schedule carries "
+        "those fields null. The four that are the interlock's (`held_back_since`, "
+        "`held_back_content`, `held_unjudged_since`, `interlock_counts`) are NJ Transit's alone, "
+        "null on the other five always,"
     ) in _monitoring()
 
 
@@ -264,7 +348,9 @@ def test_ruling_l_e_the_considerations_each_named_with_the_review_that_found_it(
 
 def test_ruling_l_f_two_rules_stay_rules_and_what_is_recorded():
     """Item 1 (f): conditions 4 and 5 of the read before a deploy (a mint hold; no publisher
-    refusing, NJ Transit's usage limit included), and the ledger's record: the reads' values,
+    refusing, NJ Transit's usage limit included), with the sixth since Step 4b's item 74 (one of
+    the other five refusing or failing, the code of NJ Transit's own refresh being the question
+    and no bar), and the ledger's record: the reads' values,
     the run, the decision either way, and the day-one read after a Redeploy. Pinned whole,
     through the paragraph after it."""
     assert _F + _AFTER in _runbook()
@@ -427,14 +513,19 @@ def test_the_monitor_section_says_what_the_line_says_of_its_download():
         assert gone not in monitor, gone
 
 
-def test_another_archives_redeploy_is_recorded_where_nj_transits_is():
-    """Ruling 2 ("Open at the build", item 10): another archive's Redeploy goes in a day-one
-    record that opens a docs-only close-out branch, where NJ Transit's decision is recorded
-    (item 1 (f) pins that record)."""
-    assert (
-        "and it is recorded where NJ Transit's is: a day-one record that opens a docs-only "
-        "close-out branch, with the read's values and the choice."
-    ) in _runbook()
+def test_another_archives_redeploy_answers_the_sixth_condition_for_that_archive():
+    """Item 74 ("Open at the build"), and ruling 2 (item 10) after it. The cure is wanted where a
+    process will not take a good publication, and there the sixth condition always fails, so for
+    that archive it is weighed and not applied; for every other it applies. What decides is what
+    a cold start would make of the refused bytes, which last_refresh_error says. And it is
+    recorded where NJ Transit's decision is (item 1 (f) pins that record). Pinned whole, and to
+    the runbook's end, so "under the same read before a deploy" is not left to stand alone."""
+    runbook = _runbook()
+    assert runbook.rstrip().endswith(_ANOTHER), runbook[-200:]
+    assert runbook.count("under the same read before a deploy") == 1
+    # The words it tells an operator to look for are the refusal's own.
+    said = Path(public_archives.__file__).read_text(encoding="utf-8")
+    assert "the build has none of these, and the schedule serving has:" in said
 
 
 def test_the_stop_runs_share_arm_takes_five_fast_pairs():

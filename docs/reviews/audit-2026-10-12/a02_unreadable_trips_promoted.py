@@ -68,9 +68,29 @@ shapes.txt named a degraded member on /api/status; the trips.txt and stop_times.
 are refused at staging on every attempt from a cold cache (3 refusals, 3 downloads,
 0 promotions, no cache on disk, the group failed and retrying); a repair published
 after the first refusal is fetched and promoted by the very next attempt, one backoff
-rung later; from a good archive loaded a month earlier the same bad publication is
-refused while the good archive keeps serving all 496 stations, the station-route index
-and the route lines, and the repair is promoted at the next start.
+rung later; a process started over a good archive loaded a month earlier serves it at
+once with no download, and the refresh's first check, due at once, refuses the same bad
+publication while the good archive keeps serving all 496 stations, the station-route
+index and the route lines; the next start serves that archive at once too, and its first
+check promotes the healthy publication; and with no restart at all a bad publication is
+refused at one hourly check and the healthy one after it promoted at the next.
+
+AMENDED ON claude/release2-step4b-refresh (Release 2, Step 4b; "Open at the build", items
+65 and 71), and the finding stays FIXED.
+  Item 65: the 30-day rule (MAX_AGE_DAYS and the age test) left static_data. A start that
+  finds a usable cache serves it whatever its age and makes no download, and the archive's
+  first check, the refresh worker's, is due at once. So a cache past 30 days no longer
+  brings a bad publication to the loader, and what a publication meets is the generation
+  held. ARM 5 reaches it there: its restart is read twice, once as the warmup leaves it and
+  once after that check. A5.2 and A5.3 say so in place of "the restarted process downloads",
+  with the numbers they had (one download, one refusal, 496 stations, the index, 3 route
+  lines) unmoved, and their BEFORE lines are the old record's. A5.3's publication has one
+  more call than the good one, so /api/subway-stops shows whose tables it answers from.
+  A5.4 is new: the same recovery in a running process, which no process made before.
+  Item 71: last_download_error and failed_downloads are read off /api/status again, as A02b
+  reads them, so a fault in what it publishes for the subway's archive fails this script.
+  Step 4a had moved them to the download's record with last_promoted_at, which alone needs
+  the record: /api/status's now says when the held generation was assigned.
 
 WHAT IS PRODUCTION CODE HERE, unmodified and called directly:
     warmups._warm_subway_static    THE subway static warmup: load stops, route lines,
@@ -79,8 +99,13 @@ WHAT IS PRODUCTION CODE HERE, unmodified and called directly:
                                    its own backoff schedule. Every attempt below is
                                    one turn of its own retry loop, waiting the delay
                                    that loop asks for (on a virtual clock, below).
-    and, under it, everything it reaches: static_data.load_subway_stops deciding
-    "usable and fresh", static_data._download_zip, static_shared.staged_fetch
+    static_refresh.RefreshWorker   THE refresh worker (ARM 5), handed the generation by
+                                   the warmup: its own loop (run) choosing the check due
+                                   and making it, static_refresh.check_public over
+                                   static_shared.conditional_get, the refresh's gates and
+                                   the builder, and the one assignment.
+    and, under them, everything they reach: static_data.load_subway_stops deciding
+    "usable", static_data._download_zip, static_shared.staged_fetch
     (sweep, stage, validate, promote), static_shared._stream_to_file (the default
     transfer: the httpx client, its whole-transfer deadline, redirects,
     raise_for_status and the streamed write into the stage file),
@@ -90,8 +115,8 @@ WHAT IS PRODUCTION CODE HERE, unmodified and called directly:
     "subway_static", "static_archives" and "static_subway_gtfs"), GET
     /api/subway-stops (the stations and the routes the index gives each one) and GET
     /api/subway-routes (route lines). Every state read in this script goes through
-    those three endpoints, never through app.state, but for what the download did
-    (last_promoted_at, last_download_error, failed_downloads), read off its record at
+    those three endpoints, never through app.state, but for one field: when a DOWNLOAD
+    was last promoted (last_promoted_at), read off its record at
     static_shared.archive_status() since Release 2, Step 4a (served() says why).
     static_shared.validate_archive and cached_archive_is_valid are also called
     standalone on each probe archive, because the spec asks what they answer. Those
@@ -105,11 +130,12 @@ the first backend import, so a module that binds a name at import (from asyncio
 import sleep, from time import time) binds the injected one.
     1. DATA_DIR points at a fresh temp directory and SUBWAY_GTFS_URL at
        http://127.0.0.1:9 (nothing listens), both before the first backend import,
-       through the env_seams C6 seams. The two seams that set the retry schedule are
-       NOT set, and the record is taken at their shipped values or not at all: after
-       the backend import, STATIC_RETRY_S and STATIC_RETRY_SCHEDULE_S, as env_seams
-       parses them from the environment and from the .env its load_dotenv reads, are
-       compared with env_seams' own registry defaults, and an override stops the run
+       through the env_seams C6 seams. The two seams that set the retry schedule and
+       the one that sets the refresh's period are NOT set, and the record is taken at
+       their shipped values or not at all: after the backend import, STATIC_RETRY_S,
+       STATIC_RETRY_SCHEDULE_S and PUBLIC_REFRESH_PERIOD_S, as env_seams parses them
+       from the environment and from the .env its load_dotenv reads, are compared with
+       env_seams' own registry defaults, and an override stops the run
        with a message naming the variable (exit 1, no DISPOSITION line) instead of a
        red that blames the finding.
     2. THE SOCKET LAYER. httpx.AsyncHTTPTransport.handle_async_request (and its
@@ -147,7 +173,7 @@ import sleep, from time import time) binds the injected one.
        time.monotonic. The offset
        advances by exactly the backoff each failed attempt asks for (item 4), and
        by an explicit jump where an arm says time passes (a restart a month later,
-       the run-up to MAX_AGE_DAYS). The file system stamps writes with the REAL
+       the hour to the refresh's next check). The file system stamps writes with the REAL
        clock, so after each attempt every file under DATA_DIR whose mtime falls
        inside that attempt's real-time window is moved onto the virtual clock (an
        mtime production code set explicitly, to a computed time, is outside the
@@ -184,11 +210,18 @@ import sleep, from time import time) binds the injected one.
        archive with trips.txt's route_id header renamed to route: every member reads
        and holds rows, and no call belongs to a trip with a route.
     6. main.app's subway fields are reset to what main.lifespan sets before each
-       warmup run, and static_shared.reset_archive_status() clears the per-archive
-       record (it is module state and outlives a run), so each run starts as a
-       freshly started process would. The warmup runs once per process
-       (main.lifespan starts it), so "good cache, then a bad publication" reaches
-       production through a restart with an aged cache, which is what ARM 5 drives.
+       warmup run, with a new RefreshWorker as it makes one and NJ Transit's status as
+       its warmup leaves it where there are no credentials (the worker builds nothing
+       while a cold start is unsettled), and static_shared.reset_archive_status() clears
+       the per-archive record (it is module state and outlives a run), so each run starts
+       as a freshly started process would. The warmup runs once per process
+       (main.lifespan starts it) and downloads only where no cache is usable, so "good
+       cache, then a bad publication" reaches production through the refresh worker's
+       checks, the first of them due at once at a start over a cache, which is what ARM 5
+       drives. The worker's loop is started once the warmup has returned and been read, so
+       what a start serves before its first check is seen, and stopped after each check.
+       Its jitter (the period's 0.9 to 1.1) is held at the middle, so its checks are an
+       hour apart and the seeded random is the warmup's alone.
        A restart here is that reset plus a fresh run of the warmup, not a run of
        main.lifespan (which would start every other system's warmup and poller), so
        code that lifespan alone runs before the warmup is not exercised; what this
@@ -205,7 +238,8 @@ stops a run whose warmup wedges (10 s per run of the warmup), so a backoff that
 stops passing through asyncio.sleep fails the run in seconds instead of hanging it.
 Runs in about two seconds. The virtual clock carried the record's month-long
 persistence arms; for the repair it carries the backoff between a refusal and the
-attempt that fetches the repair, and ARM 5's month between two process starts.
+attempt that fetches the repair, ARM 5's month between two process starts, and the hours
+between its refresh checks.
 
 RUN IT, from the repository root:
     backend/.venv/bin/python docs/reviews/audit-2026-10-12/a02_unreadable_trips_promoted.py
@@ -223,6 +257,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import calendar
+import contextlib
 import csv
 import ctypes
 import datetime
@@ -509,6 +544,7 @@ import env_seams  # noqa: E402
 import held_generations  # noqa: E402  (the shared setup helper: Release 2, Step 4a)
 import main  # noqa: E402
 import static_data  # noqa: E402
+import static_refresh  # noqa: E402
 import static_shared  # noqa: E402
 import warmups  # noqa: E402
 
@@ -518,14 +554,15 @@ _hermetic.verify()
 _hermetic.blank("NJT_USERNAME", "NJT_PASSWORD", "BUS_TIME_API_KEY")
 
 
-# The record is measured at the shipped retry schedule. Every count below is walked
-# off the warmup's backoff, which these two env seams set, and env_seams' load_dotenv
-# fills them from a developer's .env: STATIC_RETRY_S=10 there turned this script red
+# The record is measured at the shipped schedules. Every count below is walked off the
+# warmup's backoff, which the first two env seams set, or off the refresh's period, which
+# the third does (Release 2, Step 4b), and env_seams' load_dotenv fills them from a
+# developer's .env: STATIC_RETRY_S=10 there turned this script red
 # with a message that blamed the finding (399 further attempts in the window, the
 # bound never reached). So each is compared with env_seams' own registry default,
 # through env_seams' own parser (the value the backend read at import, wherever it
 # keeps it), and a difference stops the run naming the variable instead.
-TIMING_SEAMS = ("STATIC_RETRY_S", "STATIC_RETRY_SCHEDULE_S")
+TIMING_SEAMS = ("STATIC_RETRY_S", "STATIC_RETRY_SCHEDULE_S", "PUBLIC_REFRESH_PERIOD_S")
 
 
 def timing_overrides() -> list[str]:
@@ -543,10 +580,10 @@ def timing_overrides() -> list[str]:
 _OVERRIDDEN = timing_overrides()
 if _OVERRIDDEN:
     raise SystemExit(
-        "A02 NOT RUN: this record is measured at the shipped retry schedule, and the "
+        "A02 NOT RUN: this record is measured at the shipped schedules, and the "
         f"environment (or a .env file, which env_seams loads) overrides "
         f"{'; '.join(_OVERRIDDEN)}. Every attempt count and virtual time it prints is "
-        "walked off that schedule, so a run under the override says nothing about the "
+        "walked off those, so a run under the override says nothing about the "
         "finding. Unset it and run again."
     )
 
@@ -706,6 +743,13 @@ REPAIR = write_zip(
         "trips.txt": TRIPS_BYTES.replace(b"Van Cortlandt Park-242 St", b"Van Cortlandt Park"),
     },
 )
+# A healthy publication with one more call than the good one, the 7 at Court Sq (719), so
+# /api/subway-stops says which publication it answers from (ARM 5).
+HEALTHY = write_zip(
+    UPSTREAM_DIR / "healthy.zip",
+    {**GOOD_MEMBERS, "stop_times.txt": STOP_TIMES_BYTES + b"T7-N,08:10:00,08:10:00,719N,2\r\n"},
+)
+HEALTHY_INDEX = {**EXPECTED_INDEX, "719": ["7"]}
 CORRUPT = {
     m: write_zip(UPSTREAM_DIR / f"corrupt_{m}.zip", {**GOOD_MEMBERS, m: with_invalid_byte(b)})
     for m, b in GOOD_MEMBERS.items()
@@ -732,8 +776,7 @@ JOIN_REASON = (
 )
 
 CACHE = static_data.SUBWAY_GTFS_ZIP
-MAX_AGE_DAYS = static_data.MAX_AGE_DAYS
-MAX_AGE_S = MAX_AGE_DAYS * 86400
+MAX_AGE_DAYS = 30  # static_data's until Release 2, Step 4b, and the record's number since
 WATCHDOG_S = 10.0  # real seconds one run of the warmup may take before it is stopped
 
 
@@ -763,19 +806,19 @@ API: httpx.AsyncClient | None = None
 
 
 async def served(full: bool = True) -> dict:
-    """What the app serves right now, read through its public endpoints, and what the
-    download did, read off its record. Until Release 2, Step 4a /api/status's
-    static_archives.subway WAS that record; since then its last_promoted_at is the instant
-    the held generation was assigned, as NJ Transit's has been since Step 1 (a02b), and the
-    checks here ask whether a DOWNLOAD was promoted, which is still what the record says.
-    degraded_members is the entry's own, because M5g asks what /api/status names, and since
-    Step 4a the entry takes it from the generation held and not from the record."""
+    """What the app serves right now, read through its public endpoints, but for one field.
+    Until Release 2, Step 4a /api/status's static_archives.subway WAS the download's record;
+    since then its last_promoted_at is the instant the held generation was assigned, as NJ
+    Transit's has been since Step 1 (a02b), and the checks here ask whether a DOWNLOAD was
+    promoted, which is still what the record says. So "archive" is /api/status's entry with
+    the record's last_promoted_at in it, and "assigned_at" is the entry's own."""
     status = (await API.get("/api/status")).json()
     entry = (status.get("static_archives") or {}).get("subway") or {}
     record = static_shared.archive_status().get("subway") or {}
     seen = {
         "group": status.get("subway_static"),
-        "archive": {**record, "degraded_members": entry.get("degraded_members")},
+        "archive": {**entry, "last_promoted_at": record.get("last_promoted_at")},
+        "assigned_at": entry.get("last_promoted_at"),
         "gtfs_age_s": (status.get("static_subway_gtfs") or {}).get("age_s"),
     }
     if full:
@@ -799,10 +842,15 @@ def cache_is_valid() -> bool | None:
     return static_shared.cached_archive_is_valid(CACHE, static_data.validate_subway_archive)
 
 
-def reset_app() -> None:
-    """main.app's subway fields as main.lifespan sets them, and a clear archive record."""
+def reset_app() -> static_refresh.RefreshWorker:
+    """main.app's subway fields as main.lifespan sets them, its refresh worker, and a clear
+    archive record (docstring item 6)."""
     held_generations.hold(main.app.state, subway_static_status="loading")  # nothing held
     static_shared.reset_archive_status()
+    main.app.state.njt_static_status = "not-configured"
+    worker = static_refresh.RefreshWorker(main.app, static_refresh.RefreshIO(rand=lambda: 0.5))
+    main.app.state.static_refresh = worker
+    return worker
 
 
 class _Wedged(Exception):
@@ -821,7 +869,7 @@ async def drive_warmup(plan, *, full: bool = True) -> dict:
     observe, ask the plan (keep going?, jump the clock to when?), then let the
     backoff the warmup asked for pass on the virtual clock.
     """
-    reset_app()
+    worker = reset_app()
     start_requests = Upstream.requests
     t0 = Clock.now()
     pauses: list[dict] = []
@@ -881,7 +929,34 @@ async def drive_warmup(plan, *, full: bool = True) -> dict:
         downloads=Upstream.requests - start_requests, cache=digest(CACHE), at=Clock.now() - t0
     )
     attempts = len(pauses) + (1 if outcome == "ready-returned" else 0)
-    return {"pauses": pauses, "outcome": outcome, "final": final, "attempts": attempts}
+    return {
+        "pauses": pauses, "outcome": outcome, "final": final, "attempts": attempts,
+        "worker": worker,
+    }
+
+
+async def drive_check(worker: static_refresh.RefreshWorker) -> dict:
+    """Run the REAL worker's loop until the check it makes next has ended, then read what the
+    app serves. A loop with nothing due sleeps, so where no check comes due this returns at
+    the watchdog, `made` False, and the check that wanted one is red."""
+    record = worker.public["subway"]
+    last, start_requests = record.last_checked_at, Upstream.requests
+    Attempt.real_start = _REAL_TIME()
+    give_up = _REAL_MONOTONIC() + WATCHDOG_S
+    loop = asyncio.create_task(worker.run())
+    while record.last_checked_at == last and not loop.done() and _REAL_MONOTONIC() < give_up:
+        await _REAL_SLEEP(0.001)
+    loop.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await loop
+    stamp_attempt_writes()
+    seen = await served(True)
+    seen.update(
+        made=record.last_checked_at != last,
+        downloads=Upstream.requests - start_requests,
+        cache=digest(CACHE),
+    )
+    return seen
 
 
 def staged_verdict(path: Path, gate=None) -> str:
@@ -906,13 +981,16 @@ def show_pause(p: dict) -> None:
     age = p["gtfs_age_s"]
     print(
         f"      /api/status subway_static={p['group']!r}  static_subway_gtfs.age_s="
-        f"{'null' if age is None else f'{age:.0f}'} (MAX_AGE_DAYS is {MAX_AGE_S} s)"
+        f"{'null' if age is None else f'{age:.0f}'}"
+    )
+    print(
+        f"      /api/status static_archives.subway: "
+        f"last_download_error={arch.get('last_download_error')!r} "
+        f"failed_downloads={arch.get('failed_downloads')}"
     )
     print(
         f"      static_shared.archive_status() subway: last_promoted_at="
-        f"{'set' if arch.get('last_promoted_at') else None} "
-        f"last_download_error={arch.get('last_download_error')!r} "
-        f"failed_downloads={arch.get('failed_downloads')}"
+        f"{'set' if arch.get('last_promoted_at') else None}"
     )
 
 
@@ -929,12 +1007,70 @@ def show_final(r: dict) -> None:
     )
 
 
-def promoted_clean(p: dict) -> bool:
-    arch = p["archive"]
+def show_check(c: dict) -> None:
+    arch = c["archive"]
+    print(
+        f"    refresh check ({arch.get('last_check_trigger')}): {arch.get('last_check')}, "
+        f"{c['downloads']} download(s), cache {c['cache']}, generation held {held_digest(c)}"
+    )
+    print(
+        f"      /api/status last_download_error={arch.get('last_download_error')!r} "
+        f"failed_downloads={arch.get('failed_downloads')}; /api/subway-stops {c['stations']} "
+        f"stations, {len(c['index'])} with routes; /api/subway-routes {c['route_lines']} "
+        "route lines"
+    )
+
+
+def held_digest(seen: dict) -> str | None:
+    """The generation held, by /api/status's sha256 of its archive, as digest() prints one."""
+    sha256 = (seen["archive"].get("generation") or {}).get("sha256")
+    return sha256[:12] if sha256 else None
+
+
+def serves(seen: dict, archive: Path, index: dict) -> bool:
+    """Whether every layer is served from `archive`: ready, by its digest on /api/status, on
+    disk, and at the two endpoints."""
     return (
-        arch.get("last_promoted_at") is not None
+        seen["group"] == "ready"
+        and held_digest(seen) == digest(archive)
+        and seen["cache"] == digest(archive)
+        and seen["stations"] == EXPECTED_STATIONS
+        and seen["index"] == index
+        and seen["route_lines"] == 3
+    )
+
+
+def due_at_once(seen: dict) -> bool:
+    """Whether the archive's next check is due at the instant its generation was assigned."""
+    return seen["assigned_at"] is not None and (
+        seen["archive"].get("next_check_at") == seen["assigned_at"]
+    )
+
+
+def refused_bad(seen: dict, failed_downloads: int) -> bool:
+    """Whether the check just made downloaded the bad publication and refused it, naming
+    trips.txt, with `failed_downloads` now on /api/status."""
+    arch = seen["archive"]
+    return (
+        seen["made"]
+        and seen["downloads"] == 1
+        and (arch.get("last_check"), arch.get("last_check_trigger")) == ("refused", "timer")
+        and arch.get("failed_downloads") == failed_downloads
+        and (arch.get("last_download_error") or "").startswith(
+            "invalid archive: trips.txt is not readable as CSV ("
+        )
+    )
+
+
+def promoted_next(seen: dict) -> bool:
+    """Whether the check just made downloaded what is published and promoted it."""
+    arch = seen["archive"]
+    return (
+        seen["made"]
+        and seen["downloads"] == 1
+        and (arch.get("last_check"), arch.get("last_check_trigger")) == ("promoted", "timer")
+        and bool(arch.get("last_promoted_at"))
         and arch.get("last_download_error") is None
-        and arch.get("failed_downloads") == 0
     )
 
 
@@ -1233,8 +1369,8 @@ async def arm3() -> dict:
     place_cache(GOOD)
     Upstream.publishing = GOOD  # a download, if one were made, would succeed
     print(
-        f"  what 'fresh' means: the loader's cache check passes and the mtime is less than "
-        f"MAX_AGE_DAYS={MAX_AGE_DAYS} days old"
+        "  what makes a start download nothing: the loader's cache check passes, whatever "
+        "the file's age"
     )
     run = await drive_warmup(until(3))
     show_final(run)
@@ -1307,7 +1443,10 @@ async def arm5() -> dict:
     print("  first    : the real warmup loads the good archive (cold cache, one download).")
     print(f"  restart  : the process restarts {MAX_AGE_DAYS + 1} days later on the virtual "
           "clock; upstream now publishes the bad archive.")
-    print("  restart  : the next process start, upstream now publishing the repair.")
+    print("  restart  : the next process start, upstream now publishing a healthy one.")
+    print("  no restart: that process runs on; the bad archive is published again, then the "
+          "repair.")
+    print("  Each start is read as its warmup leaves it, then after its refresh's first check.")
     clear_data()
     Upstream.publishing = GOOD
     pre = await drive_warmup(until(1))
@@ -1328,50 +1467,86 @@ async def arm5() -> dict:
     run = await drive_warmup(until(3))
     show_final(run)
     f = run["final"]
-    arch = f["archive"]
+    bad = await drive_check(run["worker"])
+    show_check(bad)
+    arch = bad["archive"]
     check(
-        "A5.2 the restarted process downloads the bad publication, refuses it, and reaches "
-        "ready on that attempt with the good archive serving every layer",
+        f"A5.2 the restarted process serves the good archive, {MAX_AGE_DAYS + 1} days old, at "
+        "once: ready on attempt 1 with no download; and its refresh's first check, due at "
+        "once, downloads the bad publication and refuses it, the good archive serving every "
+        "layer before and after",
         run["outcome"] == "ready-returned"
         and run["attempts"] == 1
-        and f["downloads"] == 1
-        and f["cache"] == digest(GOOD)
-        and f["group"] == "ready"
-        and f["stations"] == EXPECTED_STATIONS
-        and f["index"] == EXPECTED_INDEX
-        and f["route_lines"] == 3
-        and arch.get("last_promoted_at") is None
-        and arch.get("failed_downloads") == 1
-        and (arch.get("last_download_error") or "").startswith(
-            "invalid archive: trips.txt is not readable as CSV ("
-        ),
+        and f["downloads"] == 0
+        and f["archive"].get("failed_downloads") == 0
+        and f["archive"].get("last_download_error") is None
+        and serves(f, GOOD, EXPECTED_INDEX)
+        and due_at_once(f)
+        and refused_bad(bad, 1)
+        and serves(bad, GOOD, EXPECTED_INDEX)
+        and arch.get("last_promoted_at") is None,
         f"outcome {run['outcome']} after {run['attempts']} attempt(s), {f['downloads']} "
-        f"download(s), cache {f['cache']} (good {digest(GOOD)}), {f['stations']} stations, "
-        f"index built {f['index'] == EXPECTED_INDEX}, {f['route_lines']} route lines; archive "
-        f"status failed_downloads={arch.get('failed_downloads')}, "
+        f"download(s), first check due at once {due_at_once(f)}; the check "
+        f"{arch.get('last_check')} on {bad['downloads']} download; cache {bad['cache']} (good "
+        f"{digest(GOOD)}), {bad['stations']} stations, index built "
+        f"{bad['index'] == EXPECTED_INDEX}, {bad['route_lines']} route lines; /api/status "
+        f"failed_downloads={arch.get('failed_downloads')}, "
         f"last_download_error={arch.get('last_download_error')!r}",
         "BEFORE: the bad publication replaced the good cache (the good bytes gone from disk) "
         "and every attempt failed until MAX_AGE_DAYS after it ('retain the last fully usable "
         "snapshot')",
     )
-    Upstream.publishing = REPAIR
+    Upstream.publishing = HEALTHY
     nxt = await drive_warmup(until(3))
     show_final(nxt)
     g = nxt["final"]
+    healthy = await drive_check(nxt["worker"])
+    show_check(healthy)
     check(
-        "A5.3 the next start downloads and promotes the repair over the good archive",
+        "A5.3 the next start serves the good archive at once, with no download, and its "
+        "first check, due at once, downloads and promotes the healthy publication over it: "
+        "/api/status names it and /api/subway-stops serves its one more call",
         nxt["outcome"] == "ready-returned"
         and nxt["attempts"] == 1
-        and g["downloads"] == 1
-        and g["cache"] == digest(REPAIR)
-        and g["index"] == EXPECTED_INDEX
-        and bool(g["archive"].get("last_promoted_at"))
-        and g["archive"].get("last_download_error") is None,
-        f"outcome {nxt['outcome']}, {g['downloads']} download, cache {g['cache']} (repair "
-        f"{digest(REPAIR)}), index built {g['index'] == EXPECTED_INDEX}",
+        and g["downloads"] == 0
+        and serves(g, GOOD, EXPECTED_INDEX)
+        and due_at_once(g)
+        and promoted_next(healthy)
+        and serves(healthy, HEALTHY, HEALTHY_INDEX),
+        f"outcome {nxt['outcome']}, {g['downloads']} download(s) at the start and "
+        f"{healthy['downloads']} at the check, which {healthy['archive'].get('last_check')}; "
+        f"generation held {held_digest(g)} then {held_digest(healthy)} (healthy "
+        f"{digest(HEALTHY)}), cache {healthy['cache']}, 719 served routes "
+        f"{g['index'].get('719')} then {healthy['index'].get('719')}",
         "BEFORE: not fetched until MAX_AGE_DAYS after the bad promotion",
     )
-    return {"run": run, "next": nxt}
+    waits, seen = [], healthy
+    running = []
+    for publication in (BAD, REPAIR):
+        Upstream.publishing = publication
+        due, ended = (seen["archive"].get(k) for k in ("next_check_at", "last_checked_at"))
+        waits.append(round((due or 0) - (ended or 0)))
+        Clock.advance_to(due or 0)
+        seen = await drive_check(nxt["worker"])
+        show_check(seen)
+        running.append(seen)
+    again, repaired = running
+    check(
+        "A5.4 and with no restart: the bad publication is refused at the next timer check, "
+        "an hour on, every layer still served, and the repair promoted at the one after it",
+        waits == [3600, 3600]
+        and refused_bad(again, 1)
+        and serves(again, HEALTHY, HEALTHY_INDEX)
+        and promoted_next(repaired)
+        and serves(repaired, REPAIR, EXPECTED_INDEX),
+        f"checks {waits} s after the last one's end: {again['archive'].get('last_check')} "
+        f"(generation held {held_digest(again)}, {again['stations']} stations, "
+        f"{again['route_lines']} route lines), then {repaired['archive'].get('last_check')} "
+        f"(generation held {held_digest(repaired)}, repair {digest(REPAIR)})",
+        "BEFORE (until Release 2, Step 4b): a running process never asked for the archive "
+        "again ('checking both continuity and eventual recovery')",
+    )
+    return {"run": run, "bad": bad, "next": nxt, "waits": waits}
 
 
 async def amain() -> int:
@@ -1385,7 +1560,8 @@ async def amain() -> int:
     print(f"fixture      : {FIXTURE.relative_to(REPO)} (stops.txt, transfers.txt)")
     print(
         f"archives     : good {digest(GOOD)}, bad trips.txt {digest(BAD)}, bad stop_times.txt "
-        f"{digest(BAD_STOP_TIMES)}, repair {digest(REPAIR)}"
+        f"{digest(BAD_STOP_TIMES)}, repair {digest(REPAIR)}, healthy with one more call "
+        f"{digest(HEALTHY)}"
     )
     print(
         "retry seams  : "
@@ -1456,8 +1632,8 @@ async def amain() -> int:
         print("DISPOSITION: NOT AS RECORDED, see the failed checks above")
         return 1
     rung = four["run"]["final"]["at"]
-    stations = five["run"]["final"]["stations"]
-    lines = five["run"]["final"]["route_lines"]
+    stations = five["bad"]["stations"]
+    lines = five["bad"]["route_lines"]
     print(
         f"DISPOSITION: FIXED ({BRANCH})  BEFORE: the staged validator parsed 2 of its 5 "
         "required members, so a cold-cache publication whose trips.txt alone held one 0xFF "
@@ -1466,16 +1642,18 @@ async def amain() -> int:
         "shapes.txt (F08) was promoted to 0 route lines; a repair published at once was not "
         "fetched for MAX_AGE_DAYS (75 further attempts over 6 h of the real backoff). AFTER: "
         f"the gates refuse all {len(mech['parsed']) - 1} members and the unjoinable archive "
-        "through the loader's own readers (shapes.txt by its own gate, refused over a cache "
-        "that serves and promoted degraded and named on a cold start), so "
+        "through the loader's own readers (shapes.txt by its own gate, refused over lines "
+        "that draw and promoted degraded and named on a cold start), so "
         f"the trips.txt and stop_times.txt corruptions were refused at staging on "
         f"{len(one['raised'])} and {len(one_b['raised'])} of 3 attempts with 0 promotions "
         "and no cache written, archive status naming the member and the codec's words; the "
         f"repair was fetched and promoted by the next attempt, {elapsed(rung)} after the "
-        "first refusal; and from a good archive loaded a month earlier the same bad "
-        f"publication was refused while the good archive kept serving {stations} stations, "
-        f"the station-route index and {lines} route lines, the repair promoted at the next "
-        "start. A cache that passes validation and still fails the load is discarded."
+        "first refusal; and a start over a good archive loaded a month earlier served it "
+        "with no download, its refresh's first check refusing the same bad publication "
+        f"while the good archive kept serving {stations} stations, the station-route index "
+        f"and {lines} route lines, the next start's first check promoting the healthy one, "
+        "and with no restart the repair promoted an hour after a refusal. A cache that "
+        "passes validation and still fails the load is discarded."
     )
     return 0
 

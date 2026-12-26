@@ -64,6 +64,15 @@ Static archives take a publication NAME instead (good, headers-only-stops,
 missing-member, corrupt-zip, no-shapes, unreadable-trips, damaged-shapes), because
 "what did upstream publish" is the question there, not "is it up".
 
+THE FIVE PUBLIC ARCHIVES ANSWER CONDITIONAL REQUESTS (Release 2, Step 4b). The subway's, the
+LIRR's, Metro-North's, PATH's and the ferry's are served with an ETag and a Last-Modified,
+both derived from the body, and a request that carries either back is answered 304 with no
+body, as each real publisher answered it (docs/design/static-refresh.md, 2.2). So whatever
+changes a body changes its two validators with it: republish(), which is a publisher
+replacing its archive, and set_publication(), which is one replacing it with something bad.
+archive_counts() says what each archive was asked and what that cost. The six bus archives
+send no validators here, since nothing in the app sends one back to them yet.
+
 NJ TRANSIT IS THE ONE UPSTREAM HERE THAT IS NOT A GET (15a). Every RailData
 endpoint is POST multipart/form-data with a token as a form field, and the token
 is minted by POSTing credentials to getToken. So the simulator grows two POST
@@ -80,6 +89,7 @@ be mistaken for it.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -88,9 +98,11 @@ import threading
 import time
 import zipfile
 from dataclasses import dataclass, field
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 from google.transit import gtfs_realtime_pb2 as pb
@@ -125,6 +137,10 @@ BUS_BOROUGHS = {
     "staten_island": "gtfs_si",
     "mta_bus_co": "gtfs_busco",
 }
+
+# The archives with a public URL that the app's refresh checks (Release 2, Step 4b), by this
+# simulator's keys: the ones served with validators.
+PUBLIC_ARCHIVES = ("subway", "lirr", "mnr", "path", "ferry")
 
 # Every mode a feed may be put into, and every publication an archive may serve.
 # Enumerated so set_mode/set_publication can REJECT a name instead of storing it:
@@ -245,6 +261,46 @@ class Feed:
     generation: int = 0
 
 
+class Validators(NamedTuple):
+    """The two response headers a client can send back to ask "has this changed?", None for
+    one the publisher does not send."""
+
+    etag: str | None = None
+    last_modified: str | None = None
+
+    def headers(self) -> dict[str, str]:
+        sent = {"ETag": self.etag, "Last-Modified": self.last_modified}
+        return {name: value for name, value in sent.items() if value is not None}
+
+    def match(self, if_none_match: str | None, if_modified_since: str | None) -> bool:
+        """Whether a request carrying these headers is answered 304 (RFC 9110, 13.2.2): the tag
+        decides wherever one is carried, compared weakly, so W/"x" and "x" are one tag, and
+        the date is read only where no tag is.
+
+        THE DATE IS COMPARED FOR EQUALITY. A real publisher's 304 says "not since then", which
+        is the same thing here: the only date the app sends back is one it was given, and this
+        simulator derives its dates from the body, so a later publication's can be earlier."""
+        if if_none_match is not None:
+            carried = re.findall(r'"[^"]*"', if_none_match)
+            return self.etag is not None and self.etag.removeprefix("W/") in carried
+        return if_modified_since is not None and if_modified_since == self.last_modified
+
+
+# The year the derived Last-Modified dates fall in, 2025: before any run of this tier, since a
+# date later than the response's own is one no publisher may send (RFC 9110, 8.8.2.1).
+_LAST_MODIFIED_FROM = 1735689600
+_LAST_MODIFIED_SPAN_S = 365 * 86400
+
+
+def _validators_of(body: bytes) -> Validators:
+    """What a publisher sends with `body`: a tag that is its MD5, as S3 tags the subway's and
+    both railroads' (docs/design/static-refresh.md, 2.2), and a date the same digest picks. Two
+    bodies differ in both, and one body has the same two at every request."""
+    digest = hashlib.md5(body, usedforsecurity=False).hexdigest()
+    at = _LAST_MODIFIED_FROM + int(digest, 16) % _LAST_MODIFIED_SPAN_S
+    return Validators(f'"{digest}"', formatdate(at, usegmt=True))
+
+
 @dataclass
 class Archive:
     """One static GTFS upstream: which publication it is currently serving."""
@@ -253,6 +309,25 @@ class Archive:
     publication: str = "good"
     fetches: int = 0
     bodies: dict[str, bytes] = field(default_factory=dict)
+    # The members every publication in `bodies` was built from, so republish() can change one
+    # table and build them all again.
+    members: dict[str, str] = field(default_factory=dict)
+    # What answering cost, beside `fetches`: how many of the requests got a 304, and the body
+    # bytes sent with the others. A conditional check that finds nothing new is the first
+    # moving and the second standing still.
+    not_modified: int = 0
+    body_bytes: int = 0
+    # Set by set_validators() for a scenario about a publisher that sends one of the two, or a
+    # weak tag; None where they are the body's own (_validators_of).
+    sends: Validators | None = None
+
+    def body(self) -> bytes:
+        return self.bodies[self.publication]
+
+    def validators(self) -> Validators:
+        if self.key not in PUBLIC_ARCHIVES:
+            return Validators()
+        return self.sends if self.sends is not None else _validators_of(self.body())
 
 
 @dataclass
@@ -1006,6 +1081,19 @@ def _publications(members: dict[str, str]) -> dict[str, bytes]:
     }
 
 
+def _bodies_of(key: str, members: dict[str, str]) -> dict[str, bytes]:
+    """Every publication the archive `key` can serve over `members`: _publications' and, for NJ
+    Transit's alone, the renumbered one."""
+    bodies = _publications(members)
+    if key == "njt":
+        bodies["renumbered"] = _zip_of(_njt_renumbered_members(members))
+    return bodies
+
+
+def _archive(key: str, members: dict[str, str]) -> Archive:
+    return Archive(key, bodies=_bodies_of(key, members), members=members)
+
+
 class UpstreamSim:
     """The server plus its state. Start it, point the app's env at it, drive it."""
 
@@ -1091,7 +1179,7 @@ class UpstreamSim:
             if key == "subway":
                 # A required member of the subway archive and no other (_subway_transfers).
                 members["transfers.txt"] = _subway_transfers(stop_table)
-            self.archives[key] = Archive(key, bodies=_publications(members))
+            self.archives[key] = _archive(key, members)
         # PATH and ferry take their archives from the committed GTFS fixtures, not
         # from a synthesized table, because both join realtime to static by ID and a
         # synthesized id space either matches nothing or, worse, matches by accident.
@@ -1101,13 +1189,13 @@ class UpstreamSim:
         # collided with MNR station ids, so ferry arrivals resolved successfully to
         # Metro-North stations in the Hudson Valley. A wrong-but-plausible join is
         # worse than an empty one, and it is exactly what this tier exists to catch.
-        self.archives["path"] = Archive("path", bodies=_publications(_fixture_members("path_gtfs")))
+        self.archives["path"] = _archive("path", _fixture_members("path_gtfs"))
         # The archive fixes the STOP join and can do nothing about the ROUTE one:
         # both committed ferry captures carry a blank route_id on every entity, so
         # every simulated boat and every ferry arrival is route-unknown here whatever
         # routes.txt says. Freshness, alerts and dock resolution are exercised; route
         # colouring and route-keyed ferry behavior are not.
-        self.archives["ferry"] = Archive("ferry", bodies=_publications(_ferry_members()))
+        self.archives["ferry"] = _archive("ferry", _ferry_members())
         # One Archive PER BOROUGH ZIP. They could share one (the app treats them as
         # one index), but then a single warmup cycle would bump one counter six
         # times and await_polls' contract -- "the app has fetched this upstream N
@@ -1115,21 +1203,13 @@ class UpstreamSim:
         # keys also make the partial shape expressible: one borough corrupt, five
         # fine, which is the failure bus_static is most likely to meet in production.
         for borough in BUS_BOROUGHS:
-            self.archives[f"bus:{borough}"] = Archive(
-                f"bus:{borough}",
-                bodies=_publications(_archive_members(subway_stops, "platforms")),
+            self.archives[f"bus:{borough}"] = _archive(
+                f"bus:{borough}", _archive_members(subway_stops, "platforms")
             )
         # NJ Transit (15a). Synthesized rather than fixture-derived, for the reason
         # _njt_members states at length; served over POST behind a token, which is
         # what the routes and the token mode below are for.
-        njt_members = _njt_members(time.time())
-        self.archives["njt"] = Archive(
-            "njt",
-            bodies={
-                **_publications(njt_members),
-                "renumbered": _zip_of(_njt_renumbered_members(njt_members)),
-            },
-        )
+        self.archives["njt"] = _archive("njt", _njt_members(time.time()))
         # NJ Transit realtime (15b), two more POST routes behind the SAME token.
         # Ordinary Feed objects, so every mode the other realtime upstreams have
         # (live / frozen / empty / error) works here unchanged and a scenario can
@@ -1206,6 +1286,64 @@ class UpstreamSim:
             if publication not in self.archives[key].bodies:
                 raise ValueError(f"{key} serves no {publication!r} publication")
             self.archives[key].publication = publication
+            self.archives[key].sends = None  # this body's own two validators
+
+    def republish(self, key: str, change: dict[str, str] | bytes) -> None:
+        """THE PUBLISHER REPLACES ITS ARCHIVE: the body, its ETag and its Last-Modified together
+        (Release 2, Step 4b). `change` is the whole text of each table that changes, by member
+        name, the rest as they were; or the whole body, as bytes.
+
+        WITH TABLES, EVERY PUBLICATION OF THE ARCHIVE IS BUILT AGAIN over the changed members,
+        and the one being served stays the one served. So set_publication after it serves the
+        damaged forms OF THE NEW publication, which is how a scenario has one refused. The
+        damaged forms of the publication the app already serves are no substitute where the
+        damage is inside a member's data: names, CRC-32s and sizes in the central directory are
+        then the healthy copy's, those are the app's whole comparison (`content`, the design's
+        3.1), and the check reads "unchanged" without a gate being run.
+
+        With bytes, only the publication being served changes."""
+        with self._lock:
+            archive = self.archives[key]
+            if isinstance(change, bytes):
+                archive.bodies[archive.publication] = change
+            else:
+                unknown = sorted(set(change) - set(archive.members))
+                if unknown:
+                    raise ValueError(f"{key} publishes no {unknown}: {sorted(archive.members)}")
+                archive.members = {**archive.members, **change}
+                archive.bodies = _bodies_of(key, archive.members)
+            archive.sends = None
+
+    def set_validators(self, key: str, etag: str | None, last_modified: str | None) -> None:
+        """What a public archive's responses name from now on, None for a header it stops
+        sending, until its body changes. For the publishers that send one of the two or a weak
+        tag; nothing else needs it, since each body has two of its own."""
+        if key not in PUBLIC_ARCHIVES:
+            raise ValueError(f"{key} sends no validators; expected one of {PUBLIC_ARCHIVES}")
+        with self._lock:
+            self.archives[key].sends = Validators(etag, last_modified)
+
+    def archive_body(self, key: str) -> bytes:
+        """The body `key` is serving: what a scenario holds a generation's sha256 against."""
+        with self._lock:
+            return self.archives[key].body()
+
+    def archive_validators(self, key: str) -> Validators:
+        """The two validators `key` is served with."""
+        with self._lock:
+            return self.archives[key].validators()
+
+    def archive_counts(self, key: str) -> dict[str, int]:
+        """What `key` has been asked and what answering cost, read together: `requests`, how many
+        of them got a 304 (`not_modified`), and the body bytes sent with the rest
+        (`body_bytes`)."""
+        with self._lock:
+            archive = self.archives[key]
+            return {
+                "requests": archive.fetches,
+                "not_modified": archive.not_modified,
+                "body_bytes": archive.body_bytes,
+            }
 
     def set_token_mode(self, mode: str) -> None:
         """One of TOKEN_MODES. Validated like set_mode and set_publication, and for
@@ -1281,10 +1419,10 @@ class UpstreamSim:
         """Block until `key` has been fetched `count` times IN TOTAL.
 
         Absolute, where await_polls is relative, and the distinction matters for the
-        static archives: a loader fetches its archive once at warmup and then never
-        again while it stays valid, so `await_polls(key, 1)` -- which waits for one
-        MORE fetch -- would wait out its whole deadline against a perfectly healthy
-        app."""
+        static archives: a loader fetches its archive once at warmup and the refresh
+        next asks for it a whole period later (an hour, NJ Transit's six), so
+        `await_polls(key, 1)`, which waits for one MORE fetch, would wait out its
+        whole deadline against a perfectly healthy app."""
         end = time.monotonic() + deadline_s
         while time.monotonic() < end:
             if self.fetches(key) >= count:
@@ -1360,11 +1498,21 @@ class UpstreamSim:
                 return 200, self._body_for(feed, age_s=STALE_CONTENT_BY_S)
             return 200, self._body_for(feed)
 
-    def serve_archive(self, key: str) -> tuple[int, bytes]:
+    def serve_archive(
+        self, key: str, if_none_match: str | None = None, if_modified_since: str | None = None
+    ) -> tuple[int, bytes, dict[str, str]]:
+        """An archive's GET: (status, body, the validators' headers). A 304, which only the five
+        public archives answer, has no body."""
         with self._lock:
             archive = self.archives[key]
             archive.fetches += 1
-            return 200, archive.bodies[archive.publication]
+            validators = archive.validators()
+            if validators.match(if_none_match, if_modified_since):
+                archive.not_modified += 1
+                return 304, b"", validators.headers()
+            body = archive.body()
+            archive.body_bytes += len(body)
+            return 200, body, validators.headers()
 
     def serve_njt_token(self, fields: dict[str, str]) -> tuple[int, bytes]:
         """getToken: hand out a token, permissively.
@@ -1457,7 +1605,9 @@ class UpstreamSim:
             if mode == "reject-all":
                 # Every token, the re-mint included: nothing this mint issues works.
                 return 500, NJT_INVALID_TOKEN_BODY
-            return 200, archive.bodies[archive.publication]
+            body = archive.body()
+            archive.body_bytes += len(body)
+            return 200, body
 
     def serve_njt_rt(self, key: str, fields: dict[str, str]) -> tuple[int, bytes]:
         """A realtime NJT feed, behind the same token gate as getGTFS.
@@ -1540,7 +1690,12 @@ class UpstreamSim:
             return {
                 "feeds": {k: {"mode": f.mode, "fetches": f.fetches} for k, f in self.feeds.items()},
                 "archives": {
-                    k: {"publication": a.publication, "fetches": a.fetches}
+                    k: {
+                        "publication": a.publication,
+                        "fetches": a.fetches,
+                        "not_modified": a.not_modified,
+                        "body_bytes": a.body_bytes,
+                    }
                     for k, a in self.archives.items()
                 },
                 "njt": {
@@ -1733,8 +1888,20 @@ def _make_handler(sim: UpstreamSim):
                 return
             kind, key = resolved
             if kind == "archive":
-                status, body = sim.serve_archive(key)
-                self._send(status, body, "application/zip")
+                status, body, validators = sim.serve_archive(
+                    key,
+                    if_none_match=self.headers.get("If-None-Match"),
+                    if_modified_since=self.headers.get("If-Modified-Since"),
+                )
+                if status == 304:
+                    # The status line and the validators, and nothing that describes a body:
+                    # there is none, by the status alone (RFC 9110, 15.4.5).
+                    self.send_response(status)
+                    for name, value in validators.items():
+                        self.send_header(name, value)
+                    self.end_headers()
+                    return
+                self._send(status, body, "application/zip", validators)
             else:
                 status, body = sim.serve_feed(key)
                 self._send(status, body, "application/x-protobuf")

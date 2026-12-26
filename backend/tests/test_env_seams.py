@@ -83,6 +83,9 @@ EXPECTED_DEFAULTS: dict[str, object] = {
     # NJ Transit's static refresh period (Release 2, Step 1; the design's Q2): six hours,
     # not jittered, from a check's end.
     "NJT_REFRESH_PERIOD_S": 21600.0,
+    # The other five archives' (Release 2, Step 4b): one hour, jittered 0.9 to 1.1, from a
+    # check's end.
+    "PUBLIC_REFRESH_PERIOD_S": 3600.0,
     # Timing.
     "POLL_INTERVAL_S": 20,
     "ALERT_POLL_INTERVAL_S": 60,
@@ -407,13 +410,15 @@ def test_a_degenerate_cooldown_base_refuses_to_start(value):
     )
 
 
+@pytest.mark.parametrize("name", ["NJT_REFRESH_PERIOD_S", "PUBLIC_REFRESH_PERIOD_S"])
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "-inf", "2s", ""])
-def test_a_degenerate_refresh_period_refuses_to_start(value):
+def test_a_degenerate_refresh_period_refuses_to_start(value, name):
     """NJ Transit's static refresh period is strict too (env_seams.positive_seconds; Release
     2, Step 1): each refresh is a full getGTFS download, so a period of zero or less, nan or
     inf would download without pause or never, and a typo must not start a process doing
-    either. The contract tier sets it to a few seconds, which is accepted below."""
-    name = "NJT_REFRESH_PERIOD_S"
+    either. The contract tier sets it to a few seconds, which is accepted below. The other
+    five archives' period (Step 4b) is read the same way: a publisher that answers a
+    conditional request with the whole body costs that body at every check."""
     result = subprocess.run(
         [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import static_refresh"],
         cwd=BACKEND,
@@ -429,6 +434,8 @@ def test_a_degenerate_refresh_period_refuses_to_start(value):
 def test_a_short_refresh_period_is_accepted():
     out = _resolve("__import__('static_refresh').NJT_PERIOD_S", {"NJT_REFRESH_PERIOD_S": "4"})
     assert out == "4.0"
+    out = _resolve("__import__('static_refresh').PUBLIC_PERIOD_S", {"PUBLIC_REFRESH_PERIOD_S": "2"})
+    assert out == "2.0"
 
 
 @pytest.mark.parametrize("value", ["1801", "0.5", "1e-9"])

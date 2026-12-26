@@ -48,9 +48,9 @@ async def get_railroad_routes(request: Request, response: Response) -> list[dict
     """Static LIRR + Metro-North route geometry for drawing and gliding: one entry
     per (system, route) with its rider-facing `name` (from routes.txt, null when
     the route has no name), the feed's own `color` and `text_color`, and polylines
-    as [lat, lon] point lists. Built once at startup, so clients can cache it
-    between loads. Keyed by system because LIRR and MNR route ids collide (both
-    have a "1").
+    as [lat, lon] point lists. Built once per publication, at startup and at each
+    one a refresh promotes (Release 2, Step 4b), so clients can cache it for an
+    hour. Keyed by system because LIRR and MNR route ids collide (both have a "1").
 
     THE TWO COLOURS ARE THE AGENCY'S OWN, from routes.txt's route_color and
     route_text_color, hex with no leading "#" and null when the feed leaves the
@@ -74,7 +74,8 @@ async def get_railroad_routes(request: Request, response: Response) -> list[dict
     invisible whether or not its name is known.
 
     503 while the railroad static GTFS is still loading; once ready, cacheable
-    (even if a system's static failed and its entries are absent, GPS-only)."""
+    (even if a system's static failed and its entries are absent, GPS-only, until
+    the refresh worker's retry of it loads)."""
     app = request.app
     generations = static_generations.railroads(app.state)
     status = static_generations.static_status(app.state, "railroad_static_status")
@@ -98,9 +99,10 @@ async def get_railroad_routes(request: Request, response: Response) -> list[dict
 async def get_railroad_stops(request: Request, response: Response) -> list[dict]:
     """LIRR + Metro-North station markers ({system, id, name, lat, lon}) from the
     static GTFS, keyed by system because the two stop_id namespaces are
-    independent. Cacheable for the session once ready; 503 while the railroad
-    static GTFS is still loading. A system whose static failed to load holds no
-    generation and contributes nothing, GPS-only."""
+    independent. The held publications', which the refresh replaces in a running
+    process (Release 2, Step 4b): cacheable for an hour once ready; 503 while the
+    railroad static GTFS is still loading. A system whose static failed to load holds
+    no generation and contributes nothing, GPS-only, until a retry of it loads."""
     app = request.app
     generations = static_generations.railroads(app.state)
     status = static_generations.static_status(app.state, "railroad_static_status")
@@ -147,14 +149,16 @@ async def get_railroad_arrivals(request: Request, system: str, stop_id: str) -> 
         raise HTTPException(status_code=404, detail=f"Unknown system {system}.")
     entry = app.state.feed_cache["railroads"]
     _require_filled_cache(entry)
-    # This system's rows' own generation, never the newest (3.1's live-state rule).
-    generation = static_generations.railroad_board(app.state, system)
+    # This system's rows' own generation, never the newest (3.1's live-state rule), unless
+    # only the newest names the station, whose board then serves none of those rows (items 70
+    # and 76, static_generations._board).
+    board = static_generations.railroad_board(app.state, system, stop_id)
+    generation = board.generation
     stops = generation.stops if generation is not None else {}
     if not _RAILROAD_STATION_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown {system} station {stop_id}.")
-    station_arrivals = (
-        (getattr(app.state, "railroad_arrivals", None) or {}).get(system, {}).get(stop_id, {})
-    )
+    arrivals = board.of(getattr(app.state, "railroad_arrivals", None))
+    station_arrivals = arrivals.get(system, {}).get(stop_id, {})
     return {
         # THIS SYSTEM'S OWN poll time, not the aggregate's (C2). The audit's sharpest
         # sub-claim: a retained MNR arrival used to be stamped with the envelope's

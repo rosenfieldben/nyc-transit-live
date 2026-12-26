@@ -740,11 +740,12 @@ async def test_a_bad_publication_is_rejected_and_nothing_is_promoted(monkeypatch
     assert not zip_path.exists(), "a rejected publication must never reach the cache path"
 
 
-async def test_a_failed_download_keeps_serving_the_cached_archive(monkeypatch, tmp_path):
-    """Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age policy
-    exists to pick up upstream's corrections, so it yields to validity rather than
-    dropping a working system. The cached archive already passed the service-date
-    guard, so this can never serve an expired schedule."""
+@pytest.mark.parametrize("dated", [-400 * 86400, 86400], ids=["400 days old", "a day ahead"])
+async def test_a_usable_cache_of_any_age_is_served_with_nothing_sent(monkeypatch, tmp_path, dated):
+    """A start over a usable cache serves it whatever its mtime says and sends NJ Transit
+    nothing, not even for a token (Q10; "Open at the build", item 65): the refresh worker
+    checks it at once, on the token the pollers are lent. The cached archive already passed
+    the service-date guard, so this can never serve an expired schedule."""
     monkeypatch.setenv(njt_auth.USERNAME_VAR, "rider")
     monkeypatch.setenv(njt_auth.PASSWORD_VAR, "secret")
     zip_path = tmp_path / "gtfs_njt.zip"
@@ -752,27 +753,28 @@ async def test_a_failed_download_keeps_serving_the_cached_archive(monkeypatch, t
     zip_path.write_bytes(good)
     import os
 
-    old = NOW - njt_static.MAX_AGE_DAYS * 86400 * 2
-    os.utime(zip_path, (old, old))
+    os.utime(zip_path, (NOW + dated, NOW + dated))
     monkeypatch.setattr(njt_static, "NJT_STATIC_ZIP", zip_path)
+    sent = []
 
-    async def failing(url, form, timeout_s):
-        if url.endswith("getToken"):
-            return 200, b'{"UserToken":"t1"}'
+    async def counting(url, form, timeout_s):
+        sent.append(url)
         return 503, b"upstream down"
 
-    monkeypatch.setattr(njt_auth, "_httpx_post", failing)
+    monkeypatch.setattr(njt_auth, "_httpx_post", counting)
+    monkeypatch.setattr(static_shared, "_LAST_RESPONSE", {})  # a process that downloaded none
 
     data = await njt_static.load_njt_static(now=NOW)
     assert set(data.stops) == {"109", "112", "38", "125"}
     assert zip_path.read_bytes() == good, "the cached archive must be byte-untouched"
+    assert sent == []
+    assert data.identity.from_cache is True
 
 
 async def test_an_expired_cached_archive_is_treated_as_absent(monkeypatch, tmp_path):
     """The service-date guard runs on the CACHE too, not only on a publication. A
     cached archive whose schedule expired overnight is rejected here and
-    re-downloaded, rather than being served for another MAX_AGE_DAYS because its
-    mtime is fresh."""
+    re-downloaded, whatever its mtime says."""
     monkeypatch.setenv(njt_auth.USERNAME_VAR, "rider")
     monkeypatch.setenv(njt_auth.PASSWORD_VAR, "secret")
     zip_path = tmp_path / "gtfs_njt.zip"
@@ -783,8 +785,9 @@ async def test_an_expired_cached_archive_is_treated_as_absent(monkeypatch, tmp_p
 
     data = await njt_static.load_njt_static(now=NOW)
     # The fresh (valid) publication replaced it, which only happens if the expired
-    # cache was treated as absent rather than as fresh-by-mtime.
+    # cache was treated as absent.
     assert data.identity.service_through == _ny_date(NOW, 60)
+    assert data.identity.from_cache is False
 
 
 # ---------------------------------------------------------------------------
@@ -1906,20 +1909,19 @@ def _drawn(generation: njt_static.NjtGeneration) -> list:
 @pytest.mark.parametrize("kind", sorted(UNDRAWABLE))
 async def test_a_shapes_txt_that_draws_nothing_is_refused_over_lines_that_draw(njt_published, kind):
     """THE FIRST MODE, never worse than what riders have. A cache whose lines draw is
-    there (stale, so a download is genuinely attempted), so the publication is refused:
-    the cache byte-identical, its 11 lines still drawn, the refusal named, nothing
-    recorded degraded. Under 15c this publication was promoted, and the lines were gone
-    until the cache aged out."""
-    import os
-
+    there to keep, so the publication is refused: the cache byte-identical, its 11 lines
+    still drawn, the refusal named, nothing recorded degraded. Under 15c this publication
+    was promoted, and the lines were gone. The staged download is asked for by name: no
+    load makes one over a usable cache since Release 2's Step 4b (Q10), and a refresh keeps
+    the generation held (test_static_generation.py)."""
     good = _fixture_bytes()
     cache = njt_published["cache"]
     cache.write_bytes(good)
-    old = cache.stat().st_mtime - (njt_static.MAX_AGE_DAYS + 10) * 86400
-    os.utime(cache, (old, old))
     damage, reason = UNDRAWABLE[kind]
     njt_published["bytes"] = damage()
 
+    with pytest.raises(static_shared.StaticValidationError):
+        await njt_static._download_zip(now=_FIXTURE_NOW, cache_serves=True)
     data = await njt_static.load_njt_static(now=_FIXTURE_NOW)
 
     assert len(data.stops) == 164 and len(_drawn(data)) == 11
@@ -2034,7 +2036,7 @@ async def test_a_cached_archive_whose_required_member_will_not_inflate_is_discar
     """THE RESIDUAL ARM, with the same damage in a REQUIRED member, in a cache that
     passed its check and then rotted, the one way a load meets bytes its check did not
     see. The arm must discard it so the next attempt downloads, rather than letting
-    zlib.error escape and the same bytes fail every attempt until MAX_AGE_DAYS. The
+    zlib.error escape and the same bytes fail every attempt. The
     first attempt sends nothing to NJ Transit (the cache was fresh); the second mints
     once and fetches once, through the fake transport, and serves."""
     monkeypatch.setenv(njt_auth.USERNAME_VAR, "rider")

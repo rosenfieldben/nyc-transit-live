@@ -1,4 +1,8 @@
-"""NJ Transit's schedule refreshes inside the running process (Release 2, Step 1).
+"""The static archives refresh inside the running process: NJ Transit's (Release 2, Steps 1 and
+2), and the subway's, LIRR's, Metro-North's, PATH's and the ferry's (Step 4b).
+
+ONE WORKER, SIX ARCHIVES (RefreshWorker). The five with a public URL are at the end of this
+docstring; what comes first is NJ Transit's, which has rules of its own.
 
 THE PROBLEM. NJ Transit republishes its schedule almost daily and renumbers its trips, and
 until this module the app loaded each schedule once per process: five times between
@@ -39,9 +43,9 @@ WHAT IT DOES, IN THE ORDER A CHECK RUNS (the design's 3.2):
      over the cache file, which is a cache of the bytes and not the state.
 Every check publishes what it did on /api/status, static_archives.njt (3.5; record).
 
-ONE CHECK AT A TIME. The worker is one task and awaits each check to its end, and starts no
-build until each cold-start warmup has ended its first attempt and the bus build has
-returned (Q25), so no build runs beside the cold start's loads.
+ONE CHECK AT A TIME, of any archive. The worker is one task and awaits each check to its end,
+and starts no build until each cold-start warmup has ended its first attempt and the bus build
+has returned (Q25), so no build runs beside the cold start's loads.
 
 THE BOUND ON DOWNLOADS (Step 2's condition 7). Every download is one check, and checks run
 one at a time. Evidence starts at most one check at once, and only while no check is in
@@ -60,8 +64,25 @@ than three timer periods with the time under a mint hold that njt-mint-allowance
 njt-mint-quota names left out, and when the generation held has passed its own last
 service day.
 
-WHAT IS NOT HERE YET. The other five archives and the bus index are Step 4's; the page
-following a swap is Step 3's.
+THE FIVE PUBLIC ARCHIVES (Step 4b; "Open at the build" items 59 to 67; public_archives.py says
+what each one's gates and builder are). Each is checked an hour after its last check ended,
+jittered 0.9 to 1.1, whatever that one's outcome, and once at each of its span's two crossings
+(finish_public, next_public). A check is one GET carrying the validators of the last response
+whose `content` is the one held, so an unchanged archive costs headers: a 304 is `unchanged`,
+and so is a 200 of the publication already serving. Anything else is staged, gated by
+refuse_the_stage, built, gated again by refuse_the_build, and assigned (check_public). None
+borrows a token, reads the trains' evidence, or is held back.
+
+A railroad system the cold start left without a generation is the worker's too, tried on the
+warmups' rungs until it holds one (RefreshWorker.take_over and retry; F06). An archive its
+start served from a cache file is checked at once (Q10; cold_start_assigned).
+
+THE CODE ABOVE IS ONE FOR ALL SIX: static-refresh-failing is raised where any archive's arm
+holds, the five's own being the failures and the age at THEIR period, three hours
+(public_failing_arms). /api/status static_archives.<archive>.refresh_failing says whose.
+
+WHAT IS NOT HERE YET. The bus index is Step 4d's, and the page following a swap of one of the
+five is Step 4c's.
 """
 
 from __future__ import annotations
@@ -85,13 +106,25 @@ import cache
 import env_seams
 import njt_auth
 import njt_static
+import public_archives
+import railroad_static
 import static_generations
 import static_shared
 from feeds import njt as njt_feed
 from feeds.shared import NYC_TZ
 from njt_auth import BorrowedToken
 from njt_static import NjtGeneration
-from static_shared import ArchiveIdentity, StaticValidationError, describe_failure
+from public_archives import PublicArchive
+from railroad_static import RailroadGeneration
+from static_generations import Generation
+from static_shared import (
+    NO_VALIDATORS,
+    Answer,
+    ArchiveIdentity,
+    StaticValidationError,
+    Validators,
+    describe_failure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +141,13 @@ NJT = "njt"
 # the spending A13 records the plain parser letting through for the other cadences.
 NJT_PERIOD_S = env_seams.positive_seconds("NJT_REFRESH_PERIOD_S", 6 * 3600.0)
 
+# THE FIVE PUBLIC ARCHIVES' TIMER (Q2; "Open at the build", item 63): every hour, each a
+# conditional GET that costs headers while nothing has changed. Jittered 0.9 to 1.1 each time
+# it is set, so the five do not stay in step with each other or with another deployment, and
+# run from a check's end as NJ Transit's is. Strict for the reason NJ Transit's is: a publisher
+# that answers a conditional request with the whole body costs that body at every check.
+PUBLIC_PERIOD_S = env_seams.positive_seconds("PUBLIC_REFRESH_PERIOD_S", 3600.0)
+
 # THE RUNGS a held-back check retries on (Q3): 10, 20 and 40 minutes, then every 60, 60
 # being the ceiling, each jittered 0.9 to 1.1 as the warmups' rungs are (3.2).
 HELD_BACK_RUNGS_S = (600.0, 1200.0, 2400.0, 3600.0)
@@ -118,8 +158,10 @@ HELD_BACK_RUNGS_S = (600.0, 1200.0, 2400.0, 3600.0)
 VALIDITY_BAND_DAYS = 30
 
 # How often a check that is ready to build asks whether the cold start has settled (Q25).
-# Only a check that falls due during the cold start ever waits, and none does in
-# production, whose first timer tick is six hours after it.
+# Only a check that falls due during the cold start ever waits: one of an archive that came
+# from a cache, due at once, and the retry of a railroad system its warmup returned without.
+# Production starts over no cache, so there only such a retry can; its first timer tick is
+# about an hour after the cold start.
 SETTLE_POLL_S = 1.0
 
 # After an error nothing expected (a bug in this module), how long the worker sleeps before
@@ -294,7 +336,7 @@ class ArchiveRefresh:
 
     THE NULLS, each a state and never a default:
       - last_checked_at, last_check, last_check_trigger: null until the archive's first
-        check, which for NJ Transit is the cold start's promotion.
+        check, which is the cold start's assignment (the other five's since Step 4b).
       - last_refresh_error: null after `unchanged` and `promoted`, which have nothing to
         say; set after every other outcome, `held_back` included (its reason).
       - next_check_at: null while a check waits for an event rather than a time
@@ -353,6 +395,20 @@ class ArchiveRefresh:
     # When the last good check ended (unchanged, promoted, held_back): the start of
     # static-refresh-failing's age arm (Q4).
     last_good_at: float | None = None
+    # A PUBLIC ARCHIVE'S ALONE (Step 4b), each as an NJ Transit record leaves it. The body
+    # bytes the last check's transfer received: 0 at a 304, the body's length at a 200, null
+    # before the first check, after a transfer that failed and after a cold start's assignment
+    # (item 67). Served beside published(), not in it (archive_entries).
+    last_check_body_bytes: int | None = None
+    # What the next request carries (item 61): the validators of the latest 200 whose `content`
+    # is the live generation's, the response it was built from or a later one. Not the
+    # identity's, which names the response its own bytes came in: a publisher that uploads the
+    # same bytes again under another tag costs one body, not one at every check.
+    validators: Validators = NO_VALIDATORS
+    # A SYSTEM THE COLD START LEFT WITHOUT A GENERATION (item 64): when the worker tries it
+    # next, null where it is not the worker's to try, and how many tries have failed.
+    retry_at: float | None = None
+    retries: int = 0
 
     def published(self) -> dict:
         """The fields /api/status serves for this archive (models.StaticArchiveStatus).
@@ -543,6 +599,25 @@ def finish(
             record.evidence_rung = 0
 
 
+def finish_public(
+    record: ArchiveRefresh,
+    outcome: str,
+    *,
+    trigger: str,
+    ended_at: float,
+    error: str | None = None,
+    body_bytes: int | None = None,
+    rand: Callable[[], float] = random.random,
+) -> None:
+    """Write one public archive's check into its record. PURE over it, as finish is, whose
+    rules these are where they apply: an archive with no interlock and no evidence never holds
+    a candidate back and climbs no rung, so WHATEVER THE OUTCOME, the next check is the
+    timer's (Q20): one period from this one's end, jittered 0.9 to 1.1."""
+    finish(record, outcome, trigger=trigger, ended_at=ended_at, error=error, rand=rand)
+    record.next_check_at = ended_at + PUBLIC_PERIOD_S * (0.9 + 0.2 * rand())
+    record.last_check_body_bytes = body_bytes
+
+
 def _held_bound(record: ArchiveRefresh, ended_at: float, at: float) -> float:
     """`at`, or the end of the interlock's bounded hold if that comes first.
 
@@ -676,17 +751,42 @@ def refresh_failing_arms(
     refresh to fail. Strictly older (">"), as "older than three of its timer periods"."""
     if record is None or generation is None or record.last_check is None:
         return ()
+    arms = _arms_of(record, now=now, period_s=NJT_PERIOD_S, holds=holds)
+    past = validity_crossings(generation.identity.service_through).get("past")
+    if past is not None and past <= now:
+        arms.append("expired")
+    return tuple(arms)
+
+
+def _arms_of(
+    record: ArchiveRefresh,
+    *,
+    now: float,
+    period_s: float,
+    holds: Iterable[tuple[float, float]] = (),
+) -> list[str]:
+    """The two arms every refreshed archive has, `period_s` its own timer period."""
     arms = []
     if record.consecutive_failures >= FAILING_AFTER_CHECKS:
         arms.append("failures")
     if record.last_good_at is not None:
         held = time_under_mint_holds(holds, record.last_good_at, now)
-        if now - record.last_good_at - held > FAILING_AFTER_PERIODS * NJT_PERIOD_S:
+        if now - record.last_good_at - held > FAILING_AFTER_PERIODS * period_s:
             arms.append("age")
-    past = validity_crossings(generation.identity.service_through).get("past")
-    if past is not None and past <= now:
-        arms.append("expired")
-    return tuple(arms)
+    return arms
+
+
+def public_failing_arms(
+    record: ArchiveRefresh | None, generation: Generation | None, *, now: float
+) -> tuple[str, ...]:
+    """The arms that hold for one public archive NOW (item 67): "failures", as NJ Transit's, and
+    "age" past three of ITS periods, three hours at the default, with no mint hold left out,
+    since these checks need no token. NO "expired" ARM: that one is Q12 (b)'s, NJ Transit's
+    alone, and PATH has served a generation past its span since 2026-06-01. None while the
+    archive holds nothing."""
+    if record is None or generation is None or record.last_check is None:
+        return ()
+    return tuple(_arms_of(record, now=now, period_s=PUBLIC_PERIOD_S))
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +825,9 @@ def validity_crossings(service_through: str | None) -> dict[str, float]:
     return crossings
 
 
-def mark_crossings_passed(record: ArchiveRefresh, generation: NjtGeneration, now: float) -> None:
+def mark_crossings_passed(
+    record: ArchiveRefresh, generation: NjtGeneration | Generation, now: float
+) -> None:
     """At an assignment, mark the new generation's crossings that are already behind it as
     fired, so a generation promoted already inside its band, or already past its span, is
     checked on its timer (3.2: a trigger that fired at every check while a span was past
@@ -737,7 +839,9 @@ def mark_crossings_passed(record: ArchiveRefresh, generation: NjtGeneration, now
             record.validity_fired.add((content, name))
 
 
-def answer_crossings(record: ArchiveRefresh, generation: NjtGeneration, now: float) -> None:
+def answer_crossings(
+    record: ArchiveRefresh, generation: NjtGeneration | Generation, now: float
+) -> None:
     """Mark every crossing of `generation` that has come by `now` as answered: what a
     `validity` check does before it runs (RefreshWorker.check), so it fires once. A module
     function, not inline in check, so the replay of the scheduler in the tests marks a
@@ -748,7 +852,9 @@ def answer_crossings(record: ArchiveRefresh, generation: NjtGeneration, now: flo
             record.validity_fired.add((generation.identity.content, name))
 
 
-def next_validity_crossing(record: ArchiveRefresh, generation: NjtGeneration) -> float | None:
+def next_validity_crossing(
+    record: ArchiveRefresh, generation: NjtGeneration | Generation
+) -> float | None:
     """The earliest crossing of the live generation the trigger has not fired for."""
     content = generation.identity.content
     pending = [
@@ -800,11 +906,36 @@ def _default_clock() -> float:
     return time.time()
 
 
+def _default_ask(url: str, held: Validators) -> Awaitable[Answer]:
+    return static_shared.conditional_get(url, held)
+
+
+async def _default_load(system: str) -> RailroadGeneration | None:
+    """One railroad system, loaded as its cold start loads it (the cached check, the download,
+    the gates in their cold mode, the build), under the cold start's attempt deadline."""
+    import main  # the composition root, which imports this module: read when it is called
+
+    async with asyncio.timeout(main.STATIC_ATTEMPT_DEADLINE_S):
+        loaded = await railroad_static._load_one(system, railroad_static.build_railroad_generation)
+    return loaded if isinstance(loaded, RailroadGeneration) else None
+
+
+def _default_retry_delay(retries: int, rand: Callable[[], float]) -> float:
+    import warmups  # as above
+
+    return warmups._retry_delay(retries, rand)
+
+
 @dataclass
 class RefreshIO:
     """Everything a check reaches outside its own arguments, injected so the check is
     tested without a socket or a real clock. Each default reads its module at CALL time,
-    so a witness that swaps njt_auth.TOKEN_CACHE or time.time reaches the check too."""
+    so a witness that swaps njt_auth.TOKEN_CACHE or time.time reaches the check too.
+
+    `borrow`, `fetch` and `max_body_age_s` are NJ Transit's check's; `ask` is a public
+    archive's transfer, and `load` and `retry_delay` the retry of a system the cold start left
+    without a generation. The clock, the memory reading, the jitter and the sleep are one
+    process's, so all six archives' checks share them."""
 
     clock: Callable[[], float] = _default_clock
     borrow: Callable[[], BorrowedToken | None] = _default_borrow
@@ -813,6 +944,9 @@ class RefreshIO:
     rand: Callable[[], float] = random.random
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     max_body_age_s: float = cache.OBS_MAX_S
+    ask: Callable[[str, Validators], Awaitable[Answer]] = _default_ask
+    load: Callable[[str], Awaitable[RailroadGeneration | None]] = _default_load
+    retry_delay: Callable[[int, Callable[[], float]], float] = _default_retry_delay
 
 
 def reads_unchanged(
@@ -877,10 +1011,14 @@ def cold_start_settled(state: object) -> bool:
 
 
 def _write_stage(raw: bytes) -> Path:
-    """Write the downloaded bytes to a stage file beside the cache, where the gates and the
-    builder read them; run in the check's worker thread (the design moves the write off the
-    loop, 3.1)."""
-    dest = njt_static.NJT_STATIC_ZIP
+    """NJ Transit's stage (_write_stage_beside)."""
+    return _write_stage_beside(njt_static.NJT_STATIC_ZIP, raw)
+
+
+def _write_stage_beside(dest: Path, raw: bytes) -> Path:
+    """Write the downloaded bytes to a stage file beside the cache at `dest`, where the gates
+    and the builder read them; run in the check's worker thread (the design moves the write off
+    the loop, 3.1)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
         dir=dest.parent, prefix=f"{dest.stem}.refresh.", suffix=".part", delete=False
@@ -1163,24 +1301,199 @@ def _judge(body: njt_feed.TripUpdateBody, live: NjtGeneration, candidate: NjtGen
 
 
 # ---------------------------------------------------------------------------
+# One check of a public archive (Step 4b; "Open at the build", items 60 to 62)
+# ---------------------------------------------------------------------------
+
+
+async def check_public(
+    app: FastAPI,
+    archive: PublicArchive,
+    record: ArchiveRefresh,
+    trigger: str,
+    io: RefreshIO | None = None,
+) -> str | None:
+    """Run ONE check of the subway's, a railroad's, PATH's or the ferry's archive and record it;
+    return its outcome, or None when no generation is held (its warmup, or the worker's retry,
+    owns it until there is one).
+
+    THE ORDER, as item 60 rules it: one conditional GET; a 304 is `unchanged` with no body
+    read; a 200 of the publication already serving is `unchanged` with nothing gated or built;
+    then Q25's wait, the stage, the gates and 4a's builder, any of which refuses; then the one
+    assignment, and the stage renamed over the cache. A check that ends any way but `promoted`
+    assigns nothing, leaves the cache file as it was and removes its stage.
+
+    No check of these five is `deferred` or `held_back`: they borrow no token and have no
+    trains' word on a candidate to wait for."""
+    io = io or RefreshIO()
+    live = static_generations.generation(app.state, archive.key)
+    if live is None:
+        return None
+    body_bytes: int | None = None
+
+    def done(outcome: str, error: str | None = None, fault: Exception | None = None) -> str:
+        if fault is not None and not isinstance(fault, StaticValidationError):
+            # WHAT /api/status DOES NOT SAY (describe_failure publishes a type, never a fault's
+            # text) the log does, as the cold start's does: the HTTP status, or the table a
+            # builder could not read.
+            logger.warning(
+                "%s check (%s): %s: %s", archive.label, trigger, type(fault).__name__, fault
+            )
+        if outcome in (REFUSED, FAILED):
+            # By the worker and for every way a check ends short, a cut transfer included,
+            # where staged_fetch's own record skips a cancellation (3.3, 4.2).
+            static_shared._record(archive.key, promoted=False, error=error)
+        finish_public(
+            record,
+            outcome,
+            trigger=trigger,
+            ended_at=io.clock(),
+            error=error,
+            body_bytes=body_bytes,
+            rand=io.rand,
+        )
+        logger.info(
+            "%s check (%s): %s%s",
+            archive.label,
+            trigger,
+            outcome,
+            f" ({record.last_refresh_error})" if record.last_refresh_error else "",
+        )
+        return outcome
+
+    try:
+        answer = await io.ask(archive.url(), record.validators)
+    except Exception as exc:  # noqa: BLE001 - every transfer failure is this check's `failed`
+        return done(FAILED, describe_failure(exc), exc)
+    if answer.raw is None:
+        # THE PUBLISHER'S OWN WORD, and nothing held changes with it.
+        body_bytes = 0
+        return done(UNCHANGED)
+    body_bytes = len(answer.raw)
+
+    stage: Path | None = None
+    try:
+        try:
+            found = await _public_candidate(app, archive, record, answer.raw, live, io)
+        except StaticValidationError as exc:
+            return done(REFUSED, describe_failure(exc))
+        except _BuildRaised as raised:
+            return done(REFUSED, describe_failure(raised.fault), raised.fault)
+        except Exception as exc:  # noqa: BLE001 - see check_njt, whose rule this is
+            logger.exception("%s check (%s): fault after the download", archive.label, trigger)
+            return done(FAILED, f"the check could not finish: {describe_failure(exc)}")
+        if found is None:
+            record.validators = answer.validators
+            return done(UNCHANGED)
+
+        stage, candidate = found
+        candidate = static_shared.with_validators(candidate, answer.validators)
+        (promoted,) = static_generations.assign(app, candidate, now=io.clock())
+        try:
+            stage.replace(archive.cache())
+        except OSError as exc:
+            # THE FILE IS A CACHE OF THE BYTES, NOT THE STATE (3.1), as NJ Transit's is.
+            logger.warning(
+                "%s refresh promoted, but the cache file was not replaced (%s)", archive.label, exc
+            )
+        static_shared._record(
+            archive.key, promoted=True, degraded=promoted.identity.degraded_members
+        )
+        record.validators = answer.validators
+        mark_crossings_passed(record, promoted, promoted.identity.promoted_at or 0.0)
+        return done(PROMOTED)
+    finally:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+
+
+class _BuildRaised(Exception):
+    """A builder raised, which refuses the candidate whatever it raised (3.1, 3.3): told apart
+    from a fault in the check, which is `failed`."""
+
+    def __init__(self, fault: Exception) -> None:
+        super().__init__(str(fault))
+        self.fault = fault
+
+
+async def _public_candidate(
+    app: FastAPI,
+    archive: PublicArchive,
+    record: ArchiveRefresh,
+    raw: bytes,
+    live: Generation,
+    io: RefreshIO,
+) -> tuple[Path, Generation] | None:
+    """Everything a public check does between a 200 and the assignment: the stage and the
+    candidate built from it, or None where the body is the publication already serving. Raises
+    StaticValidationError where a gate refuses it and _BuildRaised where the builder raised;
+    a stage it wrote and does not hand back is unlinked here."""
+    content, sha256 = await asyncio.to_thread(_identify, raw)
+    if reads_unchanged(content, sha256, live.identity):
+        return None
+
+    # Q25: no gate or build beside the cold start's loads.
+    while not cold_start_settled(app.state):
+        await io.sleep(SETTLE_POLL_S)
+
+    if content is not None and content == live.identity.content:
+        # Arm (c), as _decide has it: the decorative gate alone says whether this copy of a
+        # publication serving without a member is any better.
+        failed = await asyncio.to_thread(public_archives.decorative_failure, archive, raw)
+        if reads_unchanged(content, sha256, live.identity, failed):
+            return None
+
+    cache_file = archive.cache()
+    for orphan in cache_file.parent.glob(f"{cache_file.stem}.refresh.*.part"):
+        # A check a hard kill cut short left it. No other check of this archive is running, and
+        # a start over a usable cache downloads nothing, so staged_fetch's own sweep may never
+        # come (Q10).
+        orphan.unlink(missing_ok=True)
+    stage = await asyncio.to_thread(_write_stage_beside, cache_file, raw)
+    handed_back = False
+    try:
+        failed_members = await asyncio.to_thread(
+            public_archives.refuse_the_stage, archive, stage, raw, live
+        )
+        before = io.memory()
+        try:
+            # AWAITED TO ITS END, a shutdown's cancellation included (item 45): the thread
+            # cannot be stopped, and the stage it reads outlives it.
+            candidate = await static_shared.build_off_the_loop(archive.build, stage, clock=io.clock)
+        except Exception as exc:  # noqa: BLE001 - a builder that raises is a refusal
+            raise _BuildRaised(exc) from exc
+        finally:
+            record.last_build_memory = build_memory(before, io.memory())
+        public_archives.refuse_the_build(archive, candidate, failed_members, live)
+        handed_back = True
+        return stage, candidate
+    finally:
+        if not handed_back:
+            stage.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
 # The worker
 # ---------------------------------------------------------------------------
 
 
 class RefreshWorker:
-    """THE ONE REFRESH WORKER (3.2, 3.10): one task, one check at a time.
+    """THE ONE REFRESH WORKER (3.2, 3.10; "Open at the build", item 59): one task, one check at
+    a time, six archives.
 
-    It sleeps until the next thing due, the timer or a rung (next_check_at) or the live
-    generation's next validity crossing, or until something it waits on happens: the trains
-    poll's decode (note_njt_decode), which is what a deferred check waits for, and while a
-    refused token is waited out also a fresh read of the cache each MINT_RECHECK_S. It never
-    starts a task of its own: each check is awaited to its end before the next is chosen.
+    Each archive has its own record and its own due time: NJ Transit's `njt`, whose next check
+    next_action chooses as it always has, and the other five's in `public`, by archive
+    (next_public). next_check chooses among them. It sleeps until the next thing due, or until
+    something NJ Transit's check waits on happens: the trains poll's decode (note_njt_decode),
+    which is what a deferred check waits for, and while a refused token is waited out also a
+    fresh read of the cache each MINT_RECHECK_S. It never starts a task of its own: each check
+    is awaited to its end, its build included, before the next is chosen.
     """
 
     def __init__(self, app: FastAPI, io: RefreshIO | None = None) -> None:
         self.app = app
         self.io = io or RefreshIO()
         self.njt = ArchiveRefresh()
+        self.public = {archive: ArchiveRefresh() for archive in static_generations.ARCHIVES}
         self._wake = asyncio.Event()
 
     def note_njt_decode(self) -> None:
@@ -1194,18 +1507,103 @@ class RefreshWorker:
     def cold_start_promoted(self, generation: NjtGeneration, memory: dict | None) -> None:
         """THE ARCHIVE'S FIRST `promoted` CHECK (3.9): the cold start's assignment, from
         whose instant the timer runs. It has no interlock, so its interlock_counts is null,
-        and its build is the attempt's, whose memory the warmup read around it."""
+        and its build is the attempt's, whose memory the warmup read around it.
+
+        A START OVER A CACHE IS CHECKED AT ONCE (Q10; item 65), as the timer: the file may be
+        of any age. The token is the pollers' to lend, so that check waits, as any other with
+        nothing to borrow does, for the first mint of either NJ Transit poll, the alerts' as
+        well as the trains': it can run with no trains decoded, and then holds back a changed
+        publication it has nothing to judge by."""
         at = generation.identity.promoted_at or self.io.clock()
         finish(self.njt, PROMOTED, trigger=COLD_START, ended_at=at, rand=self.io.rand)
+        if generation.identity.from_cache:
+            self.njt.next_check_at = at
         self.njt.interlock_counts = None
         if memory is not None:
             self.njt.last_build_memory = memory
         mark_crossings_passed(self.njt, generation, at)
         self._wake.set()
 
+    def cold_start_assigned(self, *generations: Generation, memory: dict | None) -> None:
+        """THE FIRST `promoted` CHECK OF EACH OF THE OTHER FIVE (item 66): a cold start's
+        assignment, or the retry's of a system one left without (retry). Its timer runs from
+        the assignment's instant, or, over a cache, its first check is due at once (item 65):
+        an unconditional GET, since a cache file carries no validators."""
+        for generation in generations:
+            record = self.public[generation.identity.archive]
+            at = generation.identity.promoted_at or self.io.clock()
+            finish_public(record, PROMOTED, trigger=COLD_START, ended_at=at, rand=self.io.rand)
+            if generation.identity.from_cache:
+                record.next_check_at = at
+            record.validators = Validators(
+                generation.identity.etag, generation.identity.last_modified
+            )
+            if memory is not None:
+                record.last_build_memory = memory
+            record.retry_at = None
+            mark_crossings_passed(record, generation, at)
+        self._wake.set()
+
+    def take_over(self, archive: str) -> None:
+        """A RAILROAD SYSTEM ITS WARMUP RETURNED WITHOUT (Q20; item 64), the other one held: the
+        worker's from here, tried on the warmups' rungs until it holds a generation."""
+        record = self.public[archive]
+        record.retries = 0
+        record.retry_at = self.io.clock() + self.io.retry_delay(0, self.io.rand)
+        self._wake.set()
+
+    def next_check(self) -> tuple[float, str, str] | None:
+        """(when, archive, trigger) of the check the worker makes next, or None while nothing
+        but an event can start one (item 59).
+
+        NJ TRANSIT'S FIRST AMONG THOSE DUE, read as due when the worker looks: with one check in
+        flight and several falling due behind it, NJ Transit's waits for that one to end and
+        for no other. Among the five, the one due earliest, and at one instant in
+        static_generations.ARCHIVES' order.
+
+        THE CLOCK IS READ AFTER next_action HAS READ IT, never before: a check of NJ Transit's
+        that something starts at once (a deferred check's re-run, a run of the evidence, a
+        crossing) is due at the instant next_action read, which an earlier reading would call
+        still to come, and every overdue archive would go ahead of it (the review's F1)."""
+        njt = self.next_action()
+        now = self.io.clock()
+        if njt is not None and njt[0] <= now:
+            return njt[0], NJT, njt[1]
+        queue = [(njt[0], -1, NJT, njt[1])] if njt is not None else []
+        for place, archive in enumerate(self.public):
+            action = self.next_public(archive)
+            if action is not None:
+                queue.append((action[0], place, archive, action[1]))
+        if not queue:
+            return None
+        when, _, archive, trigger = min(queue)
+        return when, archive, trigger
+
+    def next_public(self, archive: str) -> tuple[float, str] | None:
+        """(when, trigger) of one public archive's next check: its timer's, or the live
+        generation's next validity crossing (Q19; item 63), which a timer tick due with it
+        answers as that same check. For a system with no generation that is the worker's, its
+        next try, and none before the cold start has settled (Q25), since a try opens with a
+        gate: the worker looks again rather than wait inside it, so nothing due waits on that."""
+        record = self.public[archive]
+        generation = static_generations.generation(self.app.state, archive)
+        if generation is None:
+            if record.retry_at is None:
+                return None
+            now = self.io.clock()
+            if record.retry_at <= now and not cold_start_settled(self.app.state):
+                return now + SETTLE_POLL_S, COLD_START
+            return record.retry_at, COLD_START
+        if record.next_check_at is None:
+            return None  # held, and not yet handed over: its warmup's own statement
+        crossing = next_validity_crossing(record, generation)
+        if crossing is not None and crossing <= max(record.next_check_at, self.io.clock()):
+            return min(crossing, record.next_check_at), VALIDITY
+        return record.next_check_at, TIMER
+
     def next_action(self) -> tuple[float, str] | None:
-        """(when, trigger) of the next check, or None while nothing but an event can start
-        one. A validity crossing that has come goes first: a timer tick also due then is
+        """NJ Transit's: (when, trigger) of its next check, or None while nothing but an event
+        can start one. A validity crossing that has come goes first: a timer tick also due then is
         that same check. Then a check the evidence asks for, read NOW (respond_to_evidence),
         which answers a timer tick or a hold's rung due with it: one check, labelled by the
         evidence (Step 2, condition 7)."""
@@ -1249,8 +1647,68 @@ class RefreshWorker:
             options.append((crossing, VALIDITY))
         return min(options, default=None)
 
+    async def check_public(self, archive: str, trigger: str) -> str | None:
+        """One check of a public archive, the validity crossing it answers marked fired first;
+        or the next try of a system that holds nothing."""
+        generation = static_generations.generation(self.app.state, archive)
+        if generation is None:
+            return await self.retry(archive)
+        record = self.public[archive]
+        if trigger == VALIDITY:
+            answer_crossings(record, generation, self.io.clock())
+        return await check_public(
+            self.app, public_archives.PUBLIC[archive], record, trigger, self.io
+        )
+
+    async def retry(self, archive: str) -> str | None:
+        """ONE TRY OF A SYSTEM THE COLD START LEFT WITHOUT A GENERATION (Q20; item 64), loaded
+        alone, as its cold start loads it. A try that yields one assigns it alone, which
+        replaces nothing of the other system's, and that is the archive's first `promoted`
+        check. One that does not is tried again on the next rung, for as long as it takes, and
+        its download's record says what it did.
+
+        Outside the refresh's fields, which stay null: they describe checks of a generation."""
+        record = self.public[archive]
+        system = next(name for name, key in static_generations.RAILROADS.items() if key == archive)
+        before = self.io.memory()
+        failed_before = _failed_downloads(archive)
+        error: str | None = None
+        generation: RailroadGeneration | None = None
+        try:
+            generation = await self.io.load(system)
+        except Exception as exc:  # noqa: BLE001 - a try that raises is a try that failed
+            error = describe_failure(exc)
+            # The loader words a failed download in the log itself, and not what it raises.
+            logger.warning("%s static GTFS retry failed (%s: %s)", system, error, exc)
+        if generation is not None and generation.stops:
+            promoted = static_generations.assign(self.app, generation, now=self.io.clock())
+            self.cold_start_assigned(*promoted, memory=build_memory(before, self.io.memory()))
+            logger.info("%s static GTFS recovered after %d tries", system, record.retries + 1)
+            return PROMOTED
+        if error is None and _failed_downloads(archive) == failed_before:
+            # The loader answers None for a file that changed after its gates as it does for a
+            # download that failed, and records only the second.
+            error = describe_failure(
+                StaticValidationError(
+                    "the build serves no station"
+                    if generation is not None
+                    else "the file could not be read after its gates passed"
+                )
+            )
+        if error is not None:
+            static_shared._record(archive, promoted=False, error=error)
+        record.retries += 1
+        record.retry_at = self.io.clock() + self.io.retry_delay(record.retries, self.io.rand)
+        return None
+
+    async def make(self, archive: str, trigger: str) -> str | None:
+        """The check next_check chose, to its end."""
+        if archive == NJT:
+            return await self.check(trigger)
+        return await self.check_public(archive, trigger)
+
     async def check(self, trigger: str) -> str | None:
-        """One check, the validity crossing it answers marked fired first."""
+        """One check of NJ Transit's, the validity crossing it answers marked fired first."""
         generation = njt_generation(self.app.state)
         if trigger == VALIDITY and generation is not None:
             answer_crossings(self.njt, generation, self.io.clock())
@@ -1268,24 +1726,61 @@ class RefreshWorker:
         while True:
             self._wake.clear()
             try:
-                action = self.next_action()
+                action = self.next_check()
+                # While NJ Transit's check waits for a token of another mint the cache is read
+                # again each MINT_RECHECK_S, whatever else is due and when.
+                recheck = MINT_RECHECK_S if self.njt.waiting == "mint" else None
                 if action is None:
-                    await self._wait(MINT_RECHECK_S if self.njt.waiting == "mint" else None)
+                    await self._wait(recheck)
                     continue
-                due, trigger = action
+                due, archive, trigger = action
                 delay = due - self.io.clock()
                 if delay > 0:
-                    await self._wait(delay)
-                    continue
-                await self.check(trigger)
+                    await self._wait(delay if recheck is None else min(delay, recheck))
+                else:
+                    await self.make(archive, trigger)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 # The loop dying would end every later refresh for the process's life, the
                 # very defect this module exists to remove, so a fault is logged and waited
                 # out instead.
-                logger.exception("NJ Transit static refresh: unexpected error; continuing")
+                logger.exception("static refresh: unexpected error; continuing")
                 await self.io.sleep(IDLE_AFTER_ERROR_S)
+
+
+def _failed_downloads(archive: str) -> int:
+    return static_shared.archive_status().get(archive, {}).get("failed_downloads", 0)
+
+
+def public_record(state: object, archive: str) -> ArchiveRefresh | None:
+    """The worker's record of a public archive's checks, or None where there is no worker, no
+    generation held (a record describes checks of one) or no first check yet."""
+    worker = getattr(state, "static_refresh", None)
+    if not isinstance(worker, RefreshWorker):
+        return None
+    if static_generations.generation(state, archive) is None:
+        return None
+    record = worker.public[archive]
+    return record if record.last_check is not None else None
+
+
+def archive_entries(state: object, recorded: dict[str, dict], *, now: float) -> dict[str, dict]:
+    """static_archives with the five public archives as /api/status serves them: the downloads
+    and the generation (static_generations.archive_entries), and from Step 4b the refresh's
+    fields from each one's own record (item 67). ABSENT, so null on the wire, while the archive
+    holds nothing. The four that are the interlock's (held_back_since, held_back_content,
+    held_unjudged_since, interlock_counts) are null always: no check here sets them."""
+    entries = static_generations.archive_entries(state, recorded)
+    for archive in static_generations.ARCHIVES:
+        record = public_record(state, archive)
+        if record is None:
+            continue
+        generation = static_generations.generation(state, archive)
+        entries[archive].update(record.published())
+        entries[archive]["last_check_body_bytes"] = record.last_check_body_bytes
+        entries[archive]["refresh_failing"] = list(public_failing_arms(record, generation, now=now))
+    return entries
 
 
 def njt_archive_entry(state: object, recorded: dict | None) -> dict | None:

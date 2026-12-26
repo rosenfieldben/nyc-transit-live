@@ -181,14 +181,11 @@ STATIC_RETRY_SCHEDULE_S = env_seams.seconds_tuple(
 # WHY 300s, not 120s (the inner per-transfer deadline) and not the 20s poll cadence: a
 # static GTFS download is tens of MB and runs OFF the request path, retrying on failure,
 # so a generous ceiling is right; the goal is finiteness, not speed. It must exceed the
-# inner deadline with margin, because one legitimate attempt can incur MORE than one
-# 120s transfer: load_path_static re-downloads after an unusable/empty parse (a second
-# _download_zip in the same attempt), and load_railroad_static downloads LIRR and MNR
-# (concurrently, but each can itself re-download). If the outer ceiling equalled the
-# inner 120s, a healthy-but-slow attempt whose individual transfers each finished
-# within their own 120s could still be aborted by the outer timeout mid-second-download
-# and sent into a spurious retry. 300s clears two sequential 120s transfers plus the
-# parse between them, so only a genuinely wedged attempt is cut off. NOTE what it cannot
+# inner deadline with margin, because an attempt is its transfer AND the gates and the
+# build that follow it: if the outer ceiling equalled the inner 120s, a healthy-but-slow
+# attempt whose transfer finished within its own 120s would be aborted by the outer timeout
+# mid-gate and sent into a spurious retry. (It was sized when one attempt could make two
+# transfers in turn; it clears that and the parse between them.) NOTE what it cannot
 # stop: each archive's generation is built in a worker THREAD, which cannot be
 # force-cancelled, so this deadline effectively bounds the DOWNLOAD, and one that expires
 # during a build is delivered once that build has ended (static_shared.build_off_the_loop):
@@ -337,10 +334,11 @@ async def lifespan(app: FastAPI):
     # network call, so an unconfigured deployment costs one scheduled coroutine and
     # nothing else; the rest of the app is entirely unaffected either way.
     app.state.njt_static_task = asyncio.create_task(_warm_njt_static(app))
-    # THE REFRESH WORKER (Release 2, Step 1): one task, one check at a time, NJ Transit's
-    # alone until Step 4. It does nothing until the NJ Transit warmup has assigned the
-    # first generation, and with no credentials there never is one, so an unconfigured
-    # deployment's worker sleeps for the life of the process.
+    # THE REFRESH WORKER (Release 2, Steps 1 and 4b): one task, one check at a time, for NJ
+    # Transit's archive and the subway's, LIRR's, Metro-North's, PATH's and the ferry's. Each
+    # is checked from its warmup's first assignment on, so with no NJ Transit credentials
+    # there is never an NJ Transit check; and a railroad system its warmup returned without is
+    # tried again here until it loads.
     app.state.static_refresh = static_refresh.RefreshWorker(app)
     app.state.static_refresh_task = asyncio.create_task(app.state.static_refresh.run())
     app.state.feed_poll_task = asyncio.create_task(_poll_feeds(app))
@@ -366,8 +364,10 @@ async def lifespan(app: FastAPI):
     # Cancelling an already-finished task (which the not-configured NJT warmup is,
     # almost immediately) is a no-op, and awaiting it below simply returns.
     app.state.njt_static_task.cancel()
-    # A check's build runs in a worker thread, which cannot be stopped; cancelling the
-    # worker abandons a build in flight at its await, and the thread finishes on its own.
+    # A check's build runs in a worker thread, which cannot be stopped. Cancelling the worker
+    # abandons NJ Transit's at its await, and the thread finishes on its own; the other
+    # archives' is awaited to its end below, since the stage it reads is removed after it
+    # (static_shared.build_off_the_loop).
     app.state.static_refresh_task.cancel()
     # Await all so cleanup (e.g. the poller's client close) finishes before
     # shutdown proceeds; the stop event bounds how long the build task runs.

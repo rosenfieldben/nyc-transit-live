@@ -22,9 +22,9 @@ from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
     StaticValidationError,
+    arrived,
     build_generation,
     build_off_the_loop,
-    cache_is_fresh,
     cached_archive_draws,
     cached_archive_is_usable,
     deriving,
@@ -46,10 +46,6 @@ SUBWAY_GTFS_ZIP = DATA_DIR / "gtfs_static" / "gtfs_subway.zip"
 SUBWAY_GTFS_URL = env_seams.url(
     "SUBWAY_GTFS_URL", "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip"
 )
-
-# Re-download the static GTFS when the cached copy is older than this. The MTA
-# republishes it a few times a year; station coordinates change rarely.
-MAX_AGE_DAYS = 30
 
 # THE RULE FOR THIS SET, and it is the same rule in all four loaders: require a
 # member when its absence is a loss a rider would SEE, so that keeping the
@@ -124,7 +120,7 @@ MAX_AGE_DAYS = 30
 # with 2026-09-05's F08). Presence was the rule for trips.txt and stop_times.txt (and
 # shapes.txt, then here), and it let an archive the load cannot read replace one it
 # can: one undecodable byte in trips.txt or stop_times.txt was promoted and then failed
-# every warmup attempt for MAX_AGE_DAYS, because the cached-archive check runs this
+# every warmup attempt, because the cached-archive check runs this
 # same validator and so kept answering that the archive was fine. So each member is
 # read at validation through the loader's own parser (the one generator the load reads
 # it with, drained rather than kept) and must yield at least one row: "the validator
@@ -233,13 +229,14 @@ def _first_station_route(zf: zipfile.ZipFile) -> tuple[str, str] | None:
 def validate_subway_geometry(zf: zipfile.ZipFile) -> None:
     """Can the route lines be drawn from this archive? Raises StaticValidationError if
     not. DECORATIVE, so handed to staged_fetch as `validate_when_replacing`: a failure
-    refuses the publication only when a cache whose own lines draw is there to keep (it
-    passes validate_subway_archive and this gate, both asked at the cached check since
-    the operator's ruling of 2026-10-16), and otherwise the publication is promoted with
-    shapes.txt named as a degraded member on /api/status (static_shared.staged_fetch,
-    the two-mode rule; 2026-09-05's F08 is the first mode, a cold start or a cache
-    without lines the second). An absent shapes.txt is a failure like any other, the
-    behaviour every loader's decorative gate now shares.
+    refuses the publication only when there are lines that draw to keep, which since
+    Release 2's Step 4b are the live generation's in a refresh
+    (public_archives.refuse_the_stage), a load downloading only where no cache is usable
+    (Q10), and otherwise the publication is promoted with shapes.txt named as a degraded
+    member on /api/status (static_shared.staged_fetch, the two-mode rule; 2026-09-05's
+    F08 is the first mode, a cold start or a schedule without lines the second). An
+    absent shapes.txt is a failure like any other, the behaviour every loader's
+    decorative gate now shares.
 
     shapes.txt is read whole through _iter_shape_points, the one reader the route-shapes
     loader uses, and must yield at least one drawable shape: two points of one shape
@@ -281,10 +278,10 @@ def _drained(zf: zipfile.ZipFile, member: str, rows: Callable[[IO[bytes]], Itera
 #
 # One of them out of a load over an archive the validator accepted means the two disagree
 # about what is readable, which they have done three times before (MR2's F1, F08, A02):
-# the cache answers "valid and fresh" at every attempt while every attempt fails, until
-# MAX_AGE_DAYS. The validator parses every member the load reads, so nothing should reach
-# this arm except a cache that changed after it was checked; it is here because a
-# backstop that is never reached costs less than a month of a failed subway static group.
+# the cache answers "valid" at every attempt while every attempt fails. The validator
+# parses every member the load reads, so nothing should reach this arm except a cache that
+# changed after it was checked; it is here because a backstop that is never reached costs
+# less than a failed subway static group.
 #
 # NOT QUITE EVERY ARCHIVE ERROR: a member compressed with bzip2 whose stream is damaged
 # raises a plain OSError, one with lzma raises LZMAError, and a bit-rotted
@@ -394,49 +391,27 @@ def _parse_stops(archive: Path | IO[bytes]) -> dict[str, dict]:
 
 
 async def load_subway_stops() -> dict[str, dict]:
-    """Load the station lookup, downloading the static GTFS if missing or stale.
+    """Load the station lookup, downloading the static GTFS where no usable copy is cached.
 
-    Falls back to the cached copy when a re-download fails or publishes something
-    unservable; raises only if no usable copy can be obtained at all, which is the
-    warmup's signal to stay failed-and-retrying rather than reach ready.
+    Raises if no usable copy can be obtained at all, which is the warmup's signal to
+    stay failed-and-retrying rather than reach ready.
     """
-    # FRESH NOW MEANS VALID AND RECENT, not recent alone (C5). A cached archive
-    # that fails its own validator (pre-C5 bytes from the era when a bad
-    # publication could land, disk corruption, a hand-placed file) is treated as
-    # absent, which forces a fresh staged download instead of parsing garbage.
-    # This replaces the old parse-then-recover arm below it: nothing can reach the
-    # parse except an archive that already passed the same gates.
+    # A USABLE CACHE IS SERVED, WHATEVER ITS AGE (Q10; the design's "Open at the build",
+    # item 65): the refresh worker checks an archive that came from one at once, so a start
+    # is no longer when an old copy is replaced. USABLE MEANS VALID (C5): a cached archive
+    # that fails its own validator (disk corruption, a hand-placed file) is treated as
+    # absent, which forces a staged download instead of parsing garbage, and nothing can
+    # reach the parse except an archive that passed the same gates.
     usable = await cached_archive_is_usable(SUBWAY_GTFS_ZIP, validate_subway_archive)
-    # AND ITS LINES, against the gate that decides the two-mode rule's mode (the
-    # operator's ruling of 2026-10-16): a usable cache whose geometry draws nothing is
-    # recorded degraded here, and is no cache to keep against a publication that is
-    # no worse.
-    draws = usable and await cached_archive_draws(
-        SUBWAY_GTFS_ZIP, validate_subway_geometry, key="subway"
-    )
-    fresh = cache_is_fresh(SUBWAY_GTFS_ZIP, usable=usable, max_age_days=MAX_AGE_DAYS)
-    if not fresh:
-        try:
-            # THE VERDICT THIS ATTEMPT ACTS ON, handed to the two-mode rule: a cache
-            # whose lines draw keeps them through bad geometry, and one whose lines do
-            # not (or no usable cache at all) is no cache to keep, whatever a second
-            # read would say.
-            await _download_zip(cache_serves=draws)
-        except Exception as exc:
-            if not usable:
-                # No valid cache AND a failing download: failed-and-retrying, never
-                # ready. Raising is what puts the warmup on the R3 rung schedule.
-                raise
-            # SERVING OLD WHILE NEW IS BAD, deliberately, INCLUDING PAST
-            # MAX_AGE_DAYS. The age policy exists to pick up upstream's
-            # corrections, so it yields to validity: an archive that is stale
-            # because upstream keeps publishing garbage is a reason to keep
-            # serving what works, not to serve nothing. The failure is not
-            # silent, and this state is not reachable by skipping a download:
-            # a download was attempted and failed, staged_fetch recorded why,
-            # and /api/status publishes last_download_error, last_promoted_at
-            # and the failure count beside this group's state.
-            logger.warning("Static GTFS re-download failed (%s); using the cached copy", exc)
+    if usable:
+        # ITS LINES TOO, for what is served (the operator's ruling of 2026-10-16): a usable
+        # cache whose geometry draws nothing is recorded degraded here.
+        await cached_archive_draws(SUBWAY_GTFS_ZIP, validate_subway_geometry, key="subway")
+    else:
+        # A failing download raises: with no usable cache there is nothing to serve. NO CACHE
+        # TO KEEP is the verdict the two-mode rule is handed, whatever a second read of the
+        # file refused above would say.
+        await _download_zip(cache_serves=False)
     with _discarding_an_unreadable_cache(SUBWAY_GTFS_ZIP):
         stops = _parse_stops(SUBWAY_GTFS_ZIP)
     if not stops:
@@ -891,4 +866,5 @@ async def load_subway_generation(loaders: SubwayLoaders | None = None) -> Subway
     discarded as it fails, as each loader discards one (the residual arm, A02)."""
     archive = SUBWAY_GTFS_ZIP
     with _discarding_an_unreadable_cache(archive):
-        return await build_off_the_loop(build_subway_generation, archive, loaders=loaders)
+        generation = await build_off_the_loop(build_subway_generation, archive, loaders=loaders)
+    return arrived(generation)

@@ -1290,6 +1290,13 @@ print()
 # run. It reads a place for the operator's witness and never one the map draws or a static
 # parser keeps: the rows with a NaN or infinite coordinate are still loaded and served, which
 # is this finding, so it is pinned by file too and the record stays red for the fix F09 asks.
+#
+# NOTED ON claude/release2-step4b-refresh, 2026-12-25 (Release 2, Step 4b; "Open at the build",
+# item 75), with no number moved. backend/public_archives.py asks whether a number is finite as
+# well, by comparing it with infinity, which this count of math's three does not see and is not
+# meant to: a refresh refuses a publication NONE of whose coordinates is finite over a schedule
+# that has some. It keeps no row out of what is served, at a start or in a refresh, so a NaN
+# among good coordinates is still loaded and served, which is this finding.
 FINITE_SITES_KNOWN = {
     "backend/env_seams.py": 1,
     "backend/scripts/contract_monitor.py": 1,
@@ -1324,7 +1331,7 @@ check(
 )
 check(
     finite_sites == FINITE_SITES_KNOWN,
-    "no finite check exists anywhere in the backend but the configuration parser "
+    "no call of math's finite checks exists anywhere in the backend but the configuration parser "
     "env_seams.positive_seconds, the contract monitor's reading of served ages and the stop "
     "witness's distance, none of which keeps a coordinate out of what is served",
     f"math.isfinite/isnan/isinf call sites={finite_sites}",

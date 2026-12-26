@@ -47,9 +47,9 @@ from static_routes import fold_stop_routes
 from static_shared import (
     UNREADABLE_AT_LOAD,
     ArchiveIdentity,
+    arrived,
     build_generation,
     build_off_the_loop,
-    cache_is_fresh,
     cached_archive_is_usable,
     parse_member,
     read_as_loaded,
@@ -72,19 +72,13 @@ PATH_STATIC_URL = env_seams.url(
 )
 PATH_STATIC_ZIP = _STATIC_DIR / "gtfs_path.zip"
 
-# Re-download the static GTFS when the cached copy is older than this, the same
-# policy as the railroads: Trillium republishes a few times a year and stop
-# coordinates change rarely.
-MAX_AGE_DAYS = 30
-
 # Members the PATH load READS and cannot degrade around. stop_times.txt is on
 # this list, unlike the subway's and the railroads', because for PATH it is not
 # enrichment: build_path_station_order (13d) walks it to produce the station
 # order the identity matcher uses for advance matching, which is how a train that
 # moved between polls is recognized as the same train. The cost of listing it is
-# that a pre-13d cache (published before the member existed) no longer serves as
-# a fallback and is re-downloaded instead; every such cache is long past
-# MAX_AGE_DAYS by now, so it would have been re-downloaded regardless.
+# that a pre-13d cache (published before the member existed) does not serve and is
+# downloaded again instead.
 _REQUIRED_MEMBERS = ("stops.txt", "trips.txt", "shapes.txt", "routes.txt", "stop_times.txt")
 
 
@@ -127,13 +121,13 @@ def validate_path_publication(zf: zipfile.ZipFile) -> None:
     deleted by the residual arm: one bad publication, both archives gone. The cached
     check had the same hole from the other side until D2: it ran the first stage
     alone, so a cache that rotted in trips.txt or stop_times.txt was "usable" and
-    failed every load until MAX_AGE_DAYS.
+    failed every load.
 
     What it costs, measured by backend/scripts/measure_static_gates.py on the
     publication Trillium has served since 2025-06-06: 874 ms (median of five; 153,927
     stop_times rows), against 0.4 ms for the first stage alone. It runs off the serving
-    loop (static_shared.cached_archive_is_usable), at each process start and when the
-    cache is re-checked.
+    loop (static_shared.cached_archive_is_usable), at each process start, when the
+    cache is re-checked and on each changed publication a refresh downloads.
     """
     validate_path_archive(zf)
     _parse_open(zf, read=read_or_refuse)
@@ -607,33 +601,22 @@ async def load_path_static(build: Build | None = None) -> dict | PathGeneration 
     failing (there is no other system to stay up for).
     """
     zip_path = PATH_STATIC_ZIP
-    # FRESH NOW MEANS VALID AND RECENT (C5). 13a's empty-valid-cache re-download
-    # lived here: a cache that parsed to zero parent stations was unlinked and
-    # refetched, because a fresh mtime would otherwise wedge the single-system
-    # PATH group on a transiently-empty upstream until MAX_AGE_DAYS. That special
-    # case is now the general rule from two directions: validate_path_archive
-    # refuses to promote such a publication, and cached_archive_is_valid rejects
-    # one already on disk before it is parsed, so the retry re-fetches by itself.
-    # THE CACHED CHECK IS THE PUBLICATION GATE (D2), so "usable" means the load will
-    # read every member it opens, and a cache that rotted anywhere the load reads is
-    # treated as absent and re-downloaded rather than failing every attempt.
-    usable = await cached_archive_is_usable(zip_path, validate_path_publication)
-    fresh = cache_is_fresh(zip_path, usable=usable, max_age_days=MAX_AGE_DAYS)
-    if not fresh:
+    # A USABLE CACHE IS SERVED, WHATEVER ITS AGE (Q10; the design's "Open at the build",
+    # item 65): the refresh worker checks an archive that came from one at once.
+    #
+    # USABLE MEANS VALID (C5), AND THE CACHED CHECK IS THE PUBLICATION GATE (D2): the load
+    # will read every member it opens. So a cache that rotted anywhere the load reads, or
+    # that parses to no parent stations, is treated as absent and downloaded again rather than
+    # failing every attempt.
+    if not await cached_archive_is_usable(zip_path, validate_path_publication):
         try:
             await _download_zip()
         except Exception as exc:
-            if not usable:
-                logger.warning("PATH static GTFS download failed (%s); no cached copy", exc)
-                return {} if build is None else None
-            # Serving old while new is bad, INCLUDING past MAX_AGE_DAYS: the age
-            # policy exists to pick up upstream's corrections, so it yields to
-            # validity rather than dropping a working system. staged_fetch
-            # recorded the reason for /api/status.
-            logger.warning("PATH static GTFS re-download failed (%s); using the cached copy", exc)
+            logger.warning("PATH static GTFS download failed (%s); no cached copy", exc)
+            return {} if build is None else None
     try:
         if build is not None:
-            return await build_off_the_loop(build, zip_path)
+            return arrived(await build_off_the_loop(build, zip_path))
         data = _parse_zip(zip_path)
     except UNREADABLE_AT_LOAD as exc:
         # THE RESIDUAL ARM, the backstop below a check that already parsed this same

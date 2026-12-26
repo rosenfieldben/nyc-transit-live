@@ -33,8 +33,9 @@ _FERRY_STOP_ID_RE = re.compile(r"^[0-9]{1,6}$")
 async def get_ferry_stops(request: Request, response: Response) -> list[dict]:
     """NYC Ferry stop markers ({id, name, lat, lon, wheelchair}) from the
     static GTFS. Flat (no parent/child split like PATH), so every parsed stop
-    is a marker. Cacheable for the session once ready; 503 while the static
-    GTFS is still loading; a failed (retrying) load serves [] under no-cache,
+    is a marker. The held publication's, which the refresh replaces in a running
+    process (Release 2, Step 4b): cacheable for an hour once ready; 503 while the
+    static GTFS is still loading; a failed (retrying) load serves [] under no-cache,
     so an empty 200 means "ask again later", never success."""
     app = request.app
     generation = static_generations.ferry(app.state)
@@ -59,8 +60,9 @@ async def get_ferry_routes(request: Request, response: Response) -> list[dict]:
     """Static NYC Ferry route geometry and branding for drawing: one entry per
     route with its rider-facing name, route_color/route_text_color, and the
     modal polyline(s) as [lat, lon] point lists (variant shapes are short-run
-    or reroute patterns; see build_ferry_route_shapes). Built once at warmup,
-    so clients can cache it between loads. Same warming semantics as
+    or reroute patterns; see build_ferry_route_shapes). Built once per
+    publication, at warmup and at each one a refresh promotes, so clients can
+    cache it for an hour. Same warming semantics as
     /api/ferry-stops: 503 while loading, [] under no-cache while failed.
 
     The same guard as /api/path-routes (13a's review): the warmup gates "ready"
@@ -115,12 +117,15 @@ async def get_ferry_arrivals(request: Request, stop_id: str) -> dict:
     app = request.app
     entry = app.state.feed_cache["ferry"]
     _require_filled_cache(entry)
-    # The rows' own generation names them, never the newest (3.1's live-state rule).
-    generation = static_generations.ferry_board(app.state)
+    # The rows' own generation names them, never the newest (3.1's live-state rule), unless
+    # only the newest names the station, whose board then serves none of those rows (items 70
+    # and 76, static_generations._board).
+    board = static_generations.ferry_board(app.state, stop_id)
+    generation = board.generation
     stops = generation.stops if generation is not None else {}
     if not _FERRY_STOP_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown NYC Ferry stop {stop_id}.")
-    rows = (getattr(app.state, "ferry_arrivals", None) or {}).get(stop_id, {})
+    rows = board.of(getattr(app.state, "ferry_arrivals", None)).get(stop_id, {})
     return {
         "fetched_at": entry["fetched_at"],
         # FROM THE ROWS, AND THE ROWS CARRY THE TRIPUPDATES HEADER. The envelope's

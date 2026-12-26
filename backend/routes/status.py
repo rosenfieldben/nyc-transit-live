@@ -240,11 +240,11 @@ async def get_status(request: Request, response: Response) -> dict:
         # than inside them: a group state answers "can I serve this system", these
         # answer "which schedule am I serving it from, since when, and, where a download
         # was tried and failed, why no newer one". Read together they make the
-        # deliberate ready-but-stale state legible, the one
-        # a loader enters when a fresh download fails validation and the cached
-        # archive keeps serving past MAX_AGE_DAYS. The contract monitor needs none
-        # of this: it watches the same publications from the upstream side, so the
-        # two vantage points stay independent on purpose.
+        # deliberate ready-but-behind state legible, the one a refresh enters when a
+        # publication fails its gates and the generation held keeps serving. The contract
+        # monitor reads one thing here, whose refresh is failing when /healthz says one is:
+        # it watches the publications themselves from the upstream side, so the two vantage
+        # points stay independent on purpose.
         "static_archives": _static_archives(app.state, now),
         # THE INTERPRETER'S VERSION (the design's "Open at the build", item 12): zipfile's
         # search for an archive's end record reaches a different distance on different patch
@@ -294,17 +294,16 @@ def _railroad_positions(app) -> dict[str, dict]:
 
 
 def _static_archives(state: object, now: float) -> dict[str, dict]:
-    """static_archives: each archive's download record (static_shared.archive_status), the
-    subway's, the railroads', PATH's and the ferry's with the generation readers hold
-    (static_generations.archive_entries, Step 4a), and NJ Transit's with its generation and
-    its refresh's fields (static_refresh.njt_archive_entry, the design's 3.5). The refresh's
-    fields are null on every other entry until Step 4b.
+    """static_archives: each archive's download record (static_shared.archive_status), with
+    the generation readers hold and its refresh's fields (the design's 3.5): the subway's, the
+    railroads', PATH's and the ferry's (static_refresh.archive_entries, Step 4b) and NJ
+    Transit's (static_refresh.njt_archive_entry).
 
-    And, from Step 2, NJ Transit's `refresh_failing`: which of static-refresh-failing's arms
-    hold at this read, by the rule and the clock /healthz uses (the review round's F5: the
-    code named nothing that said which arm, and the age arm's start, last_good_at, was on no
-    surface). Null with no refresh to judge, as before the cold start's first check."""
-    archives = static_generations.archive_entries(state, static_shared.archive_status())
+    `refresh_failing` is which of static-refresh-failing's arms hold for the archive at this
+    read, by the rule and the clock /healthz uses (the review round's F5: the code named
+    nothing that said which arm, and the age arm's start, last_good_at, was on no surface).
+    Null with no refresh to judge, as before the cold start's first check."""
+    archives = static_refresh.archive_entries(state, static_shared.archive_status(), now=now)
     njt = static_refresh.njt_archive_entry(state, archives.get(static_refresh.NJT))
     if njt is not None:
         checked = njt.get("last_check") is not None
@@ -327,6 +326,20 @@ def _njt_evidence(state: object) -> dict:
         "stop": run(evidence.stop),
         "raised_by": list(evidence.raised_by()),
     }
+
+
+def _any_refresh_failing(state: object, now: float) -> bool:
+    """Whether static-refresh-failing holds for ANY of the six archives ("Open at the build",
+    item 67): /healthz's one code, whose archives static_archives.<archive>.refresh_failing
+    names."""
+    return bool(_static_refresh_failing(state, now)) or any(
+        static_refresh.public_failing_arms(
+            static_refresh.public_record(state, archive),
+            static_generations.generation(state, archive),
+            now=now,
+        )
+        for archive in static_generations.ARCHIVES
+    )
 
 
 def _static_refresh_failing(state: object, now: float) -> tuple[str, ...]:
@@ -916,7 +929,7 @@ async def healthz(request: Request) -> JSONResponse:
         # Any of the three witnesses' runs held past its hold, under the generation held
         # (Q8, Q9; static_refresh.read_evidence reads them as /api/status njt_evidence does).
         njt_schedule_behind=bool(static_refresh.read_evidence(app.state).raised_by()),
-        static_refresh_failing=bool(_static_refresh_failing(app.state, now)),
+        static_refresh_failing=_any_refresh_failing(app.state, now),
     )
     reasons = [_HEALTH_REASONS[code] for code in codes if code in HEALTH_GATING_CODES]
     # The service-alerts feed is deliberately NOT a health input. Alerts are a

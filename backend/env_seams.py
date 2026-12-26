@@ -96,6 +96,8 @@ SEAM_NAMES = (
     # NJ Transit's static refresh timer (Release 2, Step 1): six hours from a check's end,
     # which the contract tier compresses to see a refresh beside both pollers.
     "NJT_REFRESH_PERIOD_S",
+    # The other five archives' (Release 2, Step 4b): one hour from a check's end, jittered.
+    "PUBLIC_REFRESH_PERIOD_S",
     # Timing.
     "POLL_INTERVAL_S",
     "ALERT_POLL_INTERVAL_S",
@@ -218,7 +220,7 @@ def directory(name: str, default_relative: str) -> Path:
     NEEDED BY THE CONTRACT TIER FOR A REASON THE URL SEAMS DO NOT COVER. Redirecting
     an archive's URL is not enough to test a cold start: every static loader caches
     under the repo's data/ directory, so a run in a checkout that already holds a
-    valid archive would serve the cache and never download at all, and the
+    valid archive would start by serving the cache, whatever its age, and the
     finding-4 cold-start scenario (no cache, a headers-only publish, never ready)
     could not be expressed. It would also write the simulator's archives over a
     developer's real ones. Pointing the whole data root at a tmp directory solves

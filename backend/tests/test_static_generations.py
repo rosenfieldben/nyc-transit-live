@@ -49,8 +49,7 @@ pytestmark = pytest.mark.anyio
 
 BACKEND = Path(__file__).resolve().parent.parent
 # An hour ahead of the real clock, so the archives these tests write, stamped by the real
-# one, are never ahead of the held one: a literal passes until its day comes, and from then
-# cache_is_fresh refuses every cache here as written in the future.
+# one, are never ahead of the held one.
 NOW = float(int(time.time()) + 3600)
 
 GROUPS = {
@@ -379,8 +378,9 @@ async def test_a_warm_caches_archives_are_published_with_the_generation_held(
     caches,  # noqa: F811
 ):
     """Nothing downloaded in this process, so static_shared has recorded nothing, and still
-    each of the five has its entry (4.8): the identity of the generation readers hold, the
-    instant it was assigned, and the refresh's fields null until Step 4b."""
+    each of the five has its entry (4.8): the identity of the generation readers hold and the
+    instant it was assigned. The refresh's fields are the refresh worker's records, null in
+    this world that starts none (test_public_refresh.py has them)."""
     assert (await get("/api/status")).json()["static_archives"] == {}
     for group in GROUPS:
         await warm(served, group)

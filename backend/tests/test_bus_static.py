@@ -288,10 +288,10 @@ def test_build_index_aborts_without_manifest_on_shutdown(tmp_path, monkeypatch):
 async def test_a_manifest_dated_ahead_of_the_clock_is_stale(
     tmp_path, monkeypatch, offset_s, rebuilds
 ):
-    """The bus route index takes the static loaders' freshness test
-    (static_shared.cache_is_fresh, claude/static-rule-siblings D4): a complete manifest
-    dated ahead of the clock is stale and the index is rebuilt; one a day old is
-    served as it is."""
+    """The bus route index's freshness test (static_shared.cache_is_fresh,
+    claude/static-rule-siblings D4), which the static loaders shared until Release 2's
+    Step 4b: a complete manifest dated ahead of the clock is stale and the index is
+    rebuilt; one a day old is served as it is."""
     manifest = tmp_path / "_manifest.json"
     manifest.write_text(json.dumps({"routes": ["M15"], "failed": []}))
     dated = time.time() + offset_s

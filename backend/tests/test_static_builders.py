@@ -378,7 +378,8 @@ def test_a_builder_makes_the_generation_of_the_file_it_is_given(archive, tmp_pat
         identity.service_from,
         identity.service_through,
     ) == FACTS[archive]
-    # Until Step 4b keeps a validator from the download, there is none to publish.
+    # The build reads a file: which response its bytes came in is the loader's to say
+    # (static_shared.arrived).
     assert (identity.etag, identity.last_modified) == (None, None)
     assert identity.degraded_members == {}
     assert identity.trailing_bytes == 0
@@ -1005,7 +1006,8 @@ async def test_a_derivation_that_raises_keeps_the_file_and_fails_the_whole_load(
     archive, module, name, caches, monkeypatch
 ):
     """For the railroads the load fails for BOTH systems, so the warmup's rungs retry it
-    (item 49), where a None would leave one system out until the next deploy."""
+    (item 49), where a None would serve one system without the other until the refresh
+    worker's retry (item 64)."""
 
     def raises(*args, **kwargs):
         raise KeyError("a derivation's own fault")
@@ -1258,13 +1260,13 @@ async def test_a_deadline_met_as_a_build_fails_still_ends_the_others_download(
     ],
     ids=lambda fault: type(fault).__name__,
 )
-async def test_a_fault_outside_a_derivation_fails_both_railroads_at_once_as_before(
-    fault, caches, load_ends, monkeypatch
+async def test_a_fault_outside_a_derivation_waits_for_the_other_railroads_load(
+    fault, caches, load_ends, monkeypatch, caplog
 ):
-    """The attempt fails with it while the other system's load runs on, as at the fork point:
-    the group reads `failed`, and NJ Transit's first check is let go, when they were. Metro-
-    North is DOWNLOADING here, which a cancellation would end; a build's thread runs on
-    whether its load was cancelled or not."""
+    """The attempt fails with it once the other system's load has ended, and not before
+    ("Open at the build", item 64): until Release 2's Step 4b that load ran on beside the
+    retry's of the same archive. Metro-North is DOWNLOADING here, and its download is let
+    finish: what the fault says is about neither archive."""
     CACHES["railroad_MNR"]().unlink()
     downloading, answered, download = asyncio.Event(), asyncio.Event(), []
     fails = threading.Event()
@@ -1290,15 +1292,20 @@ async def test_a_fault_outside_a_derivation_fails_both_railroads_at_once_as_befo
     try:
         await asyncio.wait_for(downloading.wait(), 30)
         fails.set()
+        await asyncio.wait_for(load_ends["LIRR"].wait(), 30)
+        assert await _still_running(load)
+        assert not load_ends["MNR"].is_set()
+        answered.set()
         with pytest.raises(type(fault), match=str(fault.args[-1])):
             await asyncio.wait_for(load, 30)
-        assert not load_ends["MNR"].is_set()
+        assert load_ends["MNR"].is_set()
     finally:
         fails.set()
         answered.set()
         await asyncio.wait_for(load_ends["MNR"].wait(), 30)
     assert download == ["answered"]
     assert CACHES["railroad_MNR"]().exists()
+    assert "Railroad static load failed" in caplog.text
 
 
 @pytest.mark.parametrize("archive", [a for a in ARCHIVES if a != "subway"])

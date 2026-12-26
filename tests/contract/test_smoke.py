@@ -23,13 +23,17 @@ HERMETICITY IS ASSERTED IN THREE LAYERS, because no one of them is sufficient:
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import re
 import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 
+import pytest
 from conftest import REPO_ROOT
-from upstream_sim import UpstreamSim
+from upstream_sim import PUBLIC_ARCHIVES, UpstreamSim
 
 
 def _shipped_backend_modules() -> list[Path]:
@@ -117,8 +121,9 @@ def test_every_upstream_the_app_polls_is_the_simulator(contract_app):
     for key in sorted(app.sim.feeds):
         app.sim.await_polls(key, 1)
     # await_FETCHED for the archives, not await_polls: a static loader downloads
-    # once at warmup and then leaves the cache alone, so waiting for one MORE fetch
-    # would time out against a perfectly healthy app.
+    # once at warmup and the refresh asks again a whole period later, an hour at the
+    # soonest, so waiting for one MORE fetch would time out against a perfectly
+    # healthy app.
     for key in sorted(app.sim.archives):
         app.sim.await_fetched(key)
 
@@ -169,8 +174,10 @@ def test_the_simulator_points_at_every_url_seam_the_backend_declares():
         "DATA_DIR",
         "NJT_DAILY_MINT_ALLOWANCE",
         "NJT_MINT_COOLDOWN_BASE_S",
-        # NJ Transit's static refresh period (Release 2, Step 1), which scenarios compress.
+        # NJ Transit's static refresh period (Release 2, Step 1) and the other five archives'
+        # (Step 4b), which scenarios compress.
         "NJT_REFRESH_PERIOD_S",
+        "PUBLIC_REFRESH_PERIOD_S",
     }
     seams = _load_env_seams()
     pointed = set(UpstreamSim().env("http://127.0.0.1:1", REPO_ROOT))
@@ -291,7 +298,94 @@ def test_the_static_archives_are_fetched_from_the_simulator(contract_app):
         "the subway static group to reach ready from a simulator archive",
     )
     assert app.sim.fetches("subway") >= 1
-    assert app.status()["static_archives"]["subway"]["last_promoted_at"] is not None
+    # WHAT IS SERVED IS WHAT THE SIMULATOR SENT, by its bytes. last_promoted_at says since
+    # Release 2, Step 4a that a generation is held, whatever it was built from.
+    held = app.status()["static_archives"]["subway"]["generation"]
+    assert held["sha256"] == hashlib.sha256(app.sim.archive_body("subway")).hexdigest()
+
+
+def _ask(url: str, **headers: str) -> tuple[int, dict[str, str], bytes]:
+    """One GET's status, headers and body, a 304 included: urllib raises on one."""
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers), exc.read()
+
+
+@pytest.fixture
+def sim_alone():
+    """The simulator bound to a port with no app beside it, and its base URL."""
+    sim = UpstreamSim()
+    base = sim.start()
+    try:
+        yield sim, base
+    finally:
+        sim.stop()
+
+
+def test_the_simulator_answers_conditional_requests_as_the_publishers_do(sim_alone):
+    """THE REFRESH SCENARIOS REST ON THIS, and none of them can tell a simulator that is wrong
+    here from an app that is: one that answered 304 to anything would make every check
+    "unchanged", and one that ignored the headers would have the app blamed for the bodies.
+
+    The answers are the ones each real publisher gave on 2026-11-28
+    (docs/design/static-refresh.md, 2.2): 304 with no body to its own ETag and to its own
+    Last-Modified. That the tag is compared weakly, and decides alone wherever both are carried,
+    is RFC 9110's (13.1.2, 13.1.3), and no publisher was asked it."""
+    sim, base = sim_alone
+    paths = {
+        "subway": "/static/subway.zip",
+        "lirr": "/static/rail/gtfslirr.zip",
+        "mnr": "/static/rail/gtfsmnr.zip",
+        "path": "/static/path.zip",
+        "ferry": "/static/ferry.zip",
+    }
+    assert sorted(paths) == sorted(PUBLIC_ARCHIVES)
+    for key, path in paths.items():
+        url = base + path
+        status, headers, body = _ask(url)
+        etag, date = headers["ETag"], headers["Last-Modified"]
+        assert (status, body) == (200, sim.archive_body(key)), key
+        assert etag == f'"{hashlib.md5(body).hexdigest()}"', key
+
+        for carried in (
+            {"If-None-Match": etag},
+            {"If-None-Match": f"W/{etag}"},
+            {"If-Modified-Since": date},
+            {"If-None-Match": etag, "If-Modified-Since": "Wed, 01 Jan 2020 00:00:00 GMT"},
+        ):
+            status, headers, nothing = _ask(url, **carried)
+            assert (status, nothing) == (304, b""), (key, carried)
+            assert (headers["ETag"], headers["Last-Modified"]) == (etag, date), (key, carried)
+        for carried in (
+            {"If-None-Match": '"another"'},
+            {"If-Modified-Since": "Wed, 01 Jan 2020 00:00:00 GMT"},
+            {"If-None-Match": '"another"', "If-Modified-Since": date},
+        ):
+            assert _ask(url, **carried)[::2] == (200, body), (key, carried)
+        assert sim.archive_counts(key) == {
+            "requests": 8,
+            "not_modified": 4,
+            "body_bytes": 4 * len(body),
+        }, key
+
+        # A REPUBLICATION MOVES THE BODY AND BOTH VALIDATORS, by a table or by the bytes, and a
+        # client that carries the old ones is sent the new body.
+        for change in ({"stops.txt": "stop_id\r\n"}, b"another archive"):
+            sim.republish(key, change)
+            status, headers, body = _ask(url, **{"If-None-Match": etag, "If-Modified-Since": date})
+            assert (status, body) == (200, sim.archive_body(key)), key
+            assert headers["ETag"] != etag and headers["Last-Modified"] != date, key
+            etag, date = headers["ETag"], headers["Last-Modified"]
+        assert body == b"another archive", key
+
+    # THE BUS ARCHIVES SEND NEITHER, and answer a conditional request in full.
+    url = f"{base}/static/bus/gtfs_m.zip"
+    _status, headers, body = _ask(url)
+    assert "ETag" not in headers and "Last-Modified" not in headers
+    assert _ask(url, **{"If-None-Match": '"anything"'})[::2] == (200, body)
 
 
 def test_the_bus_feed_is_actually_exercised(contract_app):

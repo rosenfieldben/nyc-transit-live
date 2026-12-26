@@ -28,8 +28,8 @@ WHAT IT PRINTS, as one table:
                    warmup runs after validation is visible as that loader's. A stall
                    AT validation is the whole uninterrupted stretch the loop could not
                    run, which includes whatever runs inline before the next await
-                   (the stops and station loaders, and the route shapes until
-                   claude/static-rule-siblings moved them to a worker thread): that
+                   (load_subway_stops' own parse of stops.txt; every other loader
+                   runs in the build's worker thread since Release 2's Step 4a): that
                    is what the other coroutines feel, so it is what is reported. Beside it, the
                    same stretch clipped to the validation window, which is what the
                    validation itself holds the loop for.
@@ -83,6 +83,7 @@ import shutil
 import statistics
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable, Iterable
@@ -283,11 +284,13 @@ def time_validator(static_shared, archive: Path, validate, runs: int) -> list[fl
 
 
 class Timed:
-    """Wraps a callable and records each call's (start, end) on perf_counter."""
+    """Wraps a callable and records each call's (start, end) on perf_counter, and whether it
+    ran on the event loop's thread (the main one here), where it held every other coroutine."""
 
     def __init__(self, inner: Callable) -> None:
         self.inner = inner
         self.windows: list[tuple[float, float]] = []
+        self.on_loop: list[bool] = []
 
     def __call__(self, *args, **kwargs):
         started = time.perf_counter()
@@ -295,6 +298,26 @@ class Timed:
             return self.inner(*args, **kwargs)
         finally:
             self.windows.append((started, time.perf_counter()))
+            self.on_loop.append(threading.current_thread() is threading.main_thread())
+
+    def seconds(self, *, on_loop: bool) -> float | None:
+        """The calls made on the loop's thread, or off it, summed; None where none was."""
+        times = [b - a for (a, b), on in zip(self.windows, self.on_loop) if on is on_loop]
+        return sum(times) if times else None
+
+
+def loader_times(timed: dict[str, Timed]) -> dict[str, float]:
+    """Each loader's wall time by WHERE IT RAN, as it was seen to: its name alone for the calls
+    that held the loop, and its name with a star for those in a worker thread. A loader the
+    attempt calls in both has both (_parse_stops: load_subway_stops' own parse, and the
+    build's)."""
+    found = {}
+    for name, calls in timed.items():
+        for on_loop, mark in ((True, ""), (False, "*")):
+            seconds = calls.seconds(on_loop=on_loop)
+            if seconds is not None:
+                found[name + mark] = seconds
+    return found
 
 
 def stall_within(stamps: list[float], windows: list[tuple[float, float]]) -> float:
@@ -340,7 +363,7 @@ async def one_attempt(modules: dict, validate, *, cached: bool, archive: Path) -
     cache.unlink(missing_ok=True)
     if cached:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(archive, cache)  # mtime now: fresh, so no download
+        shutil.copyfile(archive, cache)  # usable, so served with no download
     static_shared.reset_archive_status()
 
     validator = Timed(validate)
@@ -351,9 +374,9 @@ async def one_attempt(modules: dict, validate, *, cached: bool, archive: Path) -
     targets = (
         (static_data, "validate_subway_archive", "validation"),
         (static_data, "_parse_stops", "stops"),
-        (main, "load_subway_route_shapes", "shapes*"),
+        (main, "load_subway_route_shapes", "shapes"),
         (main, "load_subway_stations", "stations"),
-        (main, "load_subway_station_routes", "routes*"),
+        (main, "load_subway_station_routes", "routes"),
         (main, "load_subway_station_complexes", "complexes"),
     )
     saved = {(module, name): getattr(module, name) for module, name, _ in targets}
@@ -403,7 +426,8 @@ async def one_attempt(modules: dict, validate, *, cached: bool, archive: Path) -
         "gap_validation": longest_gap(stamps, windows) if windows else None,
         "within_validation": stall_within(stamps, windows) if windows else None,
         "gap_outside": longest_gap(stamps, windows, inside=False),
-        "loaders": {name: sum(b - a for a, b in t.windows) for name, t in timed.items()},
+        "validation": sum(b - a for a, b in windows),
+        "loaders": loader_times({n: t for n, t in timed.items() if n != "validation"}),
         "downloaded": static_shared.archive_status().get("subway", {}).get("last_promoted_at")
         is not None,
     }
@@ -567,7 +591,7 @@ async def measure(plan: dict[str, Path], archive_arg: Path | None, runs: int, at
                 values = [r[key] for r in runs_ if r[key] is not None]
                 return statistics.median(values) if values else None
 
-            validation = statistics.median(r["loaders"]["validation"] for r in runs_)
+            validation = statistics.median(r["validation"] for r in runs_)
             print(
                 f"  {name:<11}{start:<7}{status:<7}{ms(med('elapsed')):>10}{ms(validation):>12}"
                 f"{ms(med('gap_validation')):>21}{ms(med('within_validation')):>10}"
@@ -579,8 +603,9 @@ async def measure(plan: dict[str, Path], archive_arg: Path | None, runs: int, at
             }
             loaders.append((f"{name} {start}", median_loaders))
     print()
-    print("  the loaders inside each attempt, median wall time (* runs in a worker thread)")
-    columns = [c for c in loaders[0][1] if c != "validation"]
+    print("  the loaders inside each attempt, median wall time (* ran in a worker thread; the")
+    print("  rest held the loop)")
+    columns = list(loaders[0][1])
     print("  " + f"{'':<17}" + "".join(f"{c:>12}" for c in columns))
     for label, timing in loaders:
         print("  " + f"{label:<17}" + "".join(f"{ms(timing[c]):>12}" for c in columns))

@@ -71,13 +71,14 @@ async def get_njt_stops(request: Request, response: Response) -> Response | list
     the marker carries none rather than a hardcoded False a client would read as
     "not accessible".
 
-    Same warming semantics as the other static-derived endpoints: cacheable for the
-    session once ready; 503 while the static GTFS is still loading; a failed (and
-    retrying) load serves [] under no-cache, so an empty 200 means "ask again
-    later", never success. A deployment with no NJT credentials reaches
-    "not-configured" and takes that same [] under no-cache arm, because it is not
-    loading (nothing is coming) and not ready (there is nothing to serve); the
-    reason is published on /api/status rather than guessed at from an empty list.
+    Same warming semantics as the other static-derived endpoints: cacheable once
+    ready (the bare URL revalidates by its ETag, the stamped URL keeps for an
+    hour); 503 while the static GTFS is still loading; a failed (and retrying)
+    load serves [] under no-cache, so an empty 200 means "ask again later", never
+    success. A deployment with no NJT credentials reaches "not-configured" and
+    takes that same [] under no-cache arm, because it is not loading (nothing is
+    coming) and not ready (there is nothing to serve); the reason is published on
+    /api/status rather than guessed at from an empty list.
     """
     app = request.app
     # ONE GENERATION PER REQUEST (the design's reader rule, 3.1): the stations and their
@@ -149,8 +150,9 @@ def _rows_generation(state: object, content_of) -> RowsGeneration | None:
 async def get_njt_routes(request: Request, response: Response) -> Response | list[dict]:
     """Static NJ Transit rail route geometry for drawing and gliding: one entry per
     route with its rider-facing `name`, the feed's own `color` and `text_color`,
-    and `polylines` as [lat, lon] point lists. Built once at startup from
-    shapes.txt, so clients can cache it between loads.
+    and `polylines` as [lat, lon] point lists. Built once per publication from
+    shapes.txt, at startup and at each one a refresh promotes, and cacheable as
+    /api/njt-stops is.
 
     NOT KEYED BY SYSTEM, unlike /api/railroad-routes: LIRR and Metro-North route
     ids collide with each other, NJ Transit's do not collide with themselves.

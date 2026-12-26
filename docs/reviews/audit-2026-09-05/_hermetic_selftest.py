@@ -6,7 +6,7 @@ in the shell, because that is the situation the containment exists for:
 
     ./backend/.venv/bin/python docs/reviews/audit-2026-09-05/_hermetic_selftest.py
 
-WHAT IT PROVES, in four arms, each a separate subprocess so the backend import
+WHAT IT PROVES, in six arms, each a separate subprocess so the backend import
 happens exactly once per arm and cannot be reused:
 
   1. THE BUG, reproduced. The old preamble (pop, then import) leaves the process
@@ -19,6 +19,13 @@ happens exactly once per arm and cannot be reused:
   4. THE CONTAINMENT, on the CONFIGURED path (f05/f07): credentials present and
      fabricated, and still no real address, and a real njt_auth.mint() call lands on
      the loopback discard port rather than on NJ Transit.
+
+  5. THE SOCKET (Release 2, Step 4b): a contained process asks for the subway's archive
+     through the app's own refresh transfer, at its real url, and is refused before a name
+     is looked up. It says it means to, so it exits 0.
+  6. THE SAME, NOT ON PURPOSE, with every proxy variable naming a port this script listens on:
+     refused again, nothing connects to that port, and the process exits 1 naming the host,
+     though the code that asked took the refusal for a publisher that is down.
 
 Arm 4 is the one that matters most, because it is the arm where a mint is actually
 attempted. The attempt is real production code (njt_auth.mint) against a real
@@ -33,6 +40,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -95,6 +103,22 @@ except Exception as exc:
     outcome = type(exc).__name__ + ": " + str(exc)
 print(json.dumps({"configured": njt_auth.is_configured(), "url": njt_auth.NJT_TOKEN_URL,
                   "creds": list(njt_auth.credentials() or ()), "mint": outcome}))
+"""
+
+
+ARM_SOCKET = PREAMBLE + """
+import asyncio, contextlib
+import _hermetic
+_hermetic.contain()
+sys.path.insert(0, os.path.join(REPO, "backend"))
+import static_data, static_shared
+outcome = "answered"
+with _hermetic.on_purpose() if ON_PURPOSE else contextlib.nullcontext():
+    try:
+        asyncio.run(static_shared.conditional_get(static_data.SUBWAY_GTFS_URL, static_shared.NO_VALIDATORS))
+    except Exception as exc:
+        outcome = type(exc).__name__
+print(json.dumps({"url": static_data.SUBWAY_GTFS_URL, "outcome": outcome}))
 """
 
 
@@ -192,6 +216,49 @@ def main() -> int:
         f"{len(recorded.splitlines())} traced events",
     )
     trace.unlink(missing_ok=True)
+
+    print()
+    print("ARM 5: a contained process asks a public publisher for its archive")
+    trace.unlink(missing_ok=True)
+    asked = run_arm("ON_PURPOSE = True\n" + ARM_SOCKET, trace=trace)
+    recorded = trace.read_text() if trace.exists() else ""
+    trace.unlink(missing_ok=True)
+    print(f"    url     : {asked.get('url')}")
+    print(f"    outcome : {asked.get('outcome')}")
+    check(
+        "5 the real url is refused as a publisher that is down is",
+        asked.get("outcome") == "ConnectError" and "127.0.0.1" not in str(asked.get("url")),
+        str(asked),
+    )
+    check(
+        "5 and no connection was opened for it",
+        "connect\t" not in recorded,
+        f"{len(recorded.splitlines())} traced events",
+    )
+
+    print()
+    print("ARM 6: the same, not on purpose, with a proxy on this machine in the environment")
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.setblocking(False)
+        at = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+        names = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+        told = run_arm(
+            "ON_PURPOSE = False\n" + ARM_SOCKET,
+            {spelling: at for name in names for spelling in (name, name.lower())},
+        )
+        try:
+            proxy.accept()
+            reached = True
+        except BlockingIOError:
+            reached = False
+    print(f"    exit    : {told.get('exit')}")
+    print(f"    said    : {told.get('stderr')}")
+    check("6 nothing connected to the proxy", not reached)
+    check(
+        "6 and the process failed, naming the host it tried",
+        told.get("exit") == 1 and "rrgtfsfeeds.s3.amazonaws.com" in str(told.get("stderr")),
+        str(told.get("exit")),
+    )
 
     print()
     if FAILURES:

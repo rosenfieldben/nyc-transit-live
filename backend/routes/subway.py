@@ -36,9 +36,9 @@ async def get_subways(request: Request, response: Response) -> dict:
 @router.get("/api/subway-routes", response_model=list[SubwayRoute])
 async def get_subway_routes(request: Request, response: Response) -> list[dict]:
     """Static subway route geometry for drawing: one entry per route with its
-    polylines as [lat, lon] point lists. Loaded in the background, so clients can
-    cache it between page loads once ready; 503 while the static GTFS is still
-    loading (do not cache a warming empty)."""
+    polylines as [lat, lon] point lists. The held publication's, which the refresh
+    replaces in a running process (Release 2, Step 4b): cacheable for an hour once
+    ready; 503 while the static GTFS is still loading (do not cache a warming empty)."""
     app = request.app
     generation = static_generations.subway(app.state)
     status = static_generations.static_status(app.state, "subway_static_status")
@@ -53,8 +53,9 @@ async def get_subway_routes(request: Request, response: Response) -> list[dict]:
 @router.get("/api/subway-stops", response_model=list[SubwayStop])
 async def get_subway_stops(request: Request, response: Response) -> list[dict]:
     """Subway station markers ({id, name, lat, lon}) from the static GTFS.
-    Cacheable for the session once ready; 503 while the static GTFS is still
-    loading (do not cache a warming empty)."""
+    The held publication's, which the refresh replaces in a running process
+    (Release 2, Step 4b): cacheable for an hour once ready; 503 while the static
+    GTFS is still loading (do not cache a warming empty)."""
     app = request.app
     generation = static_generations.subway(app.state)
     status = static_generations.static_status(app.state, "subway_static_status")
@@ -93,12 +94,16 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     _require_filled_cache(entry)
     # THE ROWS' OWN GENERATION NAMES THEM, never the newest (3.1's live-state rule): until the
     # first decoded poll after a swap the rows below are keyed by the old publication's ids.
-    generation = static_generations.subway_board(app.state)
+    # A station only the newest names is answered from that one, with none of the rows below:
+    # not the arrivals, and not the groups' own, which say who took part (items 70 and 76,
+    # static_generations._board).
+    board = static_generations.subway_board(app.state, station_id)
+    generation = board.generation
     stations = generation.stations if generation is not None else {}
     if generation is None or not _STATION_ID_RE.match(station_id) or station_id not in stations:
         raise HTTPException(status_code=404, detail=f"Unknown station {station_id}.")
-    station_arrivals = (getattr(app.state, "subway_arrivals", None) or {}).get(station_id, {})
-    by_system = getattr(app.state, "subway_arrivals_by_system", None) or {}
+    station_arrivals = board.of(getattr(app.state, "subway_arrivals", None)).get(station_id, {})
+    by_system = board.of(getattr(app.state, "subway_arrivals_by_system", None))
     # THE STATION'S STATIC ROUTES, which name the groups it EXPECTS (Amendment 1, Q1): the
     # three selectors below read the expected groups united with the ones that have rows
     # here, so a group whose last row at this station has expired, or that has never

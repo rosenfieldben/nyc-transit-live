@@ -37,9 +37,10 @@ DATA_DIR = env_seams.directory("DATA_DIR", "data")
 BUS_CACHE_DIR = DATA_DIR / "cache" / "bus_routes"
 MANIFEST_PATH = BUS_CACHE_DIR / "_manifest.json"
 
-# Rebuild the index when the cached one is older than this (matches the
-# subway static GTFS policy). On Railway the disk is wiped every deploy, so
-# in practice each deploy rebuilds once in the background.
+# Rebuild the index when the cached one is older than this (the static
+# archives' policy too, until Release 2's Step 4b removed it). On Railway the
+# disk is wiped every deploy, so in practice each deploy rebuilds once in the
+# background.
 MAX_AGE_DAYS = 30
 
 # Whole-transfer deadline per borough zip (parallel to static_data's

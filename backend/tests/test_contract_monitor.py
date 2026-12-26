@@ -7301,19 +7301,22 @@ def test_the_printed_instant_is_floored_before_it_is_converted():
 
 
 # ---------------------------------------------------------------------------
-# static-refresh-failing (Release 2, Step 2; the design's Q4, 4.6)
+# static-refresh-failing (Release 2, Step 2; the design's Q4, 4.6), and since Step 4b any of
+# six archives' ("Open at the build", item 68)
 # ---------------------------------------------------------------------------
 
 # The code's note, pinned as a literal for the reason _SCHEDULE_BEHIND_NOTE is.
 _REFRESH_FAILING_NOTE = (
-    "production's NJ Transit refresh cannot complete its checks: three refused or failed in "
-    "a row, or no check completed for three timer periods outside a mint hold, or the "
-    "schedule it holds is past its last service day (read /api/status static_archives.njt: "
-    "refresh_failing names which, beside last_check, last_refresh_error, "
-    "consecutive_failures, last_good_at and generation.service_through); a held-back check "
-    "is a good check and raises nothing "
-    "here; a WARN in a run whose njt-static line refuses the publication, which that line "
-    "FAILs"
+    "production's refresh of one or more of its six static archives (the subway's, the LIRR's, "
+    "Metro-North's, PATH's, the ferry's and NJ Transit's) is failing, by any of three arms: "
+    "failures, three refused or failed checks in a row; age, no good check for three of the "
+    "archive's own timer periods (3 h for a public archive, 18 h for NJ Transit, whose time "
+    "under a mint hold is left out); expired, NJ Transit's alone, the schedule it holds is past "
+    "its last service day (read /api/status static_archives: each archive's refresh_failing "
+    "names its arms, beside last_check, last_refresh_error, consecutive_failures and "
+    "last_good_at, and NJ Transit's generation.service_through); a held-back check is a good "
+    "check and raises nothing here; a WARN in a run whose own static lines refused or could not "
+    "download every archive it is raised for, which those lines FAIL"
 )
 _REFUSED_CLAUSE = (
     "static-refresh-failing is a WARN in this run, whose njt-static line refused its download"
@@ -7321,10 +7324,10 @@ _REFUSED_CLAUSE = (
 
 
 def _run_all_beside_healthz(monkeypatch, case, *codes):
-    """run_all over a production whose /healthz reports `codes`, the archive this run
-    downloads as test_run_all_hands_its_own_decode_to_the_schedule_check builds it for
-    `case`. Returns the lines by name and the HealthReading production:healthz handed the
-    alarm's verdict, caught on its way into upstream_only, the one place run_all passes it."""
+    """run_all over a production whose /healthz reports `codes` and which publishes no
+    static_archives, NJ Transit's archive as
+    test_run_all_hands_its_own_decode_to_the_schedule_check builds it for `case`, and every
+    public archive's download failing. Returns what _run_all_and_reading does."""
     production = _healthy_prod(health=_healthz_json(degraded=list(codes)))
     archive = {
         "refused": _njt_zip(**{"trips.txt": _NJT_THIRTY_TRIPS}, last_service="20260101"),
@@ -7335,12 +7338,32 @@ def _run_all_beside_healthz(monkeypatch, case, *codes):
             }
         ),
     }.get(case, _njt_zip(**{"trips.txt": _NJT_THIRTY_TRIPS}))
+    return _run_all_and_reading(
+        monkeypatch, {"njt": archive}, production, attempt="2" if case == "re-run" else "1"
+    )
+
+
+def _run_all_and_reading(monkeypatch, archives, production, *, attempt="1", token=None):
+    """run_all with `archives` (static_archives' keys to bytes) as what this run downloads,
+    the download of any archive left out answering 500, and getToken answering `token` where
+    one is given. Returns the lines by name and the HealthReading production:healthz handed
+    the alarm's verdict, caught on its way into upstream_only, the one place run_all passes
+    it."""
+    urls = {
+        "subway": cm.static_data.SUBWAY_GTFS_URL,
+        "railroad_LIRR": cm.railroad_static.RAILROAD_STATIC_URLS["LIRR"],
+        "railroad_MNR": cm.railroad_static.RAILROAD_STATIC_URLS["MNR"],
+        "path": cm.path_static.PATH_STATIC_URL,
+        "ferry": cm.ferry_static.FERRY_STATIC_URL,
+        "njt": cm.njt_static.NJT_STATIC_URL,
+    }
+    served = {urls[archive]: body for archive, body in archives.items()}
 
     def fetch(url, headers=None, params=None, files=None):
         if url == cm.njt_auth.NJT_TOKEN_URL:
-            return cm.FetchResult(200, _njt_token())
-        if url == cm.njt_static.NJT_STATIC_URL:
-            return cm.FetchResult(200, archive)
+            return cm.FetchResult(200, _njt_token()) if token is None else token
+        if url in served:
+            return cm.FetchResult(200, served[url])
         if url == cm.njt_feed.NJT_TU_URL:
             return cm.FetchResult(200, _njt_tu(header_ts=NJT_RT_NOW))
         if url == cm.njt_feed.NJT_ALERTS_URL:
@@ -7366,7 +7389,7 @@ def _run_all_beside_healthz(monkeypatch, case, *codes):
             "NJT_PASSWORD": "secret",
             "MONITOR_STATUS_URL": _PROD_BASE,
             "GITHUB_EVENT_NAME": "schedule",
-            "GITHUB_RUN_ATTEMPT": "2" if case == "re-run" else "1",
+            "GITHUB_RUN_ATTEMPT": attempt,
         },
     )
     (reading,) = readings
@@ -7424,6 +7447,441 @@ def test_the_refresh_code_warns_in_a_run_whose_njt_static_line_refused_its_downl
         "degraded: static-refresh-failing; " + _REFRESH_FAILING_NOTE + "; " + _REFUSED_CLAUSE,
     )
     assert reading.failing == ()
+
+
+# THE SIX ARCHIVES (Step 4b), each with the line of this run that downloads it, by hand.
+_REFRESHED = (
+    ("subway", "subway-static"),
+    ("railroad_LIRR", "railroad-static"),
+    ("railroad_MNR", "railroad-static"),
+    ("path", "path-static"),
+    ("ferry", "ferry-static"),
+    ("njt", "njt-static"),
+)
+
+
+def _download(archive, how="taken"):
+    """What this run downloads of `archive`: "taken", a publication the app's gate accepts and
+    the run's own line passes; "refused", one the app's gate refuses; "reported", one the gate
+    accepts and the line WARNs or FAILs on for a reason of its own (a member that draws or
+    indexes nothing, a floor, an end date)."""
+    not_utf8 = b"trip_id,route_id\nT1,1\nT\xff2,1\n"
+    if archive == "subway":
+        members = _subway_members(120)
+        if how == "refused":
+            members["trips.txt"] += b"1,wk,T\xff2\n"
+        if how == "reported":
+            members["shapes.txt"] = _SUBWAY_SHAPES_COLS
+        return _zip_bytes(members)
+    if archive == "railroad_LIRR":
+        indexless = {"stop_times.txt": b"trip_id,stop_id,stop_sequence\n"}
+        changed = {"refused": {"trips.txt": not_utf8}, "reported": indexless}
+        return _railroad_zip(240, **changed.get(how, {}))
+    if archive == "railroad_MNR":
+        changed = {"trips.txt": not_utf8} if how == "refused" else {}
+        return _railroad_zip(3 if how == "reported" else 120, **changed)
+    if archive == "path":
+        members = _fixture_txt_members("path_gtfs")
+        if how == "refused":
+            members["routes.txt"] = members["routes.txt"].split(b"\n")[0] + b"\n"
+        if how == "reported":
+            members["feed_info.txt"] = b"feed_end_date\n20260601\n"
+        return _zip_bytes(members)
+    if archive == "ferry":
+        members = _ferry_members_with_stop_times()
+        if how == "reported":
+            members["feed_info.txt"] = b"feed_end_date\n20260101\n"
+        body = _zip_bytes(members)
+        return damaged_stream(body, "trips.txt") if how == "refused" else body
+    changed = {"trips.txt": _NJT_THIRTY_TRIPS}
+    if how == "reported":
+        changed["shapes.txt"] = _NJT_SHAPES.split("\n")[0] + "\n"
+    last = "20260101" if how == "refused" else "20270501"
+    return _njt_zip(last_service=last, **changed)
+
+
+def _refreshed_archives(**failing):
+    """static_archives as a Step 4b production serves it: each of the six entries carrying
+    refresh_failing, [] unless `failing` names its arms."""
+    return {
+        archive: {"last_check": "unchanged", "refresh_failing": failing.get(archive, [])}
+        for archive, _line in _REFRESHED
+    }
+
+
+def _run_beside_refreshes(
+    monkeypatch, static_archives, *codes, untaken=(), token=None, attempt="1", **how
+):
+    """run_all beside a production whose /healthz reports `codes`, static-refresh-failing
+    where none is given, and whose static_archives is `static_archives`: this run downloads
+    every archive as _download builds it, `how` naming those not "taken", but for the ones in
+    `untaken`, whose downloads fail."""
+    archives = {
+        archive: _download(archive, how.get(archive, "taken"))
+        for archive, _line in _REFRESHED
+        if archive not in untaken
+    }
+    production = _healthy_prod(
+        health=_healthz_json(degraded=list(codes) or ["static-refresh-failing"]),
+        static_archives=static_archives,
+    )
+    return _run_all_and_reading(monkeypatch, archives, production, token=token, attempt=attempt)
+
+
+# The line's detail up to the archives it names, and the words its WARN opens with.
+_FAILING_REFRESH = "degraded: static-refresh-failing; " + _REFRESH_FAILING_NOTE
+
+
+def _raised_for(raised: str) -> str:
+    """The line's detail where /api/status names whose refresh is failing: the names first."""
+    return (
+        f"degraded: static-refresh-failing; static-refresh-failing raised for {raised}; "
+        f"{_REFRESH_FAILING_NOTE}"
+    )
+
+
+_WARNED_REFRESH = "static-refresh-failing is a WARN in this run, whose "
+
+
+def test_the_archives_and_the_arms_the_monitor_names_are_the_apps():
+    """The two closed sets, by hand and held to the app: static_archives' keys, each beside
+    the line that downloads it, and the arms its refresh_failing can name, asked of the
+    functions that answer them. And the numbers the note gives: three checks, and three of
+    each timer's periods."""
+    from types import SimpleNamespace
+
+    import static_generations
+    import static_refresh
+
+    assert tuple(cm._REFRESHED_ARCHIVES.items()) == _REFRESHED
+    assert tuple(cm._REFRESHED_ARCHIVES) == (*static_generations.ARCHIVES, static_refresh.NJT)
+    past = SimpleNamespace(identity=SimpleNamespace(service_through="20260101"))
+    record = static_refresh.ArchiveRefresh(
+        last_check="failed", consecutive_failures=3, last_good_at=0.0
+    )
+    njt = static_refresh.refresh_failing_arms(record, past, now=NJT_RT_NOW)
+    assert cm._REFRESH_ARMS == njt == ("failures", "age", "expired")
+    public = static_refresh.public_failing_arms(record, past, now=NJT_RT_NOW)
+    assert public == ("failures", "age")
+    assert static_refresh.FAILING_AFTER_CHECKS == 3
+    assert static_refresh.FAILING_AFTER_PERIODS * static_refresh.PUBLIC_PERIOD_S == 3 * 3600
+    assert static_refresh.FAILING_AFTER_PERIODS * static_refresh.NJT_PERIOD_S == 18 * 3600
+
+
+@pytest.mark.parametrize("why", ["refused", "could not download"])
+@pytest.mark.parametrize("archive,line", _REFRESHED)
+def test_a_failing_refresh_of_an_archive_this_run_did_not_take_warns(
+    monkeypatch, archive, line, why
+):
+    """ITEM 68's WARN, for each of the six: the one archive whose refresh is failing is one
+    this run's own line refused with the app's gate, or could not download, and took the other
+    five. production:healthz names it and its arm and WARNs, naming the line that FAILs the
+    run, and the code is not among the failing ones the alarm's verdict reads."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch,
+        _refreshed_archives(**{archive: ["failures"]}),
+        untaken=() if why == "refused" else (archive,),
+        **({archive: "refused"} if why == "refused" else {}),
+    )
+    assert [
+        name for name in lines if name.endswith("-static") and lines[name].status == "FAIL"
+    ] == [line]
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.WARN,
+        _raised_for(f"{archive} (failures)") + "; "
+        f"{_WARNED_REFRESH}{line} line refused or could not download it",
+    )
+    assert reading.failing == ()
+
+
+@pytest.mark.parametrize("others", ["refused", "could not download"])
+@pytest.mark.parametrize("archive,line", _REFRESHED)
+def test_a_failing_refresh_of_an_archive_this_run_took_fails(monkeypatch, archive, line, others):
+    """THE FAIL ITEM 68 KEEPS, for each of the six: this run took the failing archive, and
+    refused or could not download EVERY OTHER ONE, none of which is failing. What the run saw
+    of the others explains nothing, so the line FAILs and names the one."""
+    rest = [other for other, _line in _REFRESHED if other != archive]
+    lines, reading = _run_beside_refreshes(
+        monkeypatch,
+        _refreshed_archives(**{archive: ["failures"]}),
+        untaken=() if others == "refused" else rest,
+        **(dict.fromkeys(rest, "refused") if others == "refused" else {}),
+    )
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        _raised_for(f"{archive} (failures)"),
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+@pytest.mark.parametrize(
+    "archive,line,status,reason",
+    [
+        ("subway", "subway-static", "WARN", "shapes.txt draws no route lines"),
+        ("railroad_LIRR", "railroad-static", "WARN", "builds no routes-per-station index"),
+        ("railroad_MNR", "railroad-static", "FAIL", "MNR only 3 stops (< 20)"),
+        ("path", "path-static", "WARN", "feed_end_date 20260601 is in the past (acknowledged"),
+        ("ferry", "ferry-static", "FAIL", "feed_end_date 20260101 is in the past"),
+        ("njt", "njt-static", "WARN", "shapes.txt draws no route lines"),
+    ],
+)
+def test_a_static_line_that_reports_without_refusing_excuses_no_refresh(
+    monkeypatch, archive, line, status, reason
+):
+    """A line WARNs or FAILs for reasons of the monitor's own (a member the app serves
+    without, a floor, an end date) over a publication the app's gate accepts. Nothing refused
+    it, so a refresh of it that fails is production's to answer for, and the line FAILs."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch, _refreshed_archives(**{archive: ["age"]}), **{archive: "reported"}
+    )
+    assert lines[line].status == status
+    assert reason in lines[line].detail
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        _raised_for(f"{archive} (age)"),
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+@pytest.mark.parametrize("why", ["refused", "could not download"])
+def test_one_railroads_download_does_not_excuse_the_others_refresh(monkeypatch, why):
+    """railroad-static is one line over two archives, and the rule is per archive: this run
+    did not take the LIRR's, so that line FAILs, and Metro-North's, whose refresh is the one
+    failing, it took. The FAIL stays."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch,
+        _refreshed_archives(railroad_MNR=["failures"]),
+        untaken=() if why == "refused" else ("railroad_LIRR",),
+        **({"railroad_LIRR": "refused"} if why == "refused" else {}),
+    )
+    assert lines["railroad-static"].status == cm.FAIL
+    assert lines["railroad-static"].detail.startswith("LIRR ")
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        _raised_for("railroad_MNR (failures)"),
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+@pytest.mark.parametrize(
+    "failing,taken_ill,raised,clause",
+    [
+        # One of the two was taken: the FAIL, with both named.
+        (
+            {"subway": ["failures", "age"], "path": ["failures"]},
+            {"subway": "refused"},
+            "subway (failures and age), path (failures)",
+            None,
+        ),
+        # Both refused: the WARN, naming both lines.
+        (
+            {"subway": ["failures", "age"], "path": ["failures"]},
+            {"subway": "refused", "path": "refused"},
+            "subway (failures and age), path (failures)",
+            "subway-static and path-static lines refused or could not download them",
+        ),
+        # Both railroads: one line, two archives.
+        (
+            {"railroad_LIRR": ["age"], "railroad_MNR": ["age"]},
+            {"railroad_LIRR": "refused", "railroad_MNR": "refused"},
+            "railroad_LIRR (age), railroad_MNR (age)",
+            "railroad-static line refused or could not download them",
+        ),
+        # NJ Transit's refused publication explains its own refresh and not the ferry's.
+        (
+            {"ferry": ["failures"], "njt": ["failures", "age", "expired"]},
+            {"njt": "refused"},
+            "ferry (failures), njt (failures and age and expired)",
+            None,
+        ),
+    ],
+    ids=["one of two", "both", "both railroads", "njt refused beside the ferry"],
+)
+def test_two_failing_refreshes_warn_only_where_the_run_took_neither(
+    monkeypatch, failing, taken_ill, raised, clause
+):
+    lines, reading = _run_beside_refreshes(monkeypatch, _refreshed_archives(**failing), **taken_ill)
+    detail = _raised_for(raised)
+    if clause is not None:
+        detail += f"; {_WARNED_REFRESH}{clause}"
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL if clause is None else cm.WARN,
+        detail,
+    )
+    assert reading.failing == (("static-refresh-failing",) if clause is None else ())
+
+
+@pytest.mark.parametrize(
+    "extra,raised",
+    [
+        # An archive this monitor does not know, its name a payload: counted, never quoted.
+        (
+            {"[x](https://evil.example)": {"refresh_failing": ["failures"]}},
+            "subway (failures); and 1 archive this monitor does not know",
+        ),
+        (
+            {"bus": {"refresh_failing": ["age"]}, "lirr2": {"refresh_failing": ["age"]}},
+            "subway (failures); and 2 archives this monitor does not know",
+        ),
+        # An arm this monitor does not know, on the archive the run refused.
+        (
+            {"subway": {"refresh_failing": ["failures", "<b>stuck</b>"]}},
+            "subway (failures and 1 arm this monitor does not know)",
+        ),
+        (
+            {"subway": {"refresh_failing": [{"a": 1}, ["b"]]}},
+            "subway (2 arms this monitor does not know)",
+        ),
+        # Neither null nor a list: not a refresh that works.
+        ({"subway": {"refresh_failing": "failures"}}, "subway (1 arm this monitor does not know)"),
+    ],
+    ids=["a payload's name", "two archives", "an arm", "arms not text", "not a list"],
+)
+def test_an_archive_or_an_arm_the_monitor_does_not_know_is_counted_and_fails(
+    monkeypatch, extra, raised
+):
+    """THE RULE FOR NAMES FROM THE WIRE: the detail reaches the job summary, which renders
+    markdown, so only the closed sets are printed. And the FAIL stays though the subway's
+    publication is one this run refused: what the monitor does not know, it has not seen the
+    reason of."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch, {**_refreshed_archives(subway=["failures"]), **extra}, subway="refused"
+    )
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        _raised_for(raised),
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+def test_an_unknown_archive_that_is_not_failing_is_not_counted(monkeypatch):
+    """An entry outside the six with nothing failing, or with no such field, says nothing."""
+    extra = {"bus": {"refresh_failing": []}, "x": {"refresh_failing": None}, "y": {}, "z": 3}
+    lines, _reading = _run_beside_refreshes(
+        monkeypatch, {**_refreshed_archives(subway=["failures"]), **extra}, subway="refused"
+    )
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.WARN,
+        _raised_for("subway (failures)") + "; "
+        f"{_WARNED_REFRESH}subway-static line refused or could not download it",
+    )
+
+
+@pytest.mark.parametrize(
+    "refused,status,clause",
+    [(False, "FAIL", ""), (True, "WARN", "; " + _REFUSED_CLAUSE)],
+    ids=["njt taken", "njt refused"],
+)
+@pytest.mark.parametrize("five", ["null", "absent", "no entry"])
+def test_a_production_whose_five_publish_no_refresh_failing_reads_as_before(
+    monkeypatch, five, refused, status, clause
+):
+    """PRODUCTION UNTIL STEP 4b DEPLOYS: NJ Transit's entry alone carries refresh_failing. The
+    line is what it was, by the rule it had, with no archive named: a FAIL, and a WARN in a
+    run whose njt-static line refused its download, though this run could not download any
+    of the other five."""
+    entry = {
+        "null": {"last_check": None, "refresh_failing": None},
+        "absent": {"last_download_error": None},
+    }.get(five)
+    archives = {"njt": {"last_check": "refused", "refresh_failing": ["failures"]}}
+    if entry is not None:
+        archives |= {archive: entry for archive, _line in _REFRESHED if archive != "njt"}
+    lines, reading = _run_beside_refreshes(
+        monkeypatch,
+        archives,
+        untaken=[archive for archive, _line in _REFRESHED if archive != "njt"],
+        njt="refused" if refused else "taken",
+    )
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        status,
+        _FAILING_REFRESH + clause,
+    )
+    assert reading.failing == (() if refused else ("static-refresh-failing",))
+
+
+def test_before_step_4b_a_failed_njt_download_is_still_a_fail(monkeypatch):
+    """The rule until Step 4b deploys excuses a REFUSED download alone, as it did; a download
+    that failed counts from the release that publishes the five (the test above, for njt)."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch, {"njt": {"refresh_failing": ["failures"]}}, untaken=("njt",)
+    )
+    assert lines["njt-static"].status == cm.FAIL
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        _FAILING_REFRESH,
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+@pytest.mark.parametrize(
+    "njt,status,clause",
+    [("taken", "FAIL", ""), ("refused", "WARN", "; " + _REFUSED_CLAUSE)],
+)
+@pytest.mark.parametrize(
+    "static_archives",
+    [_refreshed_archives(), None, ["subway"]],
+    ids=["none failing", "null", "list"],
+)
+def test_a_code_no_archive_explains_keeps_the_rule_it_had(
+    monkeypatch, static_archives, njt, status, clause
+):
+    """/healthz is read seconds after /api/status, so an arm can be raised between the two,
+    and the payload can lack the map. With no archive to judge by, the rule is the one before
+    Step 4b, on NJ Transit's refused download alone: here the subway's is refused too."""
+    lines, _reading = _run_beside_refreshes(monkeypatch, static_archives, subway="refused", njt=njt)
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        status,
+        _FAILING_REFRESH + clause,
+    )
+
+
+@pytest.mark.parametrize("why", ["a re-run", "no token"])
+def test_a_run_that_asked_for_no_archive_excuses_no_njt_refresh(monkeypatch, why):
+    """A re-run mints nothing (njt_mint_permitted) and a refused mint yields no token: neither
+    run asked getGTFS for the archive, so neither has seen why production's checks of it
+    fail, and the code FAILs."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch,
+        _refreshed_archives(njt=["age"]),
+        attempt="2" if why == "a re-run" else "1",
+        token=cm.FetchResult(500, NJT_QUOTA_REFUSAL) if why == "no token" else None,
+    )
+    assert lines["njt-static"].status == (cm.WARN if why == "a re-run" else cm.FAIL)
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        _raised_for("njt (age)"),
+    )
+    assert reading.failing == ("static-refresh-failing",)
+
+
+def test_the_phone_push_says_whose_refresh_is_failing(monkeypatch):
+    """The push keeps a detail's first 600 characters, and the code's note alone is longer."""
+    lines, _reading = _run_beside_refreshes(
+        monkeypatch, _refreshed_archives(ferry=["failures", "age"])
+    )
+    detail = lines["production:healthz"].detail
+    assert len(detail) > 600
+    assert "static-refresh-failing raised for ferry (failures and age)" in mp._cut(detail)
+
+
+def test_an_excused_refresh_excuses_nothing_beside_it(monkeypatch):
+    """Beside a code that fails on its own the line FAILs on that one, the archive is still
+    named and the WARN still said, and the verdict reads the other alone."""
+    lines, reading = _run_beside_refreshes(
+        monkeypatch,
+        _refreshed_archives(ferry=["failures"]),
+        "subway-groups-down",
+        "static-refresh-failing",
+        untaken=("ferry",),
+    )
+    assert (lines["production:healthz"].status, lines["production:healthz"].detail) == (
+        cm.FAIL,
+        "degraded: subway-groups-down, static-refresh-failing; "
+        f"static-refresh-failing raised for ferry (failures); {_REFRESH_FAILING_NOTE}; "
+        f"{_WARNED_REFRESH}ferry-static line refused or could not download it",
+    )
+    assert reading.failing == ("subway-groups-down",)
 
 
 def test_the_refused_arm_excuses_the_refresh_code_and_nothing_beside_it(monkeypatch):
@@ -9165,10 +9623,11 @@ def test_the_allowance_code_is_watched_and_explained_in_words():
 
 def test_the_lines_code_is_watched_and_explained_in_words():
     """PRODUCTION SERVING WITHOUT LINES BY RULE (the two-mode rule). Its name says what
-    riders lost and nothing of what to do: that the fault is upstream's publication,
-    that the running process will not re-fetch it, and that a redeploy helps only once
-    upstream's geometry draws again, which this same run's subway-static check says. So
-    it gets a sentence, out of the monitor's own literal. On the roster, never gating."""
+    riders lost and nothing of what to do: that over a publication that draws nothing the
+    fault is upstream's and the running process takes the first that draws (Release 2, Step
+    4b), whether upstream's draws being this same run's subway-static check to say; and that
+    over one that draws every check of it reads unchanged and a redeploy is the cure. So it
+    gets a sentence, out of the monitor's own literal. On the roster, never gating."""
     import models
 
     assert "subway-lines-degraded" in cm.PRODUCTION_HEALTH_CODES
@@ -9179,12 +9638,19 @@ def test_the_lines_code_is_watched_and_explained_in_words():
     assert health.status == cm.FAIL
     assert "subway-lines-degraded" in health.detail
     assert "without route lines" in health.detail and "degraded_members" in health.detail
-    # Release 2's refresh re-fetches NJ Transit's archive in a running process and the
-    # subway's not before its Step 4, so the note says which, where it said "never".
-    assert "never re-fetches" not in health.detail
+    # Release 2's refresh re-fetches the subway's archive in a running process since its
+    # Step 4b, so the note gives each case its own cure (item 68), where it said a running
+    # process does not re-fetch and a redeploy was the only one.
+    assert "re-fetch" not in health.detail
     assert (
-        "process does not re-fetch the subway's archive (the static refresh takes only "
-        "NJ Transit's until its Step 4)" in health.detail
+        "names shapes.txt, the publication it serves draws nothing and the fault is "
+        "upstream's: the static refresh checks the archive every hour and takes the first "
+        "publication its gates accept whose shapes.txt draws, with no redeploy" in health.detail
+    )
+    assert (
+        "when it names nothing, the lines failed to load from an archive that draws, the "
+        "refresh reads that same publication as unchanged at every check, and a redeploy "
+        "restores them" in health.detail
     )
     assert "subway-static check" in health.detail
 

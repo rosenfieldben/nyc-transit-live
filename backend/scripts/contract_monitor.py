@@ -106,8 +106,16 @@ class Result(NamedTuple):
     # nothing. Carried beside the reasons, never inside them, so each reader takes what it
     # needs without cutting printed text: the run log and the job summary print it after
     # the reasons (printed_detail), and the push carries the reasons alone
-    # (push_file_body). Last, with an empty default, so every other line is unchanged.
+    # (push_file_body). With an empty default, so every other line is unchanged.
     identity: str = ""
+    # THE ARCHIVES THIS LINE DID NOT TAKE, by static_archives' keys: each one the app's own
+    # gate refused, or that this run asked for and could not download (Release 2, Step 4b,
+    # "Open at the build" item 68). For production:healthz, which WARNs on
+    # static-refresh-failing only where the run has seen why (_refresh_excused), and printed
+    # nowhere. NOT "the line did not PASS": a floor, an end date and a member the app serves
+    # without are the monitor's own to report, over a publication the app takes. By archive,
+    # because railroad-static downloads two.
+    untaken: tuple[str, ...] = ()
 
 
 def _worst(statuses: list[str]) -> str:
@@ -359,20 +367,50 @@ PRODUCTION_HEALTH_CODES = (
 # MIRRORED as literals for the reason PRODUCTION_HEALTH_CODES is.
 _WARN_HEALTH_CODES = ("subway-route-unmapped", "njt-schedule-behind")
 
-# static-refresh-failing is a FAIL, and a WARN IN A RUN WHOSE OWN njt-static LINE REFUSED
-# ITS DOWNLOAD (the design's Q4): the refresh's checks then refuse what the app's gate
-# refuses, and this run has seen why; njt-static is the line that FAILs that run, as
-# production:njt-schedule's refused arm WARNs and leaves the FAIL to njt-static. NJ
-# Transit is the one archive the process refreshes before Step 4, so the code is NJ
-# Transit's and the run's NJ Transit line is the one read.
+# static-refresh-failing is a FAIL, and a WARN IN A RUN WHOSE OWN STATIC LINES REFUSED OR
+# COULD NOT DOWNLOAD EVERY ARCHIVE IT IS RAISED FOR (the design's Q4; Release 2, Step 4b,
+# "Open at the build" item 68): the refresh's checks then refuse what the app's gate refuses,
+# or miss the download this run missed, and this run has seen why; the static line is the one
+# that FAILs that run, as production:njt-schedule's refused arm WARNs and leaves the FAIL to
+# njt-static. The code is any of six archives', and static_archives says whose
+# (_failing_refreshes). One failing archive this run did take keeps the FAIL, whatever the
+# others did: that refresh is production's to answer for (_refresh_excused).
+#
+# WHERE static_archives DOES NOT SAY WHOSE, THE RULE IS THE ONE THIS CONSTANT IS NAMED FOR: a
+# WARN in a run whose own njt-static line REFUSED its download, and nothing less. That is a
+# production whose five public archives publish no refresh_failing, a release before Step 4b,
+# where the code is NJ Transit's alone; and a /api/status that names no archive failing beside
+# a /healthz, read seconds after it, that raises the code.
 _WARN_WHEN_NJT_REFUSED = ("static-refresh-failing",)
 
-# Prose for the codes whose NAME does not say what the operator should do. Six need
+# Every archive the process refreshes, as /api/status static_archives keys it, with the line
+# of this run that downloads the same publication. A CLOSED SET, for the rule only recognized
+# codes are printed by: an archive outside it is counted, never quoted, and keeps the FAIL.
+# MIRRORED as literals for the reason PRODUCTION_HEALTH_CODES is, and held to the app's keys
+# by a test.
+_REFRESHED_ARCHIVES = {
+    "subway": "subway-static",
+    "railroad_LIRR": "railroad-static",
+    "railroad_MNR": "railroad-static",
+    "path": "path-static",
+    "ferry": "ferry-static",
+    "njt": "njt-static",
+}
+
+# The arms an archive's refresh_failing can name (static_refresh.refresh_failing_arms, and
+# public_failing_arms, which has the first two), a closed set by the same rule. What each
+# means is in static-refresh-failing's note below.
+_REFRESH_ARMS = ("failures", "age", "expired")
+
+# Prose for the codes whose NAME does not say what the operator should do. Seven need
 # it. "njt-mint-quota" reports a budget that is spent, which is a different
 # instruction from "something broke", and "njt-mint-allowance" reports production
 # holding at its own share of that budget, which is the same instruction.
-# "subway-lines-degraded" names what riders lost and not that the fault is upstream's,
-# that the running process cannot recover it, or what a redeploy needs first.
+# "subway-lines-degraded" names what riders lost and not whose fault it is, which decides
+# the cure: over a publication that draws nothing the running process takes the first that
+# draws, and over one that draws a redeploy is what reloads the lines.
+# "static-refresh-failing" does not name which of the six archives' refreshes is failing, by
+# which of three arms, or where /api/status says so.
 # "subway-route-unmapped" asks for a table row and "njt-schedule-behind" sends the reader
 # to the line that can say whether the refresh has taken the publication, which neither name
 # says.
@@ -392,13 +430,13 @@ _WARN_WHEN_NJT_REFUSED = ("static-refresh-failing",)
 _HEALTH_CODE_NOTES = {
     "subway-lines-degraded": (
         "production's subway serves every station without route lines; when /api/status "
-        "static_archives.subway.degraded_members names shapes.txt, the archive promoted at "
-        "its last start draws nothing, the fault is upstream's publication, a running "
-        "process does not re-fetch the subway's archive (the static refresh takes only "
-        "NJ Transit's until its Step 4), and a redeploy restores the lines only once "
-        "upstream's shapes.txt draws again, which this run's subway-static check reports; "
-        "when it names nothing, the lines failed to load from an archive that draws, and "
-        "a redeploy restores them"
+        "static_archives.subway.degraded_members names shapes.txt, the publication it "
+        "serves draws nothing and the fault is upstream's: the static refresh checks the "
+        "archive every hour and takes the first publication its gates accept whose "
+        "shapes.txt draws, with no redeploy, and this run's subway-static check reports "
+        "whether upstream's draws; when it names nothing, the lines failed to load from an "
+        "archive that draws, the refresh reads that same publication as unchanged at every "
+        "check, and a redeploy restores them"
     ),
     "njt-mint-allowance": (
         "production has spent its own allowance of NJ Transit mints for the Eastern day "
@@ -448,14 +486,17 @@ _HEALTH_CODE_NOTES = {
         "taken the publication"
     ),
     "static-refresh-failing": (
-        "production's NJ Transit refresh cannot complete its checks: three refused or failed "
-        "in a row, or no check completed for three timer periods outside a mint hold, or "
+        "production's refresh of one or more of its six static archives (the subway's, the "
+        "LIRR's, Metro-North's, PATH's, the ferry's and NJ Transit's) is failing, by any of "
+        "three arms: failures, three refused or failed checks in a row; age, no good check "
+        "for three of the archive's own timer periods (3 h for a public archive, 18 h for NJ "
+        "Transit, whose time under a mint hold is left out); expired, NJ Transit's alone, "
         "the schedule it holds is past its last service day (read /api/status "
-        "static_archives.njt: refresh_failing names which, beside last_check, "
-        "last_refresh_error, consecutive_failures, last_good_at and "
-        "generation.service_through); a held-back check is a good check "
-        "and raises nothing here; a WARN in a run whose njt-static line refuses the "
-        "publication, which that line FAILs"
+        "static_archives: each archive's refresh_failing names its arms, beside last_check, "
+        "last_refresh_error, consecutive_failures and last_good_at, and NJ Transit's "
+        "generation.service_through); a held-back check is a good check and raises nothing "
+        "here; a WARN in a run whose own static lines refused or could not download every "
+        "archive it is raised for, which those lines FAIL"
     ),
 }
 
@@ -552,9 +593,11 @@ NJT_SERVICE_WARN_DAYS = 30
 # THE SUBWAY'S LIST IS THE APP'S LIST (the operator's ruling on review finding H8,
 # claude/subway-hub-definition). It stayed ("stops.txt", "shapes.txt") through PR 116, which
 # made trips.txt and stop_times.txt required members and relied on /healthz for the rest,
-# and /healthz sees a cold start but not a warm process refusing a new publication: that
-# process keeps serving the last-known-good, reports ready, and the drift check passed the
-# publication it had just refused. So the monitor names every member
+# and /healthz saw a cold start but not a warm process refusing a new publication: that
+# process kept serving the last-known-good, reported ready, and the drift check passed the
+# publication it had just refused. (Since Release 2's Step 4b a running process checks the
+# subway's archive every hour, and /healthz names static-refresh-failing at the third refusal
+# in a row; this line still says it at the first run.) So the monitor names every member
 # static_data._REQUIRED_MEMBERS does, and test_contract_monitor holds the two equal.
 # shapes.txt LEFT THAT LIST on claude/a02-publication-validation (the operator's ruling:
 # geometry stays decorative): the app now serves a publication without usable lines,
@@ -1927,6 +1970,13 @@ def archive_identity(raw: bytes, headers: Mapping[str, str]) -> str:
     )
 
 
+def _untaken(archive: str, refusal: str | None) -> tuple[str, ...]:
+    """Result.untaken for one archive this run did download: the archive where the app's
+    gate refused it (`refusal`, _app_gate's), and nothing where it did not, whatever else
+    the line reports. A download that failed is its own return in each check."""
+    return (archive,) if refusal is not None else ()
+
+
 def _identity_of(downloaded: list[str]) -> str:
     """Result.identity for a static line: what it downloaded, its clauses in order, ""
     when no download returned bytes."""
@@ -2093,7 +2143,8 @@ def check_subway_static(
     tz = tz if tz is not None else feeds.NYC_TZ
     res, detail = _fetch_retrying(fetch, url, sleep)
     if res is None:
-        return Result("subway-static", FAIL, f"unreachable ({detail})"), None
+        unreachable = f"unreachable ({detail})"
+        return Result("subway-static", FAIL, unreachable, untaken=("subway",)), None
     # FROM THE BYTES RETURNED, before any temp copy of them is written (archive_identity).
     downloaded = [f"archive {archive_identity(res.content, res.headers)}"]
     refusal = _app_gate(res.content, "gtfs_subway.zip", STATIC_GATES["subway-static"])
@@ -2104,7 +2155,13 @@ def check_subway_static(
         parsed = _parse_subway_bytes(res.content)
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "subway")
-        return Result("subway-static", FAIL, unparseable, _identity_of(downloaded)), None
+        return Result(
+            "subway-static",
+            FAIL,
+            unparseable,
+            _identity_of(downloaded),
+            _untaken("subway", refusal),
+        ), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, SUBWAY_REQUIRED_MEMBERS)
@@ -2135,7 +2192,11 @@ def check_subway_static(
         passed = f"{len(stops)} stops parsed"
         return Result("subway-static", PASS, passed, _identity_of(downloaded)), parsed
     return Result(
-        "subway-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
+        "subway-static",
+        _worst(statuses),
+        "; ".join(details),
+        _identity_of(downloaded),
+        _untaken("subway", refusal),
     ), parsed
 
 
@@ -2158,18 +2219,22 @@ def check_railroad_static(
     details: list[str] = []
     # ONE ARCHIVE PER SYSTEM, so one identity each, named for its system and taken from
     # that system's own download: the line's reasons for both systems come first, then
-    # these, in the order the systems were fetched.
+    # these, in the order the systems were fetched. Whether each was taken (Result.untaken)
+    # is one answer per system too: the LIRR's download failing says nothing of Metro-North's.
     downloaded: list[str] = []
+    untaken: list[str] = []
     for system, url in urls.items():
         res, detail = _fetch_retrying(fetch, url, sleep)
         if res is None:
             statuses.append(FAIL)
             details.append(f"{system} unreachable ({detail})")
+            untaken.append(f"railroad_{system}")
             continue
         downloaded.append(f"{system} archive {archive_identity(res.content, res.headers)}")
         refusal = _app_gate(
             res.content, f"gtfs_{system.lower()}.zip", STATIC_GATES["railroad-static"]
         )
+        untaken += _untaken(f"railroad_{system}", refusal)
         try:
             with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
                 members = set(zf.namelist())
@@ -2209,7 +2274,9 @@ def check_railroad_static(
         passed = f"stops within bands ({counts})"
         return Result("railroad-static", PASS, passed, _identity_of(downloaded)), parsed
     failed = "; ".join(details)
-    return Result("railroad-static", _worst(statuses), failed, _identity_of(downloaded)), parsed
+    return Result(
+        "railroad-static", _worst(statuses), failed, _identity_of(downloaded), tuple(untaken)
+    ), parsed
 
 
 def check_path_static(
@@ -2229,7 +2296,8 @@ def check_path_static(
     tz = tz if tz is not None else feeds.NYC_TZ
     res, detail = _fetch_retrying(fetch, url, sleep)
     if res is None:
-        return Result("path-static", FAIL, f"unreachable ({detail})"), None
+        unreachable = f"unreachable ({detail})"
+        return Result("path-static", FAIL, unreachable, untaken=("path",)), None
     # FROM THE BYTES RETURNED, before any temp copy of them is written (archive_identity).
     downloaded = [f"archive {archive_identity(res.content, res.headers)}"]
     refusal = _app_gate(res.content, "gtfs_path.zip", STATIC_GATES["path-static"])
@@ -2247,7 +2315,13 @@ def check_path_static(
         parsed = _parse_zip_bytes(path_static._parse_zip, res.content, "gtfs_path.zip")
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "PATH")
-        return Result("path-static", FAIL, unparseable, _identity_of(downloaded)), None
+        return Result(
+            "path-static",
+            FAIL,
+            unparseable,
+            _identity_of(downloaded),
+            _untaken("path", refusal),
+        ), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, PATH_REQUIRED_MEMBERS)
@@ -2270,7 +2344,11 @@ def check_path_static(
         passed = f"{len(stops)} parents, 26733=Newark"
         return Result("path-static", PASS, passed, _identity_of(downloaded)), parsed
     return Result(
-        "path-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
+        "path-static",
+        _worst(statuses),
+        "; ".join(details),
+        _identity_of(downloaded),
+        _untaken("path", refusal),
     ), parsed
 
 
@@ -2292,7 +2370,8 @@ def check_ferry_static(
     tz = tz if tz is not None else feeds.NYC_TZ
     res, detail = _fetch_retrying(fetch, url, sleep, headers=_ferry_ua())
     if res is None:
-        return Result("ferry-static", FAIL, f"unreachable ({detail})"), None
+        unreachable = f"unreachable ({detail})"
+        return Result("ferry-static", FAIL, unreachable, untaken=("ferry",)), None
     # FROM THE BYTES RETURNED, before any temp copy of them is written (archive_identity),
     # and from the RESPONSE's headers, never the courteous ones this request sent.
     downloaded = [f"archive {archive_identity(res.content, res.headers)}"]
@@ -2304,7 +2383,13 @@ def check_ferry_static(
         parsed = _parse_zip_bytes(ferry_static._parse_zip, res.content, "gtfs_ferry.zip")
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "NYC Ferry")
-        return Result("ferry-static", FAIL, unparseable, _identity_of(downloaded)), None
+        return Result(
+            "ferry-static",
+            FAIL,
+            unparseable,
+            _identity_of(downloaded),
+            _untaken("ferry", refusal),
+        ), None
     statuses: list[str] = []
     details: list[str] = []
     _check_members(statuses, details, members, FERRY_REQUIRED_MEMBERS)
@@ -2327,7 +2412,11 @@ def check_ferry_static(
         passed = f"{len(routes)} routes, {len(stops)} stops, ER"
         return Result("ferry-static", PASS, passed, _identity_of(downloaded)), parsed
     return Result(
-        "ferry-static", _worst(statuses), "; ".join(details), _identity_of(downloaded)
+        "ferry-static",
+        _worst(statuses),
+        "; ".join(details),
+        _identity_of(downloaded),
+        _untaken("ferry", refusal),
     ), parsed
 
 
@@ -2619,7 +2708,9 @@ def _njt_static(
 
     THE THIRD IS FOR production:njt-schedule, which must not say the refresh did not take a
     publication the app would not load. It is not "did this check FAIL": the identity check
-    and the count floors are the monitor's own and fail on publications the app serves.
+    and the count floors are the monitor's own and fail on publications the app serves. Nor
+    is it Result.untaken, which also names an archive this run asked for and could not
+    download, where there was no publication to refuse.
 
     THE FOURTH IS FOR production:njt-schedule's FAIL too (Claude's pass on PR #165, item 5).
     A promotion of production's after the run's download is one the run did not see, which
@@ -2658,7 +2749,8 @@ def _njt_static(
 
     res, detail = _fetch_retrying(fetch, data_url, sleep, files={"token": minted_token})
     if res is None:
-        return Result("njt-static", FAIL, f"unreachable ({detail})"), None, False, None, None
+        unreachable = f"unreachable ({detail})"
+        return Result("njt-static", FAIL, unreachable, untaken=("njt",)), None, False, None, None
     # WHEN THE DOWNLOAD COMPLETED, read before anything else is done with the bytes, so the
     # time is the response's and not the gate's or the parser's. WITHOUT A CLOCK IT IS `now`,
     # the run's own instant: a caller that injects none (every test that predates item 5)
@@ -2696,7 +2788,9 @@ def _njt_static(
         parsed = _parse_zip_bytes(njt_static._parse_zip, res.content, "gtfs_njt.zip")
     except _UNREADABLE as exc:
         unparseable = _unparseable(exc, refusal, "NJ Transit")
-        result = Result("njt-static", FAIL, unparseable, _identity_of(downloaded))
+        result = Result(
+            "njt-static", FAIL, unparseable, _identity_of(downloaded), _untaken("njt", refusal)
+        )
         return result, None, refusal is not None, downloaded_at, content
 
     statuses: list[str] = []
@@ -2818,7 +2912,13 @@ def _njt_static(
             downloaded_at,
             content,
         )
-    result = Result("njt-static", _worst(statuses), "; ".join(details), _identity_of(downloaded))
+    result = Result(
+        "njt-static",
+        _worst(statuses),
+        "; ".join(details),
+        _identity_of(downloaded),
+        _untaken("njt", refusal),
+    )
     return result, parsed, refusal is not None, downloaded_at, content
 
 
@@ -3394,6 +3494,7 @@ def _production_health(
     status: object = None,
     railroads_url: str | None = None,
     upstream_njt_refused: bool = False,
+    upstream_untaken: frozenset[str] = frozenset(),
 ) -> tuple[Result, HealthReading | None]:
     """The /healthz classification, surfaced rather than re-derived.
 
@@ -3412,8 +3513,12 @@ def _production_health(
 
     EVERY RECOGNIZED CODE FAILS THE RUN BUT TWO, subway-route-unmapped and
     njt-schedule-behind (_WARN_HEALTH_CODES says why each), AND A THIRD IN ONE CASE:
-    static-refresh-failing WARNs in a run whose own njt-static line refused its download
-    (`upstream_njt_refused`; _WARN_WHEN_NJT_REFUSED says why). The first names the routes and
+    static-refresh-failing WARNs in a run whose own static lines refused or could not download
+    every archive it is raised for (`upstream_untaken`), and, where /api/status does not say
+    which those are, in a run whose own njt-static line refused its download
+    (`upstream_njt_refused`); _WARN_WHEN_NJT_REFUSED says why of both. The archives and their
+    arms are named, WARN or FAIL, read from /api/status's static_archives in `status`
+    (_failing_refreshes), under the rule above. The first names the routes and
     the groups that served
     them, read from /api/status's subway_unmapped_routes, which run_all hands over as
     `unmapped_routes`; the names are printed only when they look like a route id and a
@@ -3467,7 +3572,11 @@ def _production_health(
     unnamed = 0
     if "feed-content-stale" in known:
         stale, unnamed = _read_stale(fetch, sleep, status, railroads_url)
-    warn_codes = _WARN_HEALTH_CODES + (_WARN_WHEN_NJT_REFUSED if upstream_njt_refused else ())
+    refreshes = _failing_refreshes(status)
+    excused = (
+        upstream_njt_refused if refreshes is None else _refresh_excused(refreshes, upstream_untaken)
+    )
+    warn_codes = _WARN_HEALTH_CODES + (_WARN_WHEN_NJT_REFUSED if excused else ())
     reading = HealthReading(
         failing=tuple(code for code in known if code not in warn_codes),
         unknown=unknown,
@@ -3481,6 +3590,11 @@ def _production_health(
             clause = _stale_clause(stale, unnamed)
             if clause is not None:
                 parts.append(clause)
+            # WHOSE REFRESH, BEFORE THE NOTE THAT SAYS WHAT A FAILING ONE MEANS: the phone push
+            # keeps a detail's first monitor_push.DETAIL_CHARS characters, and after the note
+            # the archive's name was past them.
+            if "static-refresh-failing" in known and refreshes is not None:
+                parts.append(_refresh_raised_for(refreshes))
             # A code whose name reads like an outage and is not one gets its
             # sentence, so the job summary answers "what do I do about this"
             # without the reader having to know the vocabulary.
@@ -3489,11 +3603,8 @@ def _production_health(
                 parts.append(_unmapped_route_names(unmapped_routes))
             if "njt-schedule-behind" in known:
                 parts.append(_schedule_witness_clause(status))
-            if upstream_njt_refused and "static-refresh-failing" in known:
-                parts.append(
-                    "static-refresh-failing is a WARN in this run, whose njt-static line "
-                    "refused its download"
-                )
+            if "static-refresh-failing" in known and excused:
+                parts.append(_refresh_excuse(refreshes))
         if unknown:
             # Counted, never quoted. See the docstring.
             parts.append(f"{unknown} unrecognized code(s), newer than this monitor")
@@ -3523,6 +3634,87 @@ def _schedule_witness_clause(status: object) -> str:
     if not words:
         return "/api/status names no witness past its hold (njt_evidence.raised_by is empty)"
     return "raised by " + "; and ".join(words)
+
+
+class FailingRefreshes(NamedTuple):
+    """Whose refresh /api/status says is failing (_failing_refreshes): by archive, in
+    _REFRESHED_ARCHIVES' order, the arms this monitor knows and how many more it does not;
+    and how many failing archives it does not know."""
+
+    archives: dict[str, tuple[tuple[str, ...], int]]
+    unknown: int
+
+
+def _failing_refreshes(status: object) -> FailingRefreshes | None:
+    """The archives static-refresh-failing is raised for: every static_archives entry whose
+    refresh_failing is not empty (Release 2, Step 4b; "Open at the build", item 68). None
+    where the payload does not say, which leaves the rule _WARN_WHEN_NJT_REFUSED is named for:
+      - none of the five public archives publishes a refresh_failing, a null counting as
+        none: a release before Step 4b, whose one refresh is NJ Transit's; or
+      - no archive's is failing at this read, which came seconds before /healthz's.
+
+    Only _REFRESHED_ARCHIVES' keys and _REFRESH_ARMS are taken by name; anything else a URL
+    can answer is counted. A value that is neither null nor a list counts as one arm this
+    monitor does not know, so it is never read as a refresh that works."""
+    archives = status.get("static_archives") if isinstance(status, dict) else None
+    published: dict[str, list] = {}
+    for key, entry in archives.items() if isinstance(archives, dict) else ():
+        arms = entry.get("refresh_failing") if isinstance(entry, dict) else None
+        if arms is not None:
+            published[key] = arms if isinstance(arms, list) else [None]
+    unknown = sum(1 for key, arms in published.items() if arms and key not in _REFRESHED_ARCHIVES)
+    named = {
+        key: (
+            tuple(arm for arm in _REFRESH_ARMS if arm in published[key]),
+            sum(1 for arm in published[key] if arm not in _REFRESH_ARMS),
+        )
+        for key in _REFRESHED_ARCHIVES
+        if published.get(key)
+    }
+    public = any(key in published for key in _REFRESHED_ARCHIVES if key != "njt")
+    if unknown or (public and named):
+        return FailingRefreshes(named, unknown)
+    return None
+
+
+def _refresh_excused(refreshes: FailingRefreshes, untaken: frozenset[str]) -> bool:
+    """Whether this run has seen why EVERY failing refresh fails, which is when
+    static-refresh-failing WARNs: each archive is one its own static line refused or could
+    not download (`untaken`, Result.untaken over the run's lines). Each, and not any: the
+    LIRR's download failing says nothing of Metro-North's refresh. An archive or an arm this
+    monitor does not know is one it cannot have seen the reason of."""
+    return not refreshes.unknown and all(
+        archive in untaken and not more for archive, (_, more) in refreshes.archives.items()
+    )
+
+
+def _refresh_raised_for(refreshes: FailingRefreshes) -> str:
+    """The archives static-refresh-failing is raised for, each with its arms. It names the code,
+    since another code's note can come between it and its own."""
+    names = []
+    for archive, (arms, more) in refreshes.archives.items():
+        words = list(arms)
+        if more:
+            words.append(f"{_plural(more, 'arm')} this monitor does not know")
+        names.append(f"{archive} ({' and '.join(words)})")
+    raised = [", ".join(names)] if names else []
+    if refreshes.unknown:
+        raised.append(f"{_plural(refreshes.unknown, 'archive')} this monitor does not know")
+    return "static-refresh-failing raised for " + "; and ".join(raised)
+
+
+def _refresh_excuse(refreshes: FailingRefreshes | None) -> str:
+    """Why static-refresh-failing is a WARN in this run: the lines of it that refused or could
+    not download the archives it is raised for; and where /api/status names none, that
+    njt-static refused its download."""
+    warned = "static-refresh-failing is a WARN in this run, whose "
+    if refreshes is None:
+        return warned + "njt-static line refused its download"
+    lines = list(dict.fromkeys(_REFRESHED_ARCHIVES[key] for key in refreshes.archives))
+    return (
+        f"{warned}{' and '.join(lines)} line{'s' if len(lines) > 1 else ''} refused or "
+        f"could not download {'them' if len(refreshes.archives) > 1 else 'it'}"
+    )
 
 
 # A subway route id as the feeds and routes.txt spell them ("1", "6X", "GS", "SI"). The
@@ -3653,6 +3845,7 @@ def check_production(
     upstream_njt_witness_fault: str | None = None,
     upstream_njt_downloaded_at: float | None = None,
     upstream_njt_content: str | None = None,
+    upstream_untaken: frozenset[str] = frozenset(),
 ) -> list[Result]:
     """The production section's lines, _production's Result list: what each line is, and
     why, is said there."""
@@ -3671,6 +3864,7 @@ def check_production(
         upstream_njt_witness_fault=upstream_njt_witness_fault,
         upstream_njt_downloaded_at=upstream_njt_downloaded_at,
         upstream_njt_content=upstream_njt_content,
+        upstream_untaken=upstream_untaken,
     )[0]
 
 
@@ -3690,6 +3884,7 @@ def _production(
     upstream_njt_witness_fault: str | None = None,
     upstream_njt_downloaded_at: float | None = None,
     upstream_njt_content: str | None = None,
+    upstream_untaken: frozenset[str] = frozenset(),
 ) -> tuple[list[Result], HealthReading | None]:
     """The live deployment via MONITOR_STATUS_URL (either form, see
     _resolve_status_url). Returns a line each for: reachability (FAIL on
@@ -3713,7 +3908,9 @@ def _production(
     the archive it was decoded against, the two witnesses' counts over the same body
     (`upstream_njt_witness`), the type of any fault that kept them from reading it
     (`upstream_njt_witness_fault`), when that archive's download completed
-    (`upstream_njt_downloaded_at`) and its content digest (`upstream_njt_content`).
+    (`upstream_njt_downloaded_at`) and its content digest (`upstream_njt_content`). The
+    /healthz line is handed the archives this run's own static lines refused or could not
+    download (`upstream_untaken`), by static_archives' keys, for static-refresh-failing.
 
     THE /healthz AND served_at LINES ARE F1. Before them this section read one
     endpoint once, which let it tell that production was DEAD but never that it was
@@ -3918,9 +4115,9 @@ def _production(
     # been made from the first payload, so a slow or flapping second probe can only
     # add a line rather than change one.
     results.append(_check_production_served_at(fetch, sleep, data, url))
-    # The healthz line is handed the payload above to name the feeds past the app's cutoff
-    # from, and the railroads URL to say which system; its reading rides out for the
-    # alarm's verdict.
+    # The healthz line is handed the payload above to name from it the feeds past the app's
+    # cutoff and the archives whose refresh is failing, and the railroads URL to say which
+    # system; its reading rides out for the alarm's verdict.
     health, reading = _production_health(
         fetch,
         sleep,
@@ -3929,6 +4126,7 @@ def _production(
         status=data,
         railroads_url=_resolve_railroads_url(status_url),
         upstream_njt_refused=upstream_njt_refused,
+        upstream_untaken=upstream_untaken,
     )
     results.append(health)
     # 15c, and LAST for the same reason the F1 pair comes after the payload lines:
@@ -5808,6 +6006,11 @@ def _run_all(
             clock=clock,
         )
     results += [subway_res, railroad_res, path_res, ferry_res, njt_res]
+    # WHICH ARCHIVES THIS RUN DID NOT TAKE, each line's own word (Result.untaken), kept for
+    # production:healthz: static-refresh-failing is a WARN only where every archive it is
+    # raised for is one of these. An njt-static that skipped, or got no token, asked for no
+    # archive, so it has seen nothing of NJ Transit's and names none.
+    untaken = frozenset(archive for result in results for archive in result.untaken)
 
     # THE SUBWAY UPSTREAM READ IS KEPT, not only judged (contract 6.2). The eight headers
     # it took are the ground truth production:board-contributors compares the board
@@ -5869,6 +6072,7 @@ def _run_all(
         upstream_njt_witness_fault=njt_witness_fault,
         upstream_njt_downloaded_at=njt_downloaded_at,
         upstream_njt_content=njt_content,
+        upstream_untaken=untaken,
     )
     results += production
     # Keyed by production's feed names, and only the two this run reads a content clock

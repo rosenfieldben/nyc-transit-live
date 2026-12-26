@@ -26,7 +26,11 @@ reloading: the static loaders (route lines, station dots, AirTrain) retry with
 doubling backoff (1s up to 30s) until they populate, matching the backend's
 warmup semantics (a warming group 503s; a failed group serves an empty payload
 under no-cache while its server-side retry heals it, so an empty 200 means "ask
-again later", never success). Each loader stops for good once it has populated.
+again later", never success). Each loader's retry stops once it has populated. NJ
+Transit's two tables are fetched again when a live answer names another publication (see
+"The page's stamp" under Monitoring); a new publication of the subway's, a railroad's,
+PATH's or the ferry's, which the server takes while it runs, reaches an open page when it
+is reloaded, until Release 2's Step 4c.
 
 Clicking a subway station marker shows the upcoming trains in each direction
 with live countdowns, and any active service alerts affecting that station in a
@@ -46,8 +50,9 @@ The same subway poll that places trains also builds a per-station arrivals index
 in memory (the stops a train placement discards are exactly those arrival times),
 so a click is served from memory without hitting the MTA. The endpoints involved:
 
-- `GET /api/subway-stops` — station markers `[{id, name, lat, lon}]`, static
-  for the session (cached by the browser).
+- `GET /api/subway-stops`: station markers `[{id, name, lat, lon}]`, from the
+  publication the server holds, which its refresh replaces while it runs (cached
+  by the browser for an hour).
 - `GET /api/subway-arrivals/{station_id}` — `{fetched_at, station_id,
   station_name, directions: {Northbound, Southbound}}` from the in-memory index,
   refreshed each poll; the frontend ticks the countdowns down between polls.
@@ -57,8 +62,9 @@ into a per-system in-memory index (each system's stops and its `railroad_arrival
 are its own namespace, so the arrivals endpoint is keyed by system):
 
 - `GET /api/railroad-stops`: station markers `[{system, id, name, lat, lon}]`,
-  static for the session; a system whose static GTFS did not load contributes
-  nothing (empty list, not an error, when none loaded).
+  from the publications the server holds, cached by the browser for an hour; a
+  system whose static GTFS did not load contributes nothing until a later try
+  loads it (empty list, not an error, when none loaded).
 - `GET /api/railroad-arrivals/{system}/{stop_id}`: `{fetched_at, system,
   stop_id, stop_name, directions}` for `system` in `{LIRR, MNR}`. The direction
   buckets are asymmetric: LIRR reads `Outbound`/`Inbound` straight from the
@@ -441,7 +447,10 @@ is not the same thing and is never cleared on close.
   railroad, PATH, ferry, and NJ Transit, each an independent group), off the startup
   critical path. A group's load retries automatically on failure, on a backoff schedule that
   starts at 15s and settles at 5 minutes, so a degraded network at boot self-heals
-  rather than stranding the map until the next deploy.
+  rather than stranding the map until the next deploy. A running process then takes
+  each publisher's next publication itself: it checks the subway's, LIRR's,
+  Metro-North's, PATH's and the ferry's archives every hour and NJ Transit's every six
+  (Release 2; "Static archives cannot destroy their own last-known-good", below).
 - **AirTrain JFK**: 511NY open-data static GTFS, with no real-time feed. Committed
   once as `data/airtrain_jfk.json` and never fetched at runtime, so this layer is
   scheduled reference data, not a live mode. See the regeneration note below.
@@ -610,10 +619,11 @@ deliberately unparsed: it is 10 MB of the 11.1 MB payload and nothing reads it y
 
 **NJ Transit's trip ids are not stable across publications either, and a train that
 contradicts its join is believed.** NJ Transit numbers its trips 1 to N afresh in each
-publication, and a process keeps the one it loaded at start (A06 on the 2026-10-12
-record). From 2026-11-12 to 2026-11-22 production held one that had been replaced at least
-three times, and on the 22nd every joined train it served wore another train's destination
-and number. A realtime entity's id is the train number, so where it disagrees with the
+publication, and until Release 2's Step 1 a process kept the one it loaded at start (A06 on
+the 2026-10-12 record). From 2026-11-12 to 2026-11-22 production held one that had been
+replaced at least three times, and on the 22nd every joined train it served wore another
+train's destination and number. A realtime entity's id is the train number, so where it
+disagrees with the
 number the schedule gives its `trip_id` the join is **refuted**: the row's number is the
 entity's, its destination is the name of the stop its own update ends at, and its route is
 the realtime one alone. A trip the schedule does not have takes the same destination.
@@ -745,17 +755,19 @@ downloaded last-writer-wins.
 
 ### Upstream and timing overrides
 
-Every upstream endpoint, five cadence constants, and the on-disk data root can be
+Every upstream endpoint, five cadence constants, the static refresh's two periods
+(`NJT_REFRESH_PERIOD_S`, six hours, NJ Transit's; `PUBLIC_REFRESH_PERIOD_S`, one hour, the
+subway's, each railroad's, PATH's and the ferry's), and the on-disk data root can be
 overridden by an environment variable, and each override defaults to the literal
-it replaced, so setting nothing changes nothing. `SEAM_NAMES` in
-`backend/env_seams.py` is the complete list, and `backend/tests/test_env_seams.py`
-pins every default by value.
+it replaced, so setting nothing changes nothing. The app refuses to start on a refresh
+period that is not a positive number. `SEAM_NAMES` in `backend/env_seams.py` is the
+complete list, and `backend/tests/test_env_seams.py` pins every default by value.
 
 Deliberately NOT overridable, so the list is not mistaken for "every constant":
 the per-refresh and per-attempt deadlines, the backend's own staleness threshold,
-the alert retention cap and feed deadline, the download deadline, and the static
-archives' max age. None is needed by a contract scenario, and an unused knob is
-still a supported surface.
+the alert retention cap and feed deadline, the download deadline, and the bus route
+index's max age (no static archive has one since Release 2, Step 4b). None is needed by a
+contract scenario, and an unused knob is still a supported surface.
 
 Two of these are ordinary operational levers that predate the rest (`PATH_RT_URL`,
 `FERRY_RT_BASE`): pointing a feed at a mirror is a legitimate thing to want. The
@@ -783,16 +795,19 @@ decorative member, one whose only reader degrades without it, takes the two-mode
 instead of the gate: the subway's `shapes.txt` and NJ Transit's `shapes.txt` (the
 route lines) and the railroads' `stop_times.txt` (the routes-per-station index). The
 residual arm, which discards a cache the load cannot read, is the backstop for bytes
-that changed after their check, never the first line. A cache is fresh while it is
-usable and younger than 30 days, and never when it is dated ahead of the clock.
+that changed after their check, never the first line. A usable cache is served whatever
+its age, and the process checks an archive that came from one at once (Release 2, Step 4b);
+the 30-day limit is the bus route index's alone, until the design's Step 4d gives it a
+refresh.
 
 **The two-mode rule.** A publication whose decorative member does not draw (or index),
-or is absent, is refused when a cached archive whose own member draws is there to keep;
-otherwise (a cold start, which is every deploy, since the data directory does not
-persist, or a cache that is itself without the layer) it is promoted, since nothing is
-lost: every station serves without what that member gave, and the archive's
-`static_archives` entry names the member under `degraded_members` with the parser's
-reason (for the subway `/healthz` also carries `subway-lines-degraded`). The cached
+or is absent, is refused when a schedule whose own member draws is there to keep, which is
+the one a running process serves while its refresh judges the next; otherwise (a cold start,
+which is every deploy, since the data directory does not persist, and which downloads only
+where no cache is usable; or a refresh of a schedule that is itself without the layer) it is
+promoted, since nothing is lost: every station serves without what that member gave, and the
+archive's `static_archives` entry names the member under `degraded_members` with the
+parser's reason (for the subway `/healthz` also carries `subway-lines-degraded`). The cached
 check asks the decorative gate of the cache too and records its failure there, so a
 later start over such a cache still says what it serves without. The state stays until
 a later promotion whose member reads. For NJ Transit that is the running process's own
@@ -805,38 +820,62 @@ read off the trains poll's own decode), then 10, 20 and 40 minutes later and eve
 as long as any of them holds; and it takes a new one itself under the same two-mode rule: a
 damaged decorative member is refused while the lines now serving draw. A publication the
 trains are not on yet waits for them. So a corrected NJ Transit publication is picked up
-within six hours with no deploy, and one the trains are already on within the hour. For
-the other archives it is still the next deploy until that design's Step 4: a running
-process does not re-fetch them, so a corrected upstream publication of theirs is picked
-up by redeploying, not by waiting. Whether a cache draws is the
-loader's own verdict on it at the start of that attempt, read once with both gates, so
-the rule and the loader never disagree about the same file. That verdict does not tell
-a bad archive from a bad machine: `validate_archive` turns every exception raised while
-it reads an archive, `OSError` included, into a validation failure, so a disk or
-filesystem fault during the check reads as "the cache does not draw" at the decorative
-gate and as "no cache" at the always-gate (`cached_archive_draws`,
-`backend/static_shared.py`). Today that costs nothing, because there is no cache across
-a deploy to lose. **A note for the branch that gives the data directory a persistent
-volume:** there the cache is the thing worth keeping, and a transient fault at the
-check would force a download over a good cache (at the always-gate) or decide the mode
-against it (at the decorative gate), so that a publication whose decorative member does
-not draw is promoted over a cache whose member does. That branch has to tell the
-archive's own errors from the environment's at the check before it trusts the mode.
-Every other table
-(stations, trips, calls, transfers, routes, the service calendar) refuses in every mode
-when the load cannot read it, and the floors past that differ by loader: the subway
-also refuses an empty calls table and one that does not join (one call of a routed trip
-at a stop that folds to a station), NJ Transit an empty one, and PATH and the ferry
-only ask that theirs read, so a calls table that reads and joins nothing is promoted
-there with an empty routes-per-station index.
+within six hours with no deploy, and one the trains are already on within the hour.
+
+**The subway's, LIRR's, Metro-North's, PATH's and the ferry's are checked every hour**
+(Release 2, Step 4b), by the same worker, which makes all six archives' checks one at a
+time. The hour runs from the last check's end, jittered 0.9 to 1.1 so the five do not stay in
+step (`PUBLIC_REFRESH_PERIOD_S`), and a check also falls due when a schedule comes within 30
+days of its last service day and when it passes it. A check is one conditional GET, carrying
+the `ETag` and `Last-Modified` the publisher last sent with the publication held, so while
+nothing has changed it costs headers and no body. A changed publication goes through the
+cold start's own gates and the refusals only a refresh makes (bytes after the archive's end
+or before its start, a member named twice, a decorative member that does not draw over one
+that does, a build that serves no station or makes nothing of a decorative member its gate
+passed, and a build that would leave riders none of something they are being served), is built
+off the serving loop, and is swapped in by one assignment, with no restart. **What is serving
+is never replaced by nothing:** a table with no entry left; an attribute no entry of it has any
+more, such as every station's name, every line's colour or the mark on every accessible dock; no
+station with a route; no station that can be placed, a latitude and a longitude both; no line
+that can be drawn; no two subway stations joined by a transfer; no subway platform that can be
+placed, which is where every train is drawn; no order of PATH's stations under a direction,
+which is what its trains glide by; or for the ferry no trip whose route is on record. Those
+nine are counted and no more, and it is about loss alone. A table cut to half is taken, and so
+is a value that is there and wrong; and where the schedule serving has none of it either,
+nothing is lost and the publication is taken too. A check that is refused or fails leaves the
+schedule serving and the cache file untouched, and the next comes an hour later. So a corrected
+publication of theirs is picked up within about an hour with no deploy. A railroad system whose
+archive failed at the cold start, the other's loaded, is tried again alone on the warmups'
+backoff schedule until it loads. The bus route index is still built only when a process starts,
+until the design's Step 4d.
+
+The cached check is the loader's own verdict on the cache at the start of that attempt,
+read once with each gate. That verdict does not tell a bad archive from a bad machine:
+`validate_archive` turns every exception raised while it reads an archive, `OSError`
+included, into a validation failure, so a disk or filesystem fault during the check reads as
+"the cache does not draw" at the decorative gate and as "no cache" at the always-gate
+(`cached_archive_draws`, `backend/static_shared.py`). Today that costs nothing, because
+there is no cache across a deploy to lose. **A note for the branch that gives the data
+directory a persistent volume:** there the cache is the thing worth keeping, and a transient
+fault at the check would force a download over a good cache (at the always-gate), promoted
+though its decorative member does not draw, or name NJ Transit's lines degraded while they
+draw (at the decorative gate), so that its refresh no longer keeps them over a publication
+without them. That branch has to tell the archive's own errors from the environment's at the
+check before it trusts the mode. Every other table (stations, trips, calls, transfers,
+routes, the service calendar) refuses in every mode when the load cannot read it, and the
+floors past that differ by loader: the subway also refuses an empty calls table and one that
+does not join (one call of a routed trip at a stop that folds to a station), NJ Transit an
+empty one, and PATH and the ferry only ask that theirs read, so a start promotes a calls table
+that reads and joins nothing there, with an empty routes-per-station index, and a refresh
+refuses it over a schedule whose index serves.
 
 That makes one state deliberate and worth recognizing: a group can be `ready`
-while its archive is older than the 30-day refresh threshold. It is reachable
-ONLY by a download that was attempted and failed validation, never by skipping a
-download, and `static_archives` in `/api/status` is where the reason shows. The
-converse is equally deliberate: with no valid cached archive, a failing download
-is `failed`-and-retrying and never `ready`. Ready always means "serving
-validated data".
+while its schedule is behind its publisher's. That lasts until the next check, at most about
+an hour for the five checked hourly and six for NJ Transit, and past it only while the
+checks are refused or fail, or NJ Transit's are deferred or held back; `static_archives` in
+`/api/status` is where the reason shows. The converse is equally deliberate: with no valid
+cached archive, a failing download is `failed`-and-retrying and never `ready`. Ready always
+means "serving validated data".
 
 ## Monitoring
 
@@ -857,16 +896,21 @@ have been rejected since, and which decorative members the archive now serving l
 entry is there whenever a schedule is held, downloaded in this process or not (NJ
 Transit's since Release 2, Step 1, the other five's since Step 4a): `last_promoted_at` is
 the instant the schedule now serving was swapped in, and `generation` names that schedule
-(its `sha256`, its `content` digest, its `service_through`). NJ Transit's entry (`njt`)
-also carries its refresh's fields, which say what the last check did and when the
-next is due (`last_checked_at`, `last_check`, `last_check_trigger`, `last_refresh_error`,
-`consecutive_failures`, `next_check_at`, `held_back_since`, `held_back_content`,
-`interlock_counts`, `last_build_memory`, and since Step 2 `last_good_at`, `refresh_failing`
-and `held_unjudged_since`, the end of the first of an unbroken run of holds no decode could
+(its `sha256`, its `content` digest, its `service_through`). The entry of a schedule held
+also carries its refresh's fields (NJ Transit's since Step 1, the other five's since Step
+4b), which say what the last check did and when the next is due (`last_checked_at`,
+`last_check`, `last_check_trigger`, `last_refresh_error`, `consecutive_failures`,
+`next_check_at`, `held_back_since`, `held_back_content`, `interlock_counts`,
+`last_build_memory`, and since Step 2 `last_good_at`, `refresh_failing` and
+`held_unjudged_since`, the end of the first of an unbroken run of holds no decode could
 judge (Q21's bound promotes one timer period after it; null where the hold on record was
-judged or there is none: ruling O, Claude's sixth pass on PR #165)); the other archives carry
-those fields null
-until the design's Step 4b. Beside it, `python_version` is the interpreter serving
+judged or there is none: ruling O, Claude's sixth pass on PR #165)); an archive that holds
+no schedule carries those fields null. The four that are the interlock's (`held_back_since`,
+`held_back_content`, `held_unjudged_since`, `interlock_counts`) are NJ Transit's alone, null
+on the other five always, and `last_check_body_bytes` is the other five's alone: the body
+bytes the last check received, 0 where the publisher answered that nothing had changed, and
+null after a transfer that failed and after a cold start's assignment. Beside
+`static_archives`, `python_version` is the interpreter serving
 (`degraded_members`: the
 subway's `shapes.txt`, each railroad's `stop_times.txt`, NJ Transit's `shapes.txt`,
 named at the promotion that took them degraded and at the cached check of a cache that
@@ -925,7 +969,9 @@ only the failed states, which retry, degrade it until a retry succeeds. Railroad
 static failure is deliberately lenient (a system that fails degrades to GPS-only)
 rather than a healthz reason. That leniency is per system, not absolute: a load
 where *every* railroad system came back empty is treated as a failed attempt and
-retried, because a total failure marked ready would never be retried at all.
+retried as a group that is not ready. One system down beside the other is `ready`, and
+the system that is down is tried again alone, on the same schedule, until it loads
+(Release 2, Step 4b).
 
 Beside `status` and `reasons`, the body always carries `degraded`: the
 machine-readable classification the contract monitor reads, and a **superset** of
@@ -971,12 +1017,14 @@ One more is read off the subway lines being served. `subway-lines-degraded` says
 subway group is `ready` and no route line it serves draws (none has two points). The
 usual cause is a cold start promoting a publication whose `shapes.txt` draws nothing,
 which it does rather than leave no subway at all, and then
-`static_archives.subway.degraded_members` names the member and the parser's reason;
-when that is empty, the lines failed to load from an archive that draws, and a
-redeploy restores them. It never gates, because the usual fault is in upstream's
-publication rather than in the build, and the monitor's `subway-static` check `WARN`s
-on that publication from upstream's side, through the app's own geometry gate, so
-whoever reads the run knows whether a redeploy would bring the lines back yet.
+`static_archives.subway.degraded_members` names the member and the parser's reason: the
+process takes a publication whose lines draw at its first hourly check after upstream
+serves one, with no deploy (Release 2, Step 4b). When that is empty, the lines failed to
+load from an archive that draws, which every check then reads as `unchanged`, and a redeploy
+restores them, or upstream's next publication does. It never gates, because the usual fault
+is in upstream's publication rather than in the build, and the monitor's `subway-static`
+check `WARN`s on that publication from upstream's side, through the app's own geometry gate,
+so whoever reads the run knows whether upstream serves lines that draw yet.
 
 And one is read off the subway's route-to-group table. A station board names the feed
 groups the station expects, read from its static routes through that table
@@ -987,8 +1035,10 @@ static routes index lists such a route, or a live subway group has served one si
 process started. `/api/status`'s `subway_unmapped_routes` names each route and where it
 was seen (the feed groups that served it, and `static` for the index), and the contract
 monitor prints them in a `WARN`, one of the two recognized codes that warn rather than
-fail, because what it asks for is a table row in the next deploy. It holds for the life of
-the process, since only a deploy can add the row, and it never gates.
+fail, because what it asks for is a table row in the next deploy. Only a deploy can add the
+row, so a route a live group has served holds the code for the life of the process; one that
+the index alone lists holds it while the publication held lists it, which a refresh can
+change (Release 2, Step 4b). It never gates.
 
 The other is read off the NJ Transit trains themselves. `njt-schedule-behind` says the
 schedule the process holds is not the one its trains run to, by one of three witnesses
@@ -1025,16 +1075,21 @@ contract monitor warns on the code, names the witness, and lets `production:njt-
 decide what it means.
 
 And one says the refresh cannot do its job. `static-refresh-failing` (Release 2, Step 2; the
-design's Q4) is raised for NJ Transit when three checks in a row have been refused or have
-failed, when no check has completed for more than three timer periods (18 hours at six,
-leaving out time under a hold `njt-mint-allowance` or `njt-mint-quota` names, and counting
-time deferred outside one), or when the schedule held has passed its own last service day.
-A check the interlock holds back is a check that completed, so a lead of the realtime over
-the schedule endpoint raises nothing here. It never gates. `static_archives.njt` names the
-arms that hold (`refresh_failing`: `failures`, `age`, `expired`) beside what the last check
-did (`last_check`, `last_refresh_error`, `consecutive_failures`, `last_checked_at`) and when
-the last good check ended (`last_good_at`, where the age arm runs from). The contract monitor fails on it, and warns in a run whose own
-`njt-static` line refused the publication, which that line then fails.
+design's Q4) is one code for any of the six archives (Step 4b). It is raised for NJ Transit
+when three checks in a row have been refused or have failed, when no check has completed for
+more than three timer periods (18 hours at six, leaving out time under a hold
+`njt-mint-allowance` or `njt-mint-quota` names, and counting time deferred outside one), or
+when the schedule held has passed its own last service day. A check the interlock holds back
+is a check that completed, so a lead of the realtime over the schedule endpoint raises
+nothing here. For each of the other five it is raised on the first two alone, at their own
+period, so the second is three hours; a schedule past its last service day raises nothing
+for them, since PATH has served one since 2026-06-01. It never gates.
+`static_archives.<archive>` names the arms that hold (`refresh_failing`: `failures`, `age`,
+`expired`), and so whose refresh the code is about, beside what the last check did
+(`last_check`, `last_refresh_error`, `consecutive_failures`, `last_checked_at`) and when the
+last good check ended (`last_good_at`, where the age arm runs from). The contract monitor
+fails on it and names those archives, and warns in a run whose own static lines refused or
+could not download every one of them, which those lines then fail.
 
 **Deployment invariant: the first retry rungs must fit well inside the healthcheck
 window.** A failed static warmup retries on a backoff schedule
@@ -1070,7 +1125,7 @@ built from, and a live answer the publication its rows were decoded under, so an
 can tell when its tables are behind. The stamp is the first 16 hexadecimal digits of a
 generation's `content` digest (`static_archives.<archive>.generation.content` in
 `/api/status`), and for AirTrain of the sha256 of `data/airtrain_jfk.json` as the process
-read it at startup; one function makes it (`static_shared.stamp`). Until Step 4,
+read it at startup; one function makes it (`static_shared.stamp`). Until Step 4c,
 `/api/njt-stops`, `/api/njt-routes` and `/api/airtrain` alone name it, in an
 `X-Static-Generations` header (`njt=0123456789abcdef`); every other static endpoint is
 served as before. Each of the three has two URLs:
@@ -1130,8 +1185,11 @@ while NJ Transit's alerts feed is failing; the banner carries NJ Transit's agenc
 throughout. A station's own route ids (its tags, its chips and their names) join the routes
 table only while the stations table and the routes table name the same stamp, never under a
 board's or a train's: while one of the two has reloaded and the other has not, those lines are
-drawn as a route the table lacks is drawn. The same reload is built for every archive, and fires for the others once Step 4 names their
-stamps.
+drawn as a route the table lacks is drawn. The same reload is built for every archive, and
+fires for the others once Step 4c names their stamps. Until then a page open across a swap of
+the subway's, a railroad's, PATH's or the ferry's keeps the tables it loaded until it is
+reloaded, and a reload within the hour can still draw the browser's cached copy
+(`max-age=3600`).
 
 The feed envelopes (`/api/buses`, `/api/subways`, `/api/railroads`) carry
 `fetched_at` (this server's poll time) and `feed_timestamp` (the feed's own
@@ -1274,11 +1332,11 @@ section 3.2 of `docs/design/freshness-contract.md`.
 
 ### The runbook: the read before a deploy, and the Redeploy
 
-Release 2's design, 4.10, with Step 2's rulings of 2026-12-10. A deploy is a cold start: it
-downloads all six archives again and keeps nothing it held, and it has no interlock to judge
-an NJ Transit publication by the trains. So **before any merge Railway deploys, and before a
-hand Redeploy**, read `GET /api/status` and `GET /healthz` and go ahead only when all five
-hold:
+Release 2's design, 4.10, with Step 2's rulings of 2026-12-10 and Step 4b's ("Open at the
+build", items 69 and 74). A deploy is a cold start: it downloads all six archives again and keeps
+nothing it held, and it has no interlock to judge an NJ Transit publication by the trains.
+So **before any merge Railway deploys, and before a hand Redeploy**, read `GET /api/status`
+and `GET /healthz` and go ahead only when all six hold:
 
 1. `static_archives.njt.last_check` is `unchanged` or `promoted`;
 2. `static_archives.njt.held_back_since` is null (no hold in force, whatever the last check
@@ -1289,19 +1347,27 @@ hold:
    start must mint);
 5. no publisher is refusing: `subway_feeds.failed`, `railroad_feeds.failed`,
    `path_feeds.failed`, `ferry_feeds.failed` and `njt_feeds.failed` are all empty, and the
-   newest scheduled monitor run's static lines show no publisher unreachable (on 2026-12-10
-   NYC Ferry's whole host answered 503 for hours, and a deploy then would have left the ferry
-   with no schedule until the next cold start; Step 4's per-component retry is where this
-   condition is read again).
+   newest scheduled monitor run's static lines show no publisher unreachable (the running
+   process holds a good generation of every archive and keeps serving it through a
+   publisher's outage, where a cold start into that outage serves nothing of that system
+   until the publisher answers: on 2026-12-10 NYC Ferry's whole host answered 503 for hours);
+6. each of `static_archives.subway`, `.railroad_LIRR`, `.railroad_MNR`, `.path` and `.ferry`
+   that holds a generation reads `last_check` `unchanged` or `promoted`, and `/healthz`'s
+   `degraded` does not name `static-refresh-failing` (a refused check means the publisher is
+   serving something a refresh keeps out, which a cold start would load whole, load with less
+   than is serving now, or not load at all; a failed one means the publisher is not answering
+   this process). This one holds from Step 4b's own merge on, so the read before that merge
+   is the first five.
 
 Otherwise wait: for a check that reads so, and under a mint hold for its end, the next
 Eastern midnight plus 60 s. If the deploy cannot wait, it goes ahead as a choice, and the
 values read and the choice are recorded in that merge's pull request.
 
-**The read is the merge's own.** It is taken in the minutes before the merge, and taken again
-if `static_archives.njt.next_check_at`, as the read gave it, has passed before the merge: a
-check the read did not see can have started a hold or promoted a publication that the read's
-values do not show.
+**The read is the merge's own**, or the Redeploy's. It is taken in the minutes before it, and
+taken again if any archive's `next_check_at`, as the read gave it, has passed before the merge
+or the Redeploy: a check the read did not see can have started a hold, promoted a publication
+that the read's values do not show, or been refused. From Step 4b's merge on that is six
+clocks, `static_archives.njt`'s and the other five's, which come round every hour.
 
 **The Redeploy for NJ Transit's refresh** (Railway's Redeploy, not Restart, whose keeping of
 the data directory is not measured), by ruling L (Ben's decision, 2026-12-11; Claude's fifth
@@ -1359,19 +1425,51 @@ for the decision and not as clauses:
 - and a held-back check alone ("the trains are not on this publication yet") is never the
   case: a Redeploy would load the very publication the interlock is keeping out (Q21).
 
-Two rules stay rules. Conditions 4 and 5 of the read before a deploy apply to it (its first
+Two rules stay rules. Conditions 4, 5 and 6 of the read before a deploy apply to it (its first
 three are read, recorded and weighed above, not applied): under a mint hold it waits for the
-hold's end, and while a publisher refuses, NJ Transit's usage limit included
-(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits. And
+hold's end; while a publisher refuses, NJ Transit's usage limit included
+(`last_refresh_error` reads "NJ Transit getGTFS usage limit reached"), it waits; and while one
+of the other five archives reads `refused` or `failed`, or its `refresh_failing` names an arm,
+it waits. `static-refresh-failing` named for NJ Transit's refresh alone, each of the five's
+`refresh_failing` empty, is the question this Redeploy answers and does not stop it. And
 what is recorded, in a day-one record in the ledger (`docs/reviews/audit-2026-10-12.md`) on a
 docs-only close-out branch: the values of the reads, the run (its number, databaseId and
 `created_at`), the decision either way, and the day-one read after a Redeploy. A Redeploy has
 no pull request; "that merge's pull request" is a deploying merge's place only.
 
-**For another archive** (the subway, the railroads, PATH, the ferry, the bus index), which a
-running process does not refresh until the design's Step 4: if its publication is good and
-the process will not take it, the Redeploy is the cure, under the same read before a deploy,
-and it is recorded where NJ Transit's is: a day-one record that opens a docs-only close-out
+**For another archive** (the subway, the railroads, PATH, the ferry, whose publications a
+running process checks every hour and takes itself since Step 4b; and the bus index, which
+it does not refresh until the design's Step 4d): if its publication is good and the process
+will not take it, the Redeploy is the cure, under the same read before a deploy, its sixth
+condition read so:
+
+- **for the archive being cured** the sixth is read, recorded and weighed, not applied, as NJ
+  Transit's first three are at NJ Transit's Redeploy: its `last_check`, `last_refresh_error`,
+  `consecutive_failures` and `refresh_failing`;
+- **for every other archive** it applies. `static-refresh-failing` on `/healthz` is one code
+  for six archives, so read each archive's `refresh_failing` before saying whose it is: the
+  code stops the Redeploy only where another archive's names an arm;
+- **the publication is checked independently first**: the newest scheduled monitor run's static
+  line for that archive downloaded it and passed the app's gate;
+- **what is weighed is `last_refresh_error`**, because a cold start has only its own gates. A
+  publication a refresh refused for its framing (bytes after the archive's end or before its
+  start, a member named twice) a cold start loads whole; the framing is judged first, so that
+  refusal says nothing of what else is wrong with it. One refused for a decorative member
+  that does not draw, or for having none of something the schedule serving has ("the build has
+  none of these, and the schedule serving has:" and their names), a cold start loads with less
+  than is serving now, so the Redeploy is a loss there and not a cure, though the monitor's
+  static line may pass it; where the publisher dropped the thing on purpose and the publication
+  is right, that Redeploy is how it is taken, as Ben's recorded choice. Where it names the
+  ferry's accessibility marks (`stops.wheelchair`), the docks go on being served as the old
+  publication marked them, so the marks are checked against the operator before the Redeploy
+  takes the publication or they are left standing. One the always-gate refuses a cold start does
+  not load at all;
+- **a `failed` check is not a publication the process will not take.** It means the publisher is
+  not answering this process, and a cold start that meets the same answer serves nothing of
+  that system. There the Redeploy waits for a check that reads `unchanged` or `promoted`, or
+  goes ahead as Ben's recorded choice.
+
+It is recorded where NJ Transit's is: a day-one record that opens a docs-only close-out
 branch, with the read's values and the choice.
 
 ### Live upstream contract monitor
@@ -1906,7 +2004,9 @@ alert feed and cannot heal on its own: that is a `FAIL`.
   own once the static GTFS warms. An empty 200 counts as failure, matching the
   backend's failed-warmup no-cache semantics; a non-empty railroad payload counts
   as success even if one system is missing, because the backend's lenient
-  per-system warmup settles that state and frontend retries cannot improve it.
+  per-system warmup serves one system without the other. (Since Release 2, Step 4b the
+  backend goes on trying the missing one until it loads, and a page opened before then
+  draws it once reloaded.)
   (R3 narrowed that leniency: a railroad load where *every* system came back empty
   is a failed attempt the backend retries, so the payload the frontend sees stays
   empty and its own retry loop keeps asking until the backend heals.)

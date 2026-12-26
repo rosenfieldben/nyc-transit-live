@@ -908,12 +908,21 @@ async def _refresh_railroads(app: FastAPI, client: httpx.AsyncClient) -> None:
     )
 
 
+# How often a draw that repeats the epoch it replaces is drawn again: one draw in 16,777,216
+# does, so the second is already beyond any day's odds.
+_EPOCH_DRAWS = 8
+
+
 def _new_path_epoch(old: str) -> str:
-    """An epoch no id of `old`'s can carry. Drawn as the lifespan draws the first, and drawn
-    again on the one draw in 16,777,216 that repeats the epoch it replaces."""
-    while (epoch := secrets.token_hex(3)) == old:
-        pass
-    return epoch
+    """An epoch no id of `old`'s can carry. Drawn as the lifespan draws the first, and again
+    where the draw repeats the epoch it replaces, A BOUNDED NUMBER OF TIMES: a source that only
+    repeats (a test's, which holds it at one value) never let the poll end, so a fault in what
+    calls for a new epoch hung the run that would have shown it."""
+    for _ in range(_EPOCH_DRAWS):
+        epoch = secrets.token_hex(3)
+        if epoch != old:
+            return epoch
+    return f"{old}x"
 
 
 async def _refresh_path(app: FastAPI, client: httpx.AsyncClient) -> None:

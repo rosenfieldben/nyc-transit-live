@@ -2520,6 +2520,16 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
         # hit the network, breaking this test's no-network contract.
         return [], {}, 1004.0
 
+    async def fake_fetch_alerts(client, **_):
+        # The alerts poll starts with the app too, and asked five real feeds from here at
+        # every run until 2026-12-25: no assertion below reads it, so nothing said so.
+        return feeds.AlertsFetch([], 0, {}, [])
+
+    async def fake_conditional_get(url, held, **_):
+        # And the refresh worker, whose check of the canned subway archive is due at once (it
+        # reads as a start over a cache): its publisher's 304.
+        return static_shared.Answer(None)
+
     async def fake_load_railroad_static():
         # No network. LIRR carries stops/trips/shapes/routes; MNR failed (None).
         return {
@@ -2560,6 +2570,8 @@ async def test_lifespan_starts_polls_and_shuts_down_cleanly(monkeypatch):
     monkeypatch.setattr(app_module, "fetch_railroad_trains", fake_fetch_railroads)
     monkeypatch.setattr(app_module, "fetch_path_trains", fake_fetch_path)
     monkeypatch.setattr(app_module, "fetch_ferry_data", fake_fetch_ferry)
+    monkeypatch.setattr(app_module, "fetch_service_alerts", fake_fetch_alerts)
+    monkeypatch.setattr(static_shared, "conditional_get", fake_conditional_get)
     held_generations.fake_load(monkeypatch, app_module.railroad_static, fake_load_railroad_static)
     held_generations.fake_load(monkeypatch, app_module.path_static, fake_load_path_static)
     held_generations.fake_load(monkeypatch, app_module.ferry_static, fake_load_ferry_static)

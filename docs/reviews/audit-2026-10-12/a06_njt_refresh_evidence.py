@@ -28,8 +28,9 @@ _httpx_post over a REAL socket to a fake getToken, getGTFS and getTripUpdates on
 production:njt-schedule line, contract_monitor._check_production_njt_schedule loaded by path,
 put to each /api/status as the monitor would put it, beside the monitor's own decode of the
 fake feed against the publication the fake getGTFS serves (None while getGTFS refuses, since
-the monitor's run would be refused too). The other five archives, the bus index and every
-other poll are stubbed as f07's Part A stubs them.
+the monitor's run would be refused too). The other five archives' loads, the bus index and
+every other poll are stubbed as f07's Part A stubs them; the worker checks those five archives
+on their own hourly timer, and each of those checks is answered 304.
 
 THE CLOCK. time.time is replaced for the run by a clock this script alone moves and that
 STANDS STILL between moves, so every instant printed is one the script set and every run
@@ -76,10 +77,27 @@ downloads, Step 2's condition 7).
 
 HERMETIC. Every NJ Transit address seam points at a non-resolvable host before the backend is
 imported and at the fake on 127.0.0.1 after it; njt_auth._httpx_post is wrapped by a guard
-that refuses any other host. The credentials are fabricated, and start "f05-" for A01's
-reason: _hermetic.verify() accepts a fabricated pair only under the two prefixes its own
-records use. The data directory is a temp directory. NJT_REFRESH_PERIOD_S is pinned to Q2's
-21600 s before the import, so a developer's .env cannot change the period under the record.
+that refuses any other host. No request leaves for the other five archives either: their
+checks' transfer is the 304 above, and their download refuses to run. The credentials are
+fabricated, and start "f05-" for A01's reason: _hermetic.verify() accepts a fabricated pair only
+under the two prefixes its own records use. The data directory is a temp directory.
+NJT_REFRESH_PERIOD_S is pinned to Q2's 21600 s and PUBLIC_REFRESH_PERIOD_S to its 3600 s before
+the import, so a developer's .env cannot change a period under the record.
+
+AMENDED ON claude/release2-step4b-refresh (Release 2, Step 4b; "Open at the build", item 67,
+beside items 59 and 65), and no number, instant or claim about NJ Transit moved. The one worker
+now checks the subway's, LIRR's, Metro-North's, PATH's and the ferry's archives too, each an hour
+from its last check's end, and /healthz names static-refresh-failing when ANY of the six has an
+arm, the age arm past three hours for those five. This script's steps are hours long, so where
+nothing answered the five's checks the code was raised for them at a world's first six-hour step.
+What changed is the world. The five's checks happen in it as production's worker makes them:
+RefreshWorker.next_check chooses each and make runs it, in the real loop, and only the transfer
+is this script's (static_shared.conditional_get, answering a 304: the publisher's own word that
+nothing changed). Metro-North is held too, as a cold start that loaded both railroads holds it:
+left without a generation, its download would be the worker's to try again on the warmups' rungs.
+A step now waits for the five's checks as it waits for NJ Transit's (World.settle), so /healthz
+is read once every check due at that instant has ended. One check is new, the last, which says
+those checks were made and how each ended.
 
 RUN (from the repository root):
   .venv/bin/python docs/reviews/audit-2026-10-12/a06_njt_refresh_evidence.py
@@ -123,6 +141,8 @@ for _seam in ("NJT_TOKEN_URL", "NJT_STATIC_URL", "NJT_TU_URL", "NJT_ALERTS_URL")
     os.environ[_seam] = f"http://a06c-no-such-host.invalid/{_seam.lower()}"
 # Q2's period, pinned: every instant this record names is counted in it.
 os.environ["NJT_REFRESH_PERIOD_S"] = "21600"
+# And the other five archives' (Release 2, Step 4b), whose checks the last check counts.
+os.environ["PUBLIC_REFRESH_PERIOD_S"] = "3600"
 
 sys.path.insert(0, str(REPO / "docs" / "reviews" / "audit-2026-09-05"))
 import _hermetic  # noqa: E402
@@ -142,6 +162,7 @@ import path_static  # noqa: E402
 import pollers  # noqa: E402
 import railroad_static  # noqa: E402
 import static_data  # noqa: E402
+import static_generations  # noqa: E402
 import static_refresh  # noqa: E402
 import static_shared  # noqa: E402
 from feeds import njt as njt_feed  # noqa: E402
@@ -502,7 +523,14 @@ RAILROAD_DATA = {
         "routes": {"5": {"long_name": "Montauk Branch", "short_name": None}},
         "stop_times": {"t1": ["1"]},
     },
-    "MNR": None,
+    # Held as LIRR is: a system with no generation is the refresh worker's to download again.
+    "MNR": {
+        "stops": {"1": {"name": "Grand Central", "lat": 40.753, "lon": -73.977}},
+        "trips": {"m1": {"route_id": "1", "shape_id": "s1"}},
+        "shapes": {"s1": [[40.753, -73.977], [40.805, -73.939]]},
+        "routes": {"1": {"long_name": "Hudson", "short_name": None}},
+        "stop_times": {"m1": ["1"]},
+    },
 }
 PATH_DATA = {
     "stops": {"26733": {"id": "26733", "name": "Newark", "lat": 40.73, "lon": -74.16}},
@@ -518,6 +546,22 @@ FERRY_DATA = {
     "shapes": {"s1": [[40.709, -73.967], [40.703, -74.005]]},
     "routes": {"ER": {"long_name": "East River", "short_name": None}},
 }
+
+
+# The other five archives' checks, in every world: (archive, trigger, outcome) as each ended.
+OTHER_CHECKS: list[tuple[str, str, str | None]] = []
+# (offset, archive, arms) for each of the five /api/status read as failing.
+OTHER_ARMS: list[tuple[str, str, list[str]]] = []
+
+
+async def _not_modified(url: str, held: object, **_: object) -> static_shared.Answer:
+    """The transfer of a check of one of the other five archives: its publisher's 304."""
+    return static_shared.Answer(None)
+
+
+async def _no_download(url: str, *_: object) -> None:
+    """The cold start's transfer, which nothing here should reach: their loads are canned."""
+    raise SystemExit(f"GUARD: refused a download of {url!r}")
 
 
 def install_stubs() -> list[tuple[object, str, object]]:
@@ -567,6 +611,9 @@ def install_stubs() -> list[tuple[object, str, object]]:
         ferry_static, "load_ferry_static", held_generations.canned_load(ferry_static, ferry_load)
     )
     swap(bus_static, "ensure_index", bus_index)
+    # Their refresh is the real worker's, over this transfer (Release 2, Step 4b).
+    swap(static_shared, "conditional_get", _not_modified)
+    swap(static_shared, "_stream_to_file", _no_download)
 
     for feed in ("buses", "subways", "railroads", "path", "ferry"):
 
@@ -761,6 +808,7 @@ class World:
         self.in_flight = False
         self.parked = False
         self.decodes = 0
+        self.others = 0  # checks begun of the other five archives
         self.client: httpx.AsyncClient | None = None
         self._shown: dict[str, object] = {}
         self._printed = 0
@@ -772,10 +820,12 @@ class World:
 
     def instrument(self) -> None:
         """Count the worker's checks and the trains poll's decodes, and know when the worker is
-        parked, by wrapping the three methods its loop and the poll call by name (instance
-        attributes shadow them)."""
+        parked, by wrapping the four methods its loop and the poll call by name (instance
+        attributes shadow them). The other five archives' checks are kept apart from NJ
+        Transit's, which `checks` holds and every shape counts."""
         worker = self.worker
         real_check = worker.check
+        real_check_public = worker.check_public
         real_note = worker.note_njt_decode
         real_wait = worker._wait
 
@@ -813,31 +863,46 @@ class World:
             self.checks.append(row)
             return outcome
 
+        async def counted_other(archive: str, trigger: str):
+            self.in_flight = True
+            self.others += 1
+            try:
+                outcome = await real_check_public(archive, trigger)
+            finally:
+                self.in_flight = False
+            OTHER_CHECKS.append((archive, trigger, outcome))
+            return outcome
+
         def noted() -> None:
             self.decodes += 1
             real_note()
 
         worker.check = counted
+        worker.check_public = counted_other
         worker.note_njt_decode = noted
         worker._wait = parked
 
     async def settle(self) -> None:
         """Until the worker is quiet: three decodes at this instant with no check in flight and
-        none begun. Each decode wakes the worker, so three in a row with nothing begun means
-        it found nothing due."""
+        none begun, of any of the six archives. Each decode wakes the worker, so three in a row
+        with nothing begun means it found nothing due."""
         while True:
             if self.in_flight:
                 await wait_for(lambda: not self.in_flight, "a check to end")
                 continue
-            begun, decodes = len(self.checks), self.decodes
+            begun, decodes = self.begun(), self.decodes
             await wait_for(
                 lambda begun=begun, decodes=decodes: (
-                    self.in_flight or len(self.checks) != begun or self.decodes >= decodes + 3
+                    self.in_flight or self.begun() != begun or self.decodes >= decodes + 3
                 ),
                 "three decodes",
             )
-            if not self.in_flight and len(self.checks) == begun and self.decodes >= decodes + 3:
+            if not self.in_flight and self.begun() == begun and self.decodes >= decodes + 3:
                 return
+
+    def begun(self) -> int:
+        """The checks so far, of all six archives."""
+        return len(self.checks) + self.others
 
     async def at(
         self,
@@ -885,7 +950,11 @@ class World:
         assert self.client is not None
         status = (await self.client.get("/api/status")).json()
         probe = await self.client.get("/healthz")
-        njt = (status.get("static_archives") or {}).get("njt") or {}
+        archives = status.get("static_archives") or {}
+        njt = archives.get("njt") or {}
+        for name in static_generations.ARCHIVES:
+            if archives[name]["refresh_failing"]:
+                OTHER_ARMS.append((rel(CLOCK()), name, archives[name]["refresh_failing"]))
         result = cm._check_production_njt_schedule(
             status, monitor_fresh(self.fake), own=monitor_own(self.fake)
         )
@@ -1812,6 +1881,26 @@ async def amain() -> None:
         undo(saved)
 
 
+def others_were_checked() -> None:
+    """The world's premise since Release 2, Step 4b: the other five archives were checked beside
+    NJ Transit's in every world, so a static-refresh-failing read above is NJ Transit's own."""
+    print()
+    print("== The other five archives, checked by the same worker in every world above")
+    counted = Counter(archive for archive, _, _ in OTHER_CHECKS)
+    ended = {(trigger, outcome) for _, trigger, outcome in OTHER_CHECKS}
+    check(
+        "every check of the other five was the timer's and ended unchanged on a 304, and no "
+        f"read found one of them failing: {', '.join(f'{k} {n}' for k, n in counted.items())} "
+        "(the subway's twelve more are its first check in each world, due at once because its "
+        "canned archive is read off the cache path)",
+        counted
+        == {"subway": 73, "railroad_LIRR": 61, "railroad_MNR": 61, "path": 61, "ferry": 61}
+        and ended == {("timer", "unchanged")}
+        and not OTHER_ARMS,
+        f"{dict(counted)}, {sorted(map(str, ended))}, arms {OTHER_ARMS[:5]}",
+    )
+
+
 def main_script() -> int:
     root = logging.getLogger()
     for existing in list(root.handlers):
@@ -1826,6 +1915,7 @@ def main_script() -> int:
     )
     premises()
     asyncio.run(amain())
+    others_were_checked()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} check(s) failed:")

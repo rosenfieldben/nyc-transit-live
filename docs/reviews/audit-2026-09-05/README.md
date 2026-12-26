@@ -235,6 +235,13 @@ states, recorded here so a script's history tells the two apart (the form of the
   - F08 aged its cache 40 days so that the loader would download over it, which none does now.
     It drives the refresh, where a publication meets lines that draw since Step 4b, and
     `staged_fetch` by name beside it; its claims and its FIXED stand.
+- **F07, on `claude/release2-step4b-refresh`, 2026-12-25.** One wait in its Part C. Each tick
+  waited for a trains body decoded after the clock moved, and a poll already in flight when the
+  trains moved onto E's ids decodes the old body after it: the check then held E back, and the
+  two checks that read its promotion failed (once in seven runs of the harness on Claude's
+  machine; at every run with the fake's answer held 0.2 s, and none so with the wait mended). It
+  waits now for the body then being served, with the clock held. **No check, count or
+  `DISPOSITION` line changed** (PARTLY).
 - **F13, and a note in F09, on `claude/release2-step4b-refresh`, 2026-12-25.** F13's world
   answers the refresh's transfer with a 304 and refuses the cold start's download, as A06c's
   does. Its canned subway archive is on the cache path and no download of its process put it

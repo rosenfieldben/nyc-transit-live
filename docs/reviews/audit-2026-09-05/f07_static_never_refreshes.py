@@ -74,8 +74,9 @@ WHAT THIS SCRIPT MEASURES NOW, AND HOW.
     The clock is moved by this script alone: time.time is replaced for the run by the
     wall clock plus an offset, so the timer's 6 hours, the rungs and the calendar
     crossing are reached by setting the offset, and nothing waits for real hours. The
-    trains poll keeps running underneath, every 0.05 s, so the interlock judges each check
-    on a body decoded after the clock moved.
+    trains poll keeps running underneath, every 0.05 s, and each tick waits for it to decode
+    the body then being served, after the clock moved, so the interlock judges each check on
+    that one.
     It prints, per tick: the check's trigger and outcome, held_back_since,
     held_back_content and interlock_counts, the held generation's sha256 before and after,
     how many times the NJ Transit loader ran, and the getToken POSTs the fake server has
@@ -834,14 +835,19 @@ async def part_c() -> dict:
                 # time, so the check judges on a body as fresh as a running process's,
                 # where a body decoded before a jump of hours is past OBS_MAX_S and neither
                 # decode could judge (the fourth ruling's no-usable-body hold).
-                set_clock(at - 2)
-                await wait_for(
-                    lambda: (
-                        app.state.njt_trip_update_body is not None
-                        and app.state.njt_trip_update_body.decoded_at >= at - 2
-                    ),
-                    timeout_s=20,
-                )
+                #
+                # THE BODY NOW SERVED, and not only one decoded late enough: a poll already in
+                # flight when the trains moved decodes the old one after the clock is set, and
+                # the check then held E back for trains that had left (once in seven runs of
+                # the harness on Claude's machine, 2026-12-25; at every run with the answer
+                # held 0.2 s). And the clock HELD, set again at each look, so that no check
+                # falls due while the trains are waited for, however slow the machine.
+                def decoded_now() -> bool:
+                    set_clock(at - 2)
+                    body = app.state.njt_trip_update_body
+                    return body is not None and body.decoded_at >= at - 2 and body.raw == fake.tu
+
+                await wait_for(decoded_now, timeout_s=20)
                 set_clock(at)
                 worker.poke()
                 ran = await wait_for(lambda: record.last_checked_at != before_checked, timeout_s=20)

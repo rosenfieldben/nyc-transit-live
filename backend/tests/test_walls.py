@@ -305,18 +305,26 @@ def test_an_audit_script_that_tries_an_outside_host_fails_and_names_it(how, host
 
 
 # `machine` is the proxy of the machine's own settings, which on macOS getproxies reads where the
-# environment names none: put here in its place, so that every platform has one to ignore.
+# environment names none: put here in its place, so that every platform has one to ignore. Only
+# the names a client reads count as naming one (READ). getproxies takes any other, YARN_HTTPS_PROXY
+# say, for a proxy of the scheme "yarn_https" and asks the machine for none, so with one standing
+# the port heard nobody, wall or no wall. And only the names the walls set are printed (OWN).
 GET = """
     import os
     import urllib.request
 
     import httpx
 
+    READ = ("http", "https", "all", "no")
+    OWN = [f"{name}_proxy" for name in READ] + [f"{name}_PROXY".upper() for name in READ]
     machine = os.environ.get("THE_MACHINES_OWN")
     if machine:
         named = urllib.request.getproxies_environment
-        httpx._utils.getproxies = lambda: named() or {"http": machine, "https": machine}
-    print("PROXIES", {n: v for n, v in os.environ.items() if n.lower().endswith("_proxy") and v})
+        httpx._utils.getproxies = lambda: (
+            {name: at for name, at in named().items() if name in READ}
+            or {"http": machine, "https": machine}
+        )
+    print("PROXIES", {name: os.environ[name] for name in OWN if os.environ.get(name)})
     for scheme in ("https", "http"):
         try:
             httpx.get(f"{scheme}://publisher.example/archive.zip", timeout=5)
@@ -325,18 +333,29 @@ GET = """
 """
 
 
+# Five that a workspace had standing, each named like a proxy variable and read by no client here.
+OTHERS = {
+    "GLOBAL_AGENT_NO_PROXY": "localhost",
+    "GLOBAL_AGENT_HTTPS_PROXY": "http://127.0.0.1:9",
+    "YARN_HTTPS_PROXY": "http://127.0.0.1:9",
+    "DOCKER_HTTPS_PROXY": "http://127.0.0.1:9",
+    "npm_config_https_proxy": "http://127.0.0.1:9",
+}
+
+
+@pytest.mark.parametrize("standing", [{}, OTHERS], ids=["", "others standing"])
 @pytest.mark.parametrize("named_by", ["the environment", "the machine's settings"])
 @pytest.mark.parametrize("wall", ["the suite's", "the scripts'", None])
-def test_a_proxy_on_this_machine_does_not_open_the_wall(wall, named_by, tmp_path):
+def test_a_proxy_on_this_machine_does_not_open_the_wall(wall, named_by, standing, tmp_path):
     """A proxy at a port this test listens on. Behind either wall a GET of an outside name is
     refused by it and nothing connects to that port; and with no wall one does, so the port
-    would have heard."""
+    would have heard. All of it whatever else the machine's environment names like a proxy."""
     with socket.create_server(("127.0.0.1", 0)) as proxy:
         proxy.settimeout(5)
         at = f"http://127.0.0.1:{proxy.getsockname()[1]}"
         by_environment = named_by == "the environment"
         env = {**dict.fromkeys(PROXY_VARS, at if by_environment else ""), "NO_PROXY": ""}
-        env |= {"no_proxy": "", "THE_MACHINES_OWN": "" if by_environment else at}
+        env |= {"no_proxy": "", "THE_MACHINES_OWN": "" if by_environment else at, **standing}
         if wall is None:
             asking = subprocess.Popen(
                 [sys.executable, "-c", "def ask():" + GET + "\n\nask()"],
@@ -369,7 +388,7 @@ def test_a_proxy_on_this_machine_does_not_open_the_wall(wall, named_by, tmp_path
             printed, why = done.stdout, "contained: this script reaches no real host, publisher"
             assert done.returncode == 1 and "publisher.example (2)" in done.stderr
         assert printed.count(why) >= 2, printed
-        assert "PROXIES {'NO_PROXY': '*', 'no_proxy': '*'}" in printed
+        assert "PROXIES {'no_proxy': '*', 'NO_PROXY': '*'}" in printed
         proxy.setblocking(False)
         with pytest.raises(BlockingIOError):
             proxy.accept()

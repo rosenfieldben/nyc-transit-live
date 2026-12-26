@@ -686,6 +686,9 @@ def lost(*what: str) -> str:
 
 
 NO_LINES = lost("routes", "lines drawn")
+NO_PLACE = "stations that can be placed"
+NO_PLATFORM = "platforms that can be placed"
+NO_DIRECTION = "orders that name a direction"
 LINE_NAMES = ("routes.name", "routes.color", "routes.text_color")
 NO_INDEX = "stop_times.txt yielded no usable routes-per-station index"
 RAILROAD = {
@@ -711,13 +714,22 @@ REFUSED_FOR = {
     "path": {
         "shapes.txt cut": NO_LINES,
         "trips.txt cut": lost(
-            "routes", "station_order", "station_routes", "stations with a route", "lines drawn"
+            "routes",
+            "station_order",
+            "station_routes",
+            "stations with a route",
+            "lines drawn",
+            NO_DIRECTION,
         ),
-        "stop_times.txt cut": lost("station_order", "station_routes", "stations with a route"),
+        "stop_times.txt cut": lost(
+            "station_order", "station_routes", "stations with a route", NO_DIRECTION
+        ),
         "its shape ids": NO_LINES,
-        "its calls' trip ids": lost("station_order", "station_routes", "stations with a route"),
+        "its calls' trip ids": lost(
+            "station_order", "station_routes", "stations with a route", NO_DIRECTION
+        ),
         # The index keeps its entries, each of a station nobody serves.
-        "its calls' stop ids": lost("station_order", "stations with a route"),
+        "its calls' stop ids": lost("station_order", "stations with a route", NO_DIRECTION),
     },
     "ferry": {
         "shapes.txt cut": NO_LINES,
@@ -857,10 +869,35 @@ def renamed_column(archive: str, table: str, column: str, edition: str) -> str:
     return TABLES[archive](edition)[table].replace(column, f"no_{column}", 1)
 
 
-def every(*what: str) -> dict[str, tuple[str, ...]]:
+def without_column(archive: str, table: str, column: str, edition: str) -> str:
+    head, *rows = TABLES[archive](edition)[table].splitlines()
+    at = head.split(",").index(column)
+    cells = [row.split(",") for row in (head, *rows)]
+    return _table(*(",".join((*c[:at], *c[at + 1 :])) for c in cells))
+
+
+def with_stops(archive: str, edition: str, change) -> str:
+    """stops.txt with what `change(row, its number)` gives put into each row."""
+    head, *rows = TABLES[archive](edition)["stops"].splitlines()
+    cells = [dict(zip(head.split(","), row.split(","))) for row in rows]
+    return _table(head, *(",".join({**c, **change(c, n)}.values()) for n, c in enumerate(cells)))
+
+
+def every(what: str) -> dict[str, tuple[str, ...]]:
     """The same of each archive's stops, and of the subway's stations beside them."""
-    both = (*(f"stops.{w}" for w in what), *(f"stations.{w}" for w in what))
-    return {archive: both if archive == "subway" else both[: len(what)] for archive in ARCHIVES}
+    return {
+        archive: (f"stops.{what}", *([f"stations.{what}"] if archive == "subway" else ()))
+        for archive in ARCHIVES
+    }
+
+
+UNPLACED = {
+    archive: (NO_PLACE, *([NO_PLATFORM] if archive == "subway" else ())) for archive in ARCHIVES
+}
+
+
+def every_and_unplaced(what: str) -> dict[str, tuple[str, ...]]:
+    return {archive: (*lost, *UNPLACED[archive]) for archive, lost in every(what).items()}
 
 
 ROUTED = ("railroad_LIRR", "railroad_MNR", "path")
@@ -873,7 +910,7 @@ EMPTY_IN_PLACE = {
     # No marker can be placed: each is served at null.
     "every latitude nan": (
         lambda a, e: {"stops": with_column(a, "stops", "stop_lat", "nan", e)},
-        every("lat"),
+        every_and_unplaced("lat"),
     ),
     # No line can be drawn, for the same reason; the subway's gate counts two points of nan.
     "every shape point's latitude nan": (
@@ -896,7 +933,7 @@ NINETEEN = [(archive, how) for how, (_, whose) in EMPTY_IN_PLACE.items() for arc
 ALSO_EMPTY = {
     "every longitude inf": (
         lambda a, e: {"stops": with_column(a, "stops", "stop_lon", "inf", e)},
-        every("lon"),
+        every_and_unplaced("lon"),
     ),
     "every station's name blank": (
         lambda a, e: {"stops": with_column(a, "stops", "stop_name", "", e)},
@@ -913,7 +950,41 @@ ALSO_EMPTY = {
         },
     ),
 }
-IN_PLACE = {**EMPTY_IN_PLACE, **ALSO_EMPTY}
+# And four that leave each table its entries and each attribute some entry that has it, or one
+# that reads as having it: the last four losses item 75 was widened for, and it is closed.
+READ_AS_NOTHING = {
+    # No train is drawn and every board is empty, with every station still on the map: a row
+    # with a blank coordinate is not loaded, and the feed names every call by a platform.
+    "its platforms' places blank": (
+        lambda a, e: {
+            "stops": with_stops(
+                a, e, lambda c, _: {"stop_lat": "", "stop_lon": ""} if c["parent_station"] else {}
+            )
+        },
+        {"subway": (NO_PLATFORM,)},
+    ),
+    # No dock is marked accessible: a column that is not there is read as False.
+    "its wheelchair_boarding dropped": (
+        lambda a, e: {"stops": without_column(a, "stops", "wheelchair_boarding", e)},
+        {"ferry": ("stops.wheelchair",)},
+    ),
+    # No train glides to its next station: the matcher asks by a direction.
+    "its direction_id dropped": (
+        lambda a, e: {"trips": without_column(a, "trips", "direction_id", e)},
+        {"path": (NO_DIRECTION,)},
+    ),
+    # No marker can be placed, though half have a latitude and half a longitude. The subway's
+    # rows are a station and its platform by turns, so its pattern is by twos and shifted.
+    "one coordinate or the other nan": (
+        lambda a, e: {
+            "stops": with_stops(
+                a, e, lambda _, n: {("stop_lat", "stop_lon")[(n + n // 2) % 2]: "nan"}
+            )
+        },
+        UNPLACED,
+    ),
+}
+IN_PLACE = {**EMPTY_IN_PLACE, **ALSO_EMPTY, **READ_AS_NOTHING}
 EVERY_IN_PLACE = [(archive, how) for how, (_, whose) in IN_PLACE.items() for archive in whose]
 
 
@@ -938,7 +1009,7 @@ def test_they_are_the_nineteen_that_were_promoted_with_every_row_kept():
 @pytest.mark.parametrize("archive,how", EVERY_IN_PLACE)
 async def test_a_publication_that_empties_what_its_rows_say_is_refused(archive, how, process):
     """No gate refuses one, and until item 75 was widened neither did a refresh: every table
-    has its entries, and what a rider reads off each is gone."""
+    has its entries, and what a rider reads off each, or off two together, is gone."""
     why = lost(*IN_PLACE[how][1][archive])
     await refused_and_untouched(process, archive, emptied_in_place(archive, how), why)
 
@@ -1005,14 +1076,15 @@ def names_what_goes(archive: str, candidate, live) -> list[str]:
 @pytest.mark.parametrize(
     "value,something",
     [
-        *((nothing, False) for nothing in (None, "", [], {}, math.nan, math.inf, -math.inf)),
-        *((held, True) for held in (0, 0.0, -73.9, False, True, "0", [None], {"name": None})),
+        *((nothing, False) for nothing in (None, "", [], {}, math.nan, math.inf, -math.inf, False)),
+        *((held, True) for held in (0, 0.0, -73.9, True, "0", [None], {"name": None})),
     ],
     ids=repr,
 )
 def test_what_holds_something(value, something):
-    """0 is a coordinate and False an answer. A container is judged by its being empty alone:
-    what is in a record is measured attribute by attribute."""
+    """0 is a coordinate; a flag is something where it is set, since a column that is not there
+    is read as one that is not. A container is judged by its being empty alone: what is in a
+    record is measured attribute by attribute."""
     assert public_archives._holds_something(value) is something
 
 
@@ -1033,11 +1105,13 @@ def test_every_attribute_of_every_record_is_measured(archive, process):
             assert names_what_goes(archive, candidate, candidate) == []
             assert names_what_goes(archive, live, candidate) == []
             asked.append(f"{table}.{key}")
-            # One record that has it, the last, is enough.
+            # One record that has it, the last that does, is enough.
             full = getattr(thickened(live), table)
             rows = list(full.values()) if isinstance(full, dict) else full
             few = 2 if table == "stations" else 1  # a complex is of two, whatever they are called
-            left = [*({**row, key: None} for row in rows[:-few]), *rows[-few:]]
+            kept = [n for n, row in enumerate(rows) if row[key]][-few:]
+            assert kept[0] > 0
+            left = [row if n in kept else {**row, key: None} for n, row in enumerate(rows)]
             most = dict(zip(full, left)) if isinstance(full, dict) else left
             thinned = dataclasses.replace(thickened(live), **{table: most})
             assert names_what_goes(archive, thinned, thickened(live)) == [], (table, key)
@@ -1125,6 +1199,72 @@ def test_a_subway_platform_is_not_a_station_with_a_route(process):
     assert names_what_goes("subway", candidate, live) == ["stations with a route"]
 
 
+@pytest.mark.parametrize("nowhere", [None, math.nan, math.inf], ids=repr)
+@pytest.mark.parametrize("archive", ARCHIVES)
+def test_a_station_with_one_coordinate_is_not_placed(archive, nowhere, process):
+    """A latitude at one station and a longitude at another place neither, though each attribute
+    has an entry that holds it. One station with both is enough."""
+    live = process.held(archive)
+    table = public_archives.PUBLIC[archive].stations
+    (first, one), (second, other) = getattr(live, table).items()
+    no_lat, no_lon = {**one, "lat": nowhere}, {**other, "lon": nowhere}
+    neither = dataclasses.replace(live, **{table: {first: no_lat, second: no_lon}})
+    assert names_what_goes(archive, neither, live) == list(UNPLACED[archive])
+    for left in ({first: no_lat, second: other}, {first: one, second: no_lon}):
+        assert names_what_goes(archive, dataclasses.replace(live, **{table: left}), live) == []
+
+
+def test_a_subway_platform_is_what_the_decoder_reads_as_one(process):
+    """Every train is drawn at a platform. The parent stations beside them in `stops` are none:
+    they keep the table and its attributes, which is why no other measure sees this."""
+    live = process.held("subway")
+    parents = {sid: live.stops[sid] for sid in live.stations}
+    here = live.stops["101N"]
+
+    def beside(**platforms):
+        return dataclasses.replace(live, stops={**parents, **platforms})
+
+    elsewhere = {sid: {**s, "lon": math.nan} for sid, s in live.stations.items() if sid == "101"}
+    for what, none in {
+        "the stations alone": beside(),
+        "of a station nobody serves": beside(**{"900N": here}),
+        "of a platform and not of a station": beside(**{"101NN": here}),
+        "of no direction": beside(**{"101E": here}),
+        "with no latitude": beside(**{"101N": {**here, "lat": None}}),
+        "with no longitude": beside(**{"101N": {**here, "lon": math.nan}}),
+        "of a station with one coordinate": dataclasses.replace(
+            beside(**{"101N": here}), stations={**live.stations, **elsewhere}
+        ),
+    }.items():
+        assert names_what_goes("subway", none, live) == [NO_PLATFORM], what
+    for one in ({"101N": here}, {"103S": here}, {"900N": here, "101E": here, "103N": here}):
+        assert names_what_goes("subway", beside(**one), live) == []
+
+
+@pytest.mark.parametrize("nowhere", [None, ""], ids=repr)
+def test_an_order_under_no_direction_is_none(nowhere, process):
+    """feeds.match_path_identities asks for an order by route and direction, and never by None."""
+    live = process.held("path")
+    order = live.station_order["862", "1"]
+
+    def ordered(*keys):
+        return dataclasses.replace(live, station_order=dict.fromkeys(keys, order))
+
+    under_none = ordered(("862", nowhere), ("859", nowhere))
+    assert names_what_goes("path", under_none, live) == [NO_DIRECTION]
+    assert names_what_goes("path", ordered(("862", nowhere), ("859", "0")), live) == []
+
+
+def test_a_dock_that_is_not_marked_keeps_no_mark(process):
+    """The flag's rule on a smaller schedule: the one dock left is not accessible, so every mark
+    is gone, whatever took the other. With a marked one left, none is."""
+    live = process.held("ferry")
+    assert [dock["wheelchair"] for dock in live.stops.values()] == [True, False]
+    for dock, gone in (("20", ["stops.wheelchair"]), ("18", [])):
+        smaller = dataclasses.replace(live, stops={dock: live.stops[dock]})
+        assert names_what_goes("ferry", smaller, live) == gone
+
+
 def thickened(generation):
     """The generation with two more entries like the first in every table, before its own, so
     that each table, and each measure read across two of them, can lose most of what it has and
@@ -1133,8 +1273,12 @@ def thickened(generation):
     def more(table):
         if isinstance(table, list):
             return [*table[:1] * 2, *table]
-        first = next(iter(table.values()))
-        return {"more-0": first, "more-1": first, **table}
+        key, first = next(iter(table.items()))
+        # PATH's orders are kept by route and direction, and two more are of two more routes.
+        two = [
+            (name, *key[1:]) if isinstance(key, tuple) else name for name in ("more-0", "more-1")
+        ]
+        return {**dict.fromkeys(two, first), **table}
 
     return dataclasses.replace(
         generation, **{name: more(getattr(generation, name)) for name in tables_of(generation)}
@@ -1144,15 +1288,20 @@ def thickened(generation):
 @pytest.mark.parametrize("archive,table", EVERY_TABLE)
 def test_a_layer_thinned_and_not_lost_is_not_refused(archive, table, process):
     """Item 75 is about a total loss. One entry left of a table is a table left, and so with
-    its attributes, the stations that have a route, the lines drawn and the ferry's trips on
-    record."""
+    its attributes, and with each measure that reads one table by another."""
     live = thickened(process.held(archive))
     # Two for the subway's stations and their complexes: a complex is of two.
     few = 2 if table in ("stations", "station_complexes") else 1
-    # The last of them and not the first, so that a count which stops at the first is caught.
+    # The last of them and not the first, so that a count which stops at the first is caught; and
+    # the last that has every attribute, which the ferry's second dock, not marked, has not.
     held = getattr(live, table)
-    left = held[-few:] if isinstance(held, list) else dict(list(held.items())[-few:])
-    assert len(held) > len(left) == few
+    whole = [
+        (key, entry)
+        for key, entry in (enumerate(held) if isinstance(held, list) else held.items())
+        if not isinstance(entry, dict) or all(entry.values())
+    ][-few:]
+    left = [entry for _, entry in whole] if isinstance(held, list) else dict(whole)
+    assert len(held) > len(left) == few and whole[0][0] not in (0, "more-0")
     thinned = dataclasses.replace(live, **{table: left})
     assert names_what_goes(archive, thinned, live) == []
 

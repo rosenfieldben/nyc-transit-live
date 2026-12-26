@@ -25,7 +25,9 @@ import path_static
 import railroad_static
 import static_data
 import static_shared
+from feeds.subway import _platform_direction
 from ferry_static import FerryGeneration
+from path_static import PathGeneration
 from static_data import SubwayGeneration
 from static_generations import ARCHIVES, FERRY, PATH, RAILROADS, SUBWAY, Generation
 from static_shared import StaticValidationError
@@ -153,12 +155,17 @@ def refuse_the_stage(
 
 
 def _holds_something(value: object) -> bool:
-    """Whether a value gives a reader anything: not None, an empty string, list or mapping, or a
-    number that is not finite, which no map places and which is served as null. 0 is something,
-    and so is False. (By comparison, which nan fails as inf does, and not by a call of math's:
-    2026-09-05's F09 counts those, for a check this is not. A row whose coordinate is nan is
-    still loaded and served.)"""
-    if isinstance(value, (str, list, dict)):
+    """Whether a value gives a reader anything: not None, an empty string, list or mapping, a
+    number that is not finite, which no map places and which is served as null, or a flag that is
+    not set. 0 is something. (Finite by comparison, which nan fails as inf does, and not by a
+    call of math's: 2026-09-05's F09 counts those, for a check this is not. A row whose
+    coordinate is nan is still loaded and served.)
+
+    A FLAG COUNTS WHERE IT IS SET. The ferry's `wheelchair` is the only one these generations hold,
+    and its loader reads a column that is not there as False, which hid the loss of every mark.
+    What that costs: a table that later gains a flag whose SET state is the exception (a dock
+    closed, say) would have its clearing everywhere refused, which is good news and no loss."""
+    if isinstance(value, (bool, str, list, dict)):
         return bool(value)
     if isinstance(value, float):
         return abs(value) < float("inf")
@@ -173,6 +180,11 @@ def _draws(line: list) -> bool:
     return len(line) >= 2 and all(_holds_something(at) for point in line for at in point)
 
 
+def _placed(record: dict) -> bool:
+    """Whether a map can put it anywhere: both coordinates, on the one record."""
+    return all(_holds_something(record.get(at)) for at in ("lat", "lon"))
+
+
 def served(archive: PublicArchive, generation: Generation) -> dict[str, int]:
     """What `generation` gives a reader, counted (item 75), by the name a refusal says it by.
 
@@ -185,9 +197,19 @@ def served(archive: PublicArchive, generation: Generation) -> dict[str, int]:
     stations served that have a route, looked up as the stops endpoint looks them up: an index
     whose every key is some other id gives a rider what an empty one does. The entries of the
     routes endpoint that draw a line, two points or more and every coordinate a number. The
-    ferry's trips whose route is on record, the join feeds.ferry makes for every boat and every
-    departure. The subway's stations that share a transfer complex: every station has one, its
-    own where it shares none."""
+    stations served that can be placed: a latitude at one and a longitude at another place
+    neither. The ferry's trips whose route is on record, the join feeds.ferry makes for every
+    boat and every departure. The subway's stations that share a transfer complex: every station
+    has one, its own where it shares none. The subway's platforms, told from the stations beside
+    them in `stops` by the decoder's own reader, where the platform and its station can both be
+    placed: every train is drawn at one, and every call the feed names is at one, so that where
+    their coordinates are blank, and the loader drops their rows, every board is empty too, with
+    every station still on the map. PATH's orders that name a direction, which is what the
+    matcher looks one up by (feeds.path): under none it cannot tell that a train come to its
+    next station is the train that left the one before, and none glides.
+
+    NINE MEASURES, AND CLOSED WITH THEM. A loss they do not see is a row in the design with an
+    owner and a first test, and not a tenth."""
     tables = {
         field.name: getattr(generation, field.name)
         for field in fields(generation)
@@ -210,6 +232,7 @@ def served(archive: PublicArchive, generation: Generation) -> dict[str, int]:
     counts["lines drawn"] = sum(
         any(map(_draws, route.get(archive.lines) or ())) for route in generation.routes
     )
+    counts["stations that can be placed"] = sum(map(_placed, stations.values()))
     if isinstance(generation, FerryGeneration):
         counts["trips with a route on record"] = sum(
             trip.get("route_id") in generation.route_records for trip in generation.trips.values()
@@ -219,6 +242,15 @@ def served(archive: PublicArchive, generation: Generation) -> dict[str, int]:
         sizes = Counter(complexes)
         counts["stations sharing a complex"] = sum(
             of is not None and sizes[of] > 1 for of in complexes
+        )
+        read = ((platform, *_platform_direction(at)) for at, platform in generation.stops.items())
+        counts["platforms that can be placed"] = sum(
+            direction is not None and _placed(platform) and _placed(stations.get(station, {}))
+            for platform, direction, station in read
+        )
+    if isinstance(generation, PathGeneration):
+        counts["orders that name a direction"] = sum(
+            _holds_something(direction) for _route, direction in generation.station_order
         )
     return counts
 

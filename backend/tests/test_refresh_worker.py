@@ -16,6 +16,7 @@ import httpx
 import pytest
 import test_static_generation as njt_world
 from public_world import NOW, THURSDAY, WEDNESDAY, Process, body, repacked
+from test_public_refresh import NO_PLATFORM, emptied_in_place, lost
 from test_static_builders import (
     ARCHIVES,
     CACHES,
@@ -1070,6 +1071,31 @@ async def test_healthz_names_the_code_when_any_one_archive_has_an_arm(archive, n
     assert "static-refresh-failing" not in models.HEALTH_GATING_CODES
     said = [(a.status_code, a.json()["status"], a.json().get("reasons")) for a in (before, answer)]
     assert said[0] == said[1]
+
+
+async def test_a_loss_refused_three_times_is_on_healthz_until_it_is_corrected(served):
+    """The subway published with no platform that can be placed (item 75): no other check of
+    this app or of its monitor says so, and the third refusal is what brings it to somebody. The
+    publisher's correction is taken at the next check, and the code goes with it."""
+    process = served
+    live = process.held("subway")
+    damaged = emptied_in_place("subway", "its platforms' places blank")
+    process.publishers.serve("subway", damaged, etag='"damaged"')
+    named = []
+    for _ in range(3):
+        process.clock.now += HOUR
+        for archive in ARCHIVES:
+            await process.check(archive)
+        named.append("static-refresh-failing" in (await get("/healthz")).json()["degraded"])
+    found = await entry("subway")
+    assert (named, found["refresh_failing"]) == ([False, False, True], ["failures"])
+    assert found["last_refresh_error"] == f"invalid archive: {lost(NO_PLATFORM)}"
+    assert process.held("subway") is live
+    process.publishers.serve("subway", body("subway", "two"), etag='"mended"')
+    process.clock.now += HOUR
+    assert await process.check("subway") == "promoted"
+    assert "static-refresh-failing" not in (await get("/healthz")).json()["degraded"]
+    assert (await entry("subway"))["refresh_failing"] == []
 
 
 # ---------------------------------------------------------------------------

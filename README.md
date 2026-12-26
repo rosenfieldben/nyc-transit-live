@@ -835,16 +835,19 @@ that does, a build that serves no station or makes nothing of a decorative membe
 passed, and a build that would leave riders none of something they are being served), is built
 off the serving loop, and is swapped in by one assignment, with no restart. **What is serving
 is never replaced by nothing:** a table with no entry left; an attribute no entry of it has any
-more, such as every station's name or place or every line's colour; no station with a route; no
-line that can be drawn; no two subway stations joined by a transfer; or for the ferry no trip
-whose route is on record. Those are counted and no more, and it is about loss alone. A table
-cut to half is taken, and so is a value that is there and wrong; and where the schedule serving
-has none of it either, nothing is lost and the publication is taken too. A check that is refused
-or fails leaves the schedule serving and the cache file untouched, and the next comes an hour
-later. So a corrected publication of theirs is picked up within about an hour with no deploy. A
-railroad system whose archive failed at the cold start, the other's loaded, is tried again alone
-on the warmups' backoff schedule until it loads. The bus route index is still built only when a
-process starts, until the design's Step 4d.
+more, such as every station's name, every line's colour or the mark on every accessible dock; no
+station with a route; no station that can be placed, a latitude and a longitude both; no line
+that can be drawn; no two subway stations joined by a transfer; no subway platform that can be
+placed, which is where every train is drawn; no order of PATH's stations under a direction,
+which is what its trains glide by; or for the ferry no trip whose route is on record. Those
+nine are counted and no more, and it is about loss alone. A table cut to half is taken, and so
+is a value that is there and wrong; and where the schedule serving has none of it either,
+nothing is lost and the publication is taken too. A check that is refused or fails leaves the
+schedule serving and the cache file untouched, and the next comes an hour later. So a corrected
+publication of theirs is picked up within about an hour with no deploy. A railroad system whose
+archive failed at the cold start, the other's loaded, is tried again alone on the warmups'
+backoff schedule until it loads. The bus route index is still built only when a process starts,
+until the design's Step 4d.
 
 The cached check is the loader's own verdict on the cache at the start of that attempt,
 read once with each gate. That verdict does not tell a bad archive from a bad machine:
@@ -1456,8 +1459,11 @@ condition read so:
   none of these, and the schedule serving has:" and their names), a cold start loads with less
   than is serving now, so the Redeploy is a loss there and not a cure, though the monitor's
   static line may pass it; where the publisher dropped the thing on purpose and the publication
-  is right, that Redeploy is how it is taken, as Ben's recorded choice. One the always-gate
-  refuses a cold start does not load at all;
+  is right, that Redeploy is how it is taken, as Ben's recorded choice. Where it names the
+  ferry's accessibility marks (`stops.wheelchair`), the docks go on being served as the old
+  publication marked them, so the marks are checked against the operator before the Redeploy
+  takes the publication or they are left standing. One the always-gate refuses a cold start does
+  not load at all;
 - **a `failed` check is not a publication the process will not take.** It means the publisher is
   not answering this process, and a cold start that meets the same answer serves nothing of
   that system. There the Redeploy waits for a check that reads `unchanged` or `promoted`, or

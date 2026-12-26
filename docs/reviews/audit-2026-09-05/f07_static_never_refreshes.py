@@ -840,14 +840,17 @@ async def part_c() -> dict:
                 # flight when the trains moved decodes the old one after the clock is set, and
                 # the check then held E back for trains that had left (once in seven runs of
                 # the harness on Claude's machine, 2026-12-25; at every run with the answer
-                # held 0.2 s). And the clock HELD, set again at each look, so that no check
-                # falls due while the trains are waited for, however slow the machine.
+                # held 0.2 s). And the clock HELD, set again at each look, so that NJ Transit's
+                # timer does not come due on the old body while the trains are waited for,
+                # however slow the machine. (The new body can start its check before then: a
+                # MISS run asks for one at once, which judges by that same body.)
                 def decoded_now() -> bool:
                     set_clock(at - 2)
                     body = app.state.njt_trip_update_body
                     return body is not None and body.decoded_at >= at - 2 and body.raw == fake.tu
 
-                await wait_for(decoded_now, timeout_s=20)
+                if not await wait_for(decoded_now, timeout_s=20):
+                    print(f"  {label}: 20 s, and the trains served now were not decoded")
                 set_clock(at)
                 worker.poke()
                 ran = await wait_for(lambda: record.last_checked_at != before_checked, timeout_s=20)

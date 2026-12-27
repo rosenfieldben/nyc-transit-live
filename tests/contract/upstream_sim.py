@@ -97,6 +97,7 @@ import struct
 import threading
 import time
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -174,6 +175,10 @@ PUBLICATIONS = (
     # 9112, 2026-11-03's shape at this tier's scale. NJ Transit's archive alone serves it, and
     # while it does the trip updates call at 9112 too, so the trains are on it.
     "renumbered",
+    # Release 2, Step 4c: a public archive with one station renamed and nothing else changed, the
+    # smallest republication a rider can see. The five public archives serve it, and every train
+    # joins it as it joined the good one.
+    "renamed",
 )
 
 # What NJ Transit's getGTFS does with the token it is handed. Enumerated and
@@ -1018,6 +1023,28 @@ def _njt_calls_renumbered(raw: bytes) -> bytes:
     return feed.SerializeToString()
 
 
+def renamed_station(members: dict[str, str]) -> tuple[str, str]:
+    """The station a public archive's "renamed" publication renames, the first its stops.txt
+    names, and the name it gives it."""
+    name = next(_named_stations(members))
+    return name, f"{name} (renamed)"
+
+
+def _named_stations(members: dict[str, str]) -> Iterator[str]:
+    return (row["stop_name"] for row in _rows(members["stops.txt"]) if row.get("stop_name"))
+
+
+def _renamed_members(members: dict[str, str]) -> dict[str, str]:
+    """A public archive's members with that station renamed, on every row that carries the name
+    (a subway station's is on its platforms' too), and every other byte kept. An archive that
+    names no station (a republication may be of any table) is served as it is."""
+    if next(_named_stations(members), None) is None:
+        return members
+    old, new = renamed_station(members)
+    assert f",{old}," in members["stops.txt"], f"no stop is named {old!r}"
+    return {**members, "stops.txt": members["stops.txt"].replace(f",{old},", f",{new},")}
+
+
 def _publications(members: dict[str, str]) -> dict[str, bytes]:
     """The publications a static upstream can serve, one per name in PUBLICATIONS.
 
@@ -1082,11 +1109,13 @@ def _publications(members: dict[str, str]) -> dict[str, bytes]:
 
 
 def _bodies_of(key: str, members: dict[str, str]) -> dict[str, bytes]:
-    """Every publication the archive `key` can serve over `members`: _publications' and, for NJ
-    Transit's alone, the renumbered one."""
+    """Every publication the archive `key` can serve over `members`: _publications', for NJ
+    Transit's alone the renumbered one, and for the public ones the renamed."""
     bodies = _publications(members)
     if key == "njt":
         bodies["renumbered"] = _zip_of(_njt_renumbered_members(members))
+    if key in PUBLIC_ARCHIVES:
+        bodies["renamed"] = _zip_of(_renamed_members(members))
     return bodies
 
 

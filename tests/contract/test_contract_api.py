@@ -17,10 +17,12 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from conftest import CONTRACT_TIMING
-from upstream_sim import NJT_QUOTA_CANARY, SUBWAY_GROUPS
+from upstream_sim import NJT_QUOTA_CANARY, SUBWAY_GROUPS, renamed_station
 
 
 def _system(body: dict, name: str) -> dict:
@@ -1074,6 +1076,125 @@ def test_a_republication_that_draws_no_line_is_refused_and_paths_lines_stay(harn
         assert app.get("/api/path-stops") and app.get("/api/path-routes") == []
 
 
+# Step 4c: each public archive's two tables, its envelope and a board's path, by /api/status's key.
+_ANSWERS = {
+    "subway": ("subway", "/api/subways", "/api/subway-arrivals/"),
+    "railroad_LIRR": ("railroad", "/api/railroads", "/api/railroad-arrivals/LIRR/"),
+    "railroad_MNR": ("railroad", "/api/railroads", "/api/railroad-arrivals/MNR/"),
+    "path": ("path", "/api/path", "/api/path-arrivals/"),
+    "ferry": ("ferry", "/api/ferry", "/api/ferry-arrivals/"),
+}
+_RAILROADS = ("railroad_LIRR", "railroad_MNR")
+
+
+def _named(headers: dict[str, str]) -> dict[str, str]:
+    """X-Static-Generations as {archive: stamp}, in the header's order."""
+    return dict(part.split("=") for part in headers["x-static-generations"].split(", "))
+
+
+def test_each_public_archives_answers_follow_its_swap_by_its_stamp(harness):
+    """STEP 4c'S PROMISE TO AN OPEN PAGE, at the tier where the swap is a publisher's: each of the
+    five public archives renames a station in turn, the worker promotes it, and every answer built
+    from it names the new schedule, refuses or revalidates the old one's `g`, and leaves the other
+    four's answers where they were ("Open at the build", items 78 to 82, 84 and 94).
+
+    Before the swap and after it: the bare URL revalidated, the live `g` kept for the hour, any
+    other revalidated; the envelope, the board and AlertFeed naming the schedule; and a board asked
+    under another's stamp 409. A railroad board is also asked with the pair the page on main asks
+    by: taken on its own half, whatever the other system's half says, before a swap of either.
+
+    Hermetic counterparts: backend/tests/test_static_stamp.py and test_static_live_state.py; the
+    page's half is tests/contract/reload.contract.spec.js."""
+    with harness.launch(PUBLIC_REFRESH_PERIOD_S="2") as app:
+        held = _await_all_held(app)
+        now = {archive: held[archive]["content"][:16] for archive in _PUBLIC}
+        boards: dict[str, str] = {}
+        for archive, (family, _, board) in _ANSWERS.items():
+            stop = next(
+                s
+                for s in app.get(f"/api/{family}-stops")
+                if family != "railroad" or archive == f"railroad_{s['system']}"
+            )
+            boards[archive] = f"{board}{urllib.parse.quote(stop['id'])}"
+
+        def rows_follow() -> None:
+            """Every envelope, and AlertFeed for each system that has alerts, names `now`."""
+            for archive, (_, envelope, _) in _ANSWERS.items():
+                app.await_status(
+                    lambda _s, a=archive, e=envelope: (
+                        app.get(e).get("static_generations", {}).get(a) == now[a]
+                    ),
+                    f"{envelope} to name {archive}'s schedule as {now[archive]}",
+                )
+                if archive != "path":
+                    app.await_status(
+                        lambda _s, a=archive: (
+                            app.get("/api/alerts").get("static_generations", {}).get(a) == now[a]
+                        ),
+                        f"/api/alerts to name {archive}'s schedule as {now[archive]}",
+                    )
+
+        def every_answer_names_now() -> None:
+            for archive, (family, _, _) in _ANSWERS.items():
+                of = _RAILROADS if family == "railroad" else (archive,)
+                g, names = "-".join(now[a] for a in of), {a: now[a] for a in of}
+                for table in ("stops", "routes"):
+                    path = f"/api/{family}-{table}"
+                    code, bare, body = _answer(app, path)
+                    assert (code, bare["cache-control"]) == (200, "no-cache"), path
+                    assert list(_named(bare).items()) == list(names.items()), path
+                    code, live, same = _answer(app, f"{path}?g={g}")
+                    assert (code, live["cache-control"]) == (200, "public, max-age=3600"), path
+                    assert (live["etag"], same) == (bare["etag"], body), path
+                    code, other, _ = _answer(app, f"{path}?g={'0' * 16}")
+                    assert (code, other["cache-control"]) == (200, "no-cache"), path
+                    assert _named(other) == names, path
+                own = {"static_generations": {archive: now[archive]}}.items()
+                for asked in ("", f"?g={now[archive]}"):
+                    assert own <= app.get(f"{boards[archive]}{asked}").items(), archive
+
+        def the_pair(archive: str, *halves: dict[str, str]) -> list[int]:
+            """What the archive's board answers a pair whose halves are read from each of these."""
+            return [
+                _answer(app, f"{boards[archive]}?g={'-'.join(h[a] for a in _RAILROADS)}")[0]
+                for h in halves
+            ]
+
+        rows_follow()
+        every_answer_names_now()
+        for archive, key in _PUBLIC.items():
+            was = dict(now)
+            _, before, _ = _answer(app, f"/api/{_ANSWERS[archive][0]}-stops")
+            harness.sim.set_publication(key, "renamed")
+            status = app.await_status(
+                lambda s, a=archive: _held(s, a)["content"][:16] != was[a],
+                f"{archive}'s renamed archive to be promoted",
+            )
+            now[archive] = _held(status, archive)["content"][:16]
+            rows_follow()
+            every_answer_names_now()
+
+            stops = app.get(f"/api/{_ANSWERS[archive][0]}-stops")
+            _, new_name = renamed_station(harness.sim.archives[key].members)
+            assert new_name in {stop["name"] for stop in stops}, "the live table is the new one"
+            request = urllib.request.Request(
+                f"{app.base_url}/api/{_ANSWERS[archive][0]}-stops",
+                headers={"if-none-match": before["etag"], "accept-encoding": "identity"},
+            )
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                assert resp.status == 200, "the replaced schedule's validator matches nothing"
+            code, headers, body = _answer(app, f"{boards[archive]}?g={was[archive]}")
+            assert (code, headers["cache-control"]) == (409, "no-store"), archive
+            assert _named(headers) == {archive: now[archive]}, archive
+            assert set(json.loads(body)) == {"detail"}, archive
+            if archive in _RAILROADS:
+                # main's page, before it follows the swap and after: its own system's half decides.
+                other = next(a for a in _RAILROADS if a != archive)
+                assert the_pair(archive, was, now) == [409, 200], archive
+                assert the_pair(other, was, now) == [200, 200], archive
+        assert app.process.poll() is None, "with no restart"
+
+
 def test_metro_north_refused_at_boot_recovers_with_no_restart(harness):
     """ONE RAILROAD DOWN AT THE START IS NO LONGER DOWN UNTIL THE NEXT DEPLOY (F06, A05; "Open at
     the build", item 64). Metro-North publishes a stops.txt that parses to nothing while the app
@@ -1094,6 +1215,11 @@ def test_metro_north_refused_at_boot_recovers_with_no_restart(harness):
     with harness.launch() as app:
         app.await_status(lambda s: s["railroad_static"] == "ready", "the LIRR alone to be ready")
         assert systems(app) == {"LIRR"}
+        # And its two answers name the one schedule they are built from (Step 4c, item 79), so the
+        # page that takes them has Metro-North still to ask for.
+        alone = _held(app.status(), "railroad_LIRR")["content"][:16]
+        for table in ("stops", "routes"):
+            assert _named(_answer(app, f"/api/railroad-{table}")[1]) == {"railroad_LIRR": alone}
         # THREE ASKED: the warmup's one, and the worker's, which is what a process that has given
         # up on Metro-North never makes.
         harness.sim.await_fetched("mnr", 3)
@@ -1112,6 +1238,16 @@ def test_metro_north_refused_at_boot_recovers_with_no_restart(harness):
             "Metro-North's real archive to be loaded",
         )
         assert systems(app) == {"LIRR", "MNR"}, "the next GET has Metro-North's stations"
+        both = {
+            "railroad_LIRR": alone,
+            "railroad_MNR": _held(status, "railroad_MNR")["content"][:16],
+        }
+        for table in ("stops", "routes"):
+            assert _named(_answer(app, f"/api/railroad-{table}")[1]) == both
+        app.await_status(
+            lambda _s: app.get("/api/railroads").get("static_generations") == both,
+            "the railroads' envelope to name Metro-North's schedule, which an open page asks for",
+        )
         assert app.process.poll() is None, "with no restart"
         entry = status["static_archives"]["railroad_MNR"]
         assert _checked(entry) == ("promoted", "cold-start"), "its first check is its assignment"
@@ -1725,8 +1861,11 @@ def _answer(app, path: str) -> tuple[int, dict[str, str], bytes]:
     request = urllib.request.Request(
         f"{app.base_url}{path}", headers={"accept-encoding": "identity"}
     )
-    with urllib.request.urlopen(request, timeout=10) as resp:
-        return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as err:  # a refusal is an answer too, its headers read as any
+        return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read()
 
 
 def test_njt_rows_generation_is_answered_for_its_own_g_while_the_rows_trail(harness):
@@ -1799,6 +1938,16 @@ def test_njt_rows_generation_is_answered_for_its_own_g_while_the_rows_trail(harn
         board = app.get(f"/api/njt-arrivals/112?g={rows}")
         assert board["stop_name"] == "Newark Penn Station"
         assert board["static_generations"] == {"njt": rows}
+        # THE ID ONLY THE LIVE SCHEDULE NAMES (Step 4c, item 83), where the page that draws the
+        # live table opens it: its name, no departure of the older rows, and its own stamp. It was
+        # a 404 for as long as the rows trailed.
+        for asked in ("", f"?g={live}"):
+            board = app.get(f"/api/njt-arrivals/9112{asked}")
+            assert (board["stop_name"], board["arrivals"]) == ("Newark Penn Station", []), asked
+            assert board["static_generations"] == {"njt": live}, asked
+        code, headers, _ = _answer(app, f"/api/njt-arrivals/9112?g={rows}")
+        assert (code, headers["x-static-generations"]) == (409, f"njt={live}")
+        assert _answer(app, "/api/njt-arrivals/nowhere")[0] == 404, "an id neither names"
         assert harness.sim.mint_requests() == mints, (
             f"the promotion spent no mint, got {harness.sim.mint_requests() - mints} more"
         )

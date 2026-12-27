@@ -183,6 +183,16 @@ leaves the publication as it is, so each of
 those checks reads `unchanged` on the pollers' token and mints nothing; C7a puts
 the publication back and waits for the backend and the page to take it back.
 
+`PUBLIC_REFRESH_PERIOD_S` is 6 here too since Step 4c, for "C7b": the subway's, each
+railroad's, PATH's and the ferry's archive republishes in turn with one station renamed
+(the simulator's `renamed` publication, which the five public archives serve), and a page
+open since before each swap must draw the new name and no old one, keep every other
+archive's tables, and go on with an open board under the new stamp. Every other check of
+those five is a 304. The tier's one backend starts with every archive good, so a railroad
+absent at boot is not a scenario of the browser half: the api half has it
+(`test_metro_north_refused_at_boot_recovers_with_no_restart`), and the page's side is
+`tests/e2e/reload.spec.js` R3h and A06's frontend witness.
+
 ## Deliberately NOT here
 
 - **C4's orphan and overlap invariants.** They are properties of a static dataset,

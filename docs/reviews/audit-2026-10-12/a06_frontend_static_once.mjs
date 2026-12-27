@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /*
  * A06 (Medium): "Static schedules never refresh after successful startup", the FRONTEND sentence.
- * Reproduction of finding A06 of the 2026-10-12 audit (over main at 1e3e73d), REWRITTEN on
+ * Reproduction of finding A06 of the 2026-10-12 audit (over main at 1e3e73d), rewritten on
  * claude/release2-step3-page-stamp-reload (Release 2, Step 3) to pin the page's repair for NJ
- * Transit, the one archive a server names a stamp for at that step, and to go on recording the
- * finding for the other nine loaders until Step 4 names theirs.
+ * Transit, and again on claude/release2-step4c-stamps (Step 4c), where the server names the other
+ * four systems' archives, to pin it for all ten loaders a live answer can name.
  *
  * THE AUDIT'S CLAIM, quoted from the report:
  *
@@ -21,64 +21,68 @@
  * witnesses are f07_static_never_refreshes.py and, for NJ Transit, a06_njt_refresh_budget.py
  * (A06b) and a06_njt_refresh_evidence.py (A06c).
  *
- * BEFORE (this script's record until Release 2, Step 3; its run at fa45da7, exit 0):
- *     DISPOSITION: VERIFIED  All 11 frontend static loaders retried through 3 refusals, took 1
- *     usable answer each, then made 0 requests in 25 simulated hours while the backend restarted
- *     into a changed, announced publication at t = 360 s, the tab came back 13 times and the page
- *     polled /api/subways 6001 times; 0 of the changed coordinates reached the map.
+ * BEFORE: the two lines this script printed until then (its records at fa45da7, VERIFIED, and at
+ * 6224bd2, PARTLY) are printed at the end of every run.
  *
  * WHAT IS PRODUCTION CODE HERE.
  *   - THE PAGE: every first-party script frontend/index.html loads, read from its own <script>
- *     tags and run unmodified, in that order, in one node:vm context PER PAGE (two pages). Nothing
+ *     tags and run unmodified, in that order, in one node:vm context PER PAGE (three pages). Nothing
  *     calls a loader by name: the page's own boot starts the static loaders, its own retry helper
  *     paces them, its own polls carry the stamps, and its own reload refetches.
  *   - THE BACKEND'S POLICY: a contained Python probe (the 2026-09-05 _hermetic containment; no
- *     socket, no credential) drives the real ASGI app once and reads what it does: the cache
- *     header, validator and stamp header of /api/njt-stops and /api/airtrain on the bare URL, the
- *     live `g`, another `g` and a conditional request; whether /api/njt-trains names a stamp; what
- *     /api/njt-arrivals answers a `g` other than its rows'; what /api/njt-stops answers the `g` of
- *     the generation the rows were decoded under while a newer one is live (the correction round's
- *     item 32: that generation, under its own stamp); and which generation /api/alerts names after
- *     one successful alerts fetch and a swap (item 36: the one held at the fetch; item 22, as first
- *     built: the one held as it answers). The modelled server answers by that policy, so this
- *     script measures the step's backend half as well as its page: over fa45da7's code the probe
- *     reads max-age, no validator and no stamp.
+ *     socket, no credential) drives the real ASGI app once, holding two generations of each of the
+ *     six archives in turn, and reads what it does. Of each of the ten static endpoints: the cache
+ *     header, validator and stamps of the bare URL, of the live `g`, of another `g`, of a
+ *     conditional request, and of the `g` of the generation the rows were decoded under while a
+ *     newer one is live (items 32 and 80). Of each envelope: which generation it names. Of each
+ *     board: what it answers its rows' stamp, the live one's and, for a railroad's, the pair (items
+ *     82 and 94). Of /api/alerts, over the real fetch and a stubbed transport: which generation it
+ *     names after one poll and a swap (item 36), and after a swap made while one feed's response is
+ *     still out (item 37). And of the railroads' two endpoints with Metro-North absent (item 79).
+ *     The modelled server answers by that policy, so this script measures the step's backend half
+ *     as well as its page, and each reading is a check of its own.
  *
  * WHAT IS INJECTED, AND NAMED AS SUCH.
  *   - THE SERVER'S DATA AND ITS CLOCK. The eleven static endpoints answer from tests/e2e/fixtures/
  *     api.js, the fixtures the e2e suite serves, every latitude tagged (a multiple of 1e-8 degrees,
- *     distinct per endpoint and version) so a coordinate on the map names its endpoint and
- *     version. Each endpoint's first three requests are refused (503, 503, then an empty 200), as
- *     the old record had it. THE TIMELINE, in simulated time:
- *         0 s        page 1 boots. Every archive at v1; NJ Transit's generation stamped s1.
- *         60-360 s   the backend restarts (every endpoint 503), and from 360 s the eight
- *                    unstamped static endpoints and AirTrain serve v2 (a deploy), as the old
- *                    record's world did. NJ Transit's cold start loads the publication it held.
- *         20 min     NJ Transit's generation is swapped in the running process to v2 (s2): its
- *                    stops renumbered 2026-11-03's way (New York Penn 109 -> 105, Newark Penn
- *                    112 -> 107, 109 handed to North Elizabeth, Hoboken gone), its coordinates
- *                    moved. THE TRAINS POLL FAILS until 40 min, so /api/njt-trains keeps serving
- *                    the rows it decoded under s1: the rows' stamp trails the tables' 20 minutes.
+ *     distinct per archive, table and version) so a coordinate on the map names its table and its
+ *     version; and every route's name ends with its version. Each endpoint's first three requests
+ *     are refused (503, 503, then an empty 200 that names no stamp).
+ *   - THE FIRST WORLD, two pages on one HTTP cache, in simulated time:
+ *         0 s        page 1 boots. Every archive at v1.
+ *         60-360 s   the backend restarts (every endpoint 503) and loads the publications it held;
+ *                    the deploy that restarted it changed AirTrain's file, to its v2.
+ *         20-25 min  each archive's generation is swapped in the running process to v2, a minute
+ *                    apart: NJ Transit's, the subway's, the LIRR's, Metro-North's, PATH's, the
+ *                    ferry's. Each renumbers: NJ Transit's 2026-11-03's way (New York Penn 109 ->
+ *                    105, Newark Penn 112 -> 107, 109 handed to North Elizabeth, Hoboken gone), the
+ *                    others' the same made small (the station the rider follows gets a new id, and
+ *                    its old one is handed to another station, its Annex). Every coordinate moves.
+ *                    EACH POLL FAILS for twenty minutes, so each envelope keeps serving the rows it
+ *                    decoded under v1: the rows' stamps trail the tables'.
  *         30 min     page 2 boots: within the hour of page 1's boot, inside that window.
- *         40 min 5 s the rows move (5 s past the minute, between two of each page's trains polls),
- *                    and each page's open panel asks its board as they move (named as injected
- *                    below): its 409 moves the tables ahead of the trains on screen until the
- *                    page's next trains poll, the correction round's item 33's window.
+ *         40-45 min  each archive's rows move, a minute apart, 5 s past the minute, between two of
+ *                    each page's trains polls; and an open panel asks its board as they move (named
+ *                    as injected below): its 409 moves the tables ahead of the vehicles on screen
+ *                    until the page's next poll, item 33's window.
  *         1 h-13 h   both tabs hidden and offline, then back at 13 h and every hour after.
- *         13 h 30 m  NJ Transit's second swap, to v3 (s3, the same ids, moved again); the rows
- *                    trail it to 13 h 32 m 5 s, where each open panel asks its board again.
+ *         13 h 30 m  the second swaps, to v3 (the same ids, moved again); the rows trail them by two
+ *                    minutes and five seconds.
  *         25 h       the end.
- *     NJ Transit's trains name v2's ids once their rows are v2's (a train heading for 109 heads for
- *     North Elizabeth then), and one more train (named as injected) dwells at New York Penn, 109
- *     under v1 and 105 from v2, so a link carried across tables would name North Elizabeth.
- *     /api/alerts carries one stop alert in the numbering of the generation the server held at its
- *     last alerts fetch, modelled every minute at 30 s past it: New York Penn (109) under v1, North
- *     Elizabeth (109) from v2.
- *   - THE HTTP CACHE BOTH PAGES SHARE, modelled by URL under each response's Cache-Control and
- *     ETag: a max-age answer is reused while fresh; one with a validator is revalidated with
- *     If-None-Match, a 304 reusing the stored body; no-store, and no-cache without a validator,
- *     are never reused; a request with cache "reload" goes to the server.
- *   - THE CLOCK, THE TABS, NAVIGATION AND THE DEFERRAL APIs, as the old record modelled them:
+ *     One more NJ Transit train (named as injected) dwells at New York Penn, 109 under v1 and 105
+ *     from v2, so a link carried across tables would name North Elizabeth. /api/alerts carries one
+ *     stop alert per system, always on the same id, which is another station from v2 on, in the
+ *     numbering of the generation held at the server's last alerts fetch, modelled every minute at
+ *     30 s past it.
+ *   - THE SECOND WORLD (the design's 6.4), page 3 on a cache of its own: Metro-North's archive fails
+ *     at boot, so it is absent from both railroad endpoints and from the railroads' envelope; its
+ *     generation is assigned at t = 360 s and its first rows decoded five seconds later. Nothing
+ *     else moves, and it ends at 15 min.
+ *   - THE HTTP CACHE, modelled by URL under each response's Cache-Control and ETag: a max-age answer
+ *     is reused while fresh; one with a validator is revalidated with If-None-Match, a 304 reusing
+ *     the stored body; no-store, and no-cache without a validator, are never reused; a request with
+ *     cache "reload" goes to the server.
+ *   - THE CLOCK, THE TABS, NAVIGATION AND THE DEFERRAL APIs, as the first record modelled them:
  *     Date, setTimeout, setInterval, requestAnimationFrame (a frame a simulated minute),
  *     requestIdleCallback, queueMicrotask, scheduler.postTask and yield, performance and
  *     postMessage run on one fake clock, each page's timers its own; visibility, focus, page show
@@ -90,40 +94,43 @@
  *     holding it, so "drawn now" is a question this script answers (a layer is drawn when a chain
  *     of groups holding it reaches the map), beside "drawn ever", every tagged latitude handed to
  *     any Leaflet call.
- *   - A RIDER'S BOARD: each page opens its station panel and selects New York Penn (page 1 at
- *     6 min 40 s, after the restart; page 2 two minutes after its boot), closes the panel as the
- *     rider leaves at 1 h, reopens it at 13 h 20 m and closes it at 14 h, so the panel asks for the
- *     board on its own cadence across both swaps and every NJ Transit arrivals request is counted;
- *     and, as the rows move, each open panel's board is asked once more by its own refresh
- *     (fetchPanelArrivals), before the page's next trains poll (item 33's window, above).
+ *   - A RIDER'S BOARD: pages 1 and 2 open their station panel on New York Penn (page 1 at 6 min 40 s,
+ *     after the restart; page 2 two minutes after its boot), close the panel as the rider leaves at
+ *     1 h, reopen it at 13 h 20 m and close it at 14 h, so the panel asks for the board on its own
+ *     cadence across both swaps. As each other archive's rows move page 1's rider is looking at that
+ *     archive's station, and goes back to New York Penn after the last. Page 3's is on Jamaica. As
+ *     the rows move the open board is asked once more by its own refresh (fetchPanelArrivals).
  *
- * WHAT TURNS IT RED: for NJ Transit, a page that does not follow a swap (no request, one without
- * the stamped URL, or more than one per loader per stamp), that lacks a changed coordinate or
- * still draws a replaced one, that keeps a coordinate or an entry for an id the generation lacks,
- * that draws a train's link or glides a train toward a coordinate of a table of another stamp than
- * the rows on screen at any step at which the two differ (item 33), that joins an alert across
- * stamps, that asks a board without ?g= or reads
- * another station's board under a held id, whose panel station stays on its old id, or a second
- * page that draws the old table before its first poll; for the other nine, any request after a
- * loader's first usable answer or any of their v2 drawn (the finding, until Step 4); and, as
- * setup failures, any page error or console warning, a function handed to a guarded stand-in, a
- * tag collision, a stray or unclassified request, a page that stopped polling or navigated, or a
+ * WHAT TURNS IT RED. Each policy above read otherwise. For each of the ten loaders, a page that does
+ * not ask once, at the stamped URL, each time its rows' stamp moves; for each archive, a changed
+ * coordinate not drawn or a replaced one still drawn, an entry for a station its generation lacks, a
+ * board URL without its own archive's stamp, a vehicle wearing a name or a track of another version
+ * than its rows' while the two differ (and, for NJ Transit, a link drawn or a glide to a stop of
+ * another table's), an alert joined across stamps or to a station its publisher did not mean, a board
+ * asked without ?g= or read as another station's, a panel left on an old id, and a second page that
+ * draws a cached table. A page that joined nothing at all: every such count has a control, taken by
+ * the same reading while the stamps agree. In the second world, Metro-North not drawn after the first
+ * poll that names it, or the LIRR disturbed. An AirTrain asked again, or not revalidated at a load.
+ * And, as setup failures, any page error or console warning, a function handed to a guarded stand-in,
+ * a tag collision, a stray or unclassified request, a page that stopped polling or navigated, or a
  * probe that could not read the backend.
  *
- * HERMETIC: no socket (fetch is the stub below; the probe uses httpx's ASGI transport inside the
- * containment), no credential, no wall clock in any measurement, nothing written to the
- * repository. About 10 s.
+ * WHAT IT DOES NOT SHOW: what a system's marks look like between a reload's landing and that system's
+ * next poll (reload.spec.js, R3k), and the server's own alerts wake (item 85; test_alerts_wake.py).
+ *
+ * HERMETIC: no socket (fetch is the stub below; the probe uses httpx's ASGI and mock transports
+ * inside the containment), no credential, no wall clock in any measurement, nothing written to the
+ * repository. About 20 s.
  *
  * RUN IT (from the repository root; PY names the Python with backend/requirements-dev.txt, as
  * run_all.sh's does, else backend/.venv/bin/python, else python3 on PATH):
  *     node docs/reviews/audit-2026-10-12/a06_frontend_static_once.mjs
  * Exits 0 while the record matches the code, 1 when it does not.
  *
- * RECORDED DISPOSITION: PARTLY. NJ Transit's two loaders follow both swaps in an open page, one
- * request per loader per stamp at the stamped URL, replacing their tables whole; a page loaded
- * within the hour revalidates and draws the new table; nothing joins across stamps. The other
- * nine loaders, whose archives no server names a stamp for until Step 4, still take one usable
- * answer and stop: "no stamp named, unchanged by rule".
+ * RECORDED DISPOSITION: FIXED (claude/release2-step4c-stamps). Ten of the eleven loaders follow a
+ * swap of their archive in an open page. AirTrain's is the eleventh, and is what it is on purpose:
+ * its endpoint is stamped, a page load revalidates it, and no live answer names it, since its file is
+ * in the repository and changes only with a deploy.
  */
 
 import vm from "node:vm";
@@ -137,11 +144,17 @@ import { fileURLToPath } from "node:url";
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const FIX = createRequire(import.meta.url)(path.join(REPO, "tests/e2e/fixtures/api.js"));
 
-const BEFORE =
+const BEFORE = [
   "DISPOSITION: VERIFIED  All 11 frontend static loaders retried through 3 refusals, took 1 usable answer each," +
   " then made 0 requests in 25 simulated hours while the backend restarted into a changed, announced publication" +
   " at t = 360 s, the tab came back 13 times and the page polled /api/subways 6001 times; 0 of the changed" +
-  " coordinates reached the map.";
+  " coordinates reached the map. (fa45da7, before Release 2's Step 3)",
+  "DISPOSITION: PARTLY  NJ Transit's 2 loaders followed both swaps of its generation in an open page, 1 request" +
+  " each per stamp at the stamped URL, drawing every changed coordinate and none of a replaced table; a page loaded" +
+  " within the hour revalidated and drew the new table; nothing joined across stamps. The other 9 loaders: no stamp" +
+  " named, unchanged by rule until Step 4. Page 1 polled /api/subways 6001 times and came back 13 times." +
+  " (6224bd2, before Step 4c)",
+];
 
 /* ==== THE BACKEND'S POLICY, read from the real app (see the docstring) ==== */
 const PROBE_SOURCE = String.raw`
@@ -153,87 +166,184 @@ sys.path.insert(0, str(REPO / "docs" / "reviews" / "audit-2026-09-05"))
 import _hermetic
 _hermetic.contain()
 sys.path.insert(0, str(REPO / "backend"))
+sys.path.insert(0, str(REPO / "backend" / "tests"))
 import httpx
 import airtrain_static
+import held_generations
 import main as app_module
 import njt_auth
 import njt_static
 import pollers
+import static_generations
 import static_refresh
-from feeds import AlertsFetch
+from google.transit import gtfs_realtime_pb2
 _hermetic.verify(announce=False)
+app = app_module.app
+A, B = "a1" * 32, "b2" * 32
+FIVE = ["subway", "railroad_LIRR", "railroad_MNR", "path", "ferry"]
+ARCHIVES = FIVE + ["njt"]
+ENDPOINTS = {
+    "/api/subway-routes": ["subway"], "/api/subway-stops": ["subway"],
+    "/api/railroad-routes": ["railroad_LIRR", "railroad_MNR"], "/api/railroad-stops": ["railroad_LIRR", "railroad_MNR"],
+    "/api/path-routes": ["path"], "/api/path-stops": ["path"], "/api/ferry-routes": ["ferry"], "/api/ferry-stops": ["ferry"],
+    "/api/njt-routes": ["njt"], "/api/njt-stops": ["njt"],
+}
+ENVELOPE = {"subway": "/api/subways", "railroad_LIRR": "/api/railroads", "railroad_MNR": "/api/railroads",
+            "path": "/api/path", "ferry": "/api/ferry", "njt": "/api/njt-trains"}
+ALERTS = {"subway": "subway", "LIRR": "railroad_LIRR", "MNR": "railroad_MNR", "ferry": "ferry", "njt": "njt"}
+
+# The six archives' generations, A's: NJ Transit's built from its committed fixture, the others holding one
+# station and one line each (held_generations, the shared setup helper).
 gtfs = REPO / "backend" / "tests" / "fixtures" / "njt_gtfs"
 archive = Path(tempfile.mkdtemp()) / "njt.zip"
 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
     for member in sorted(gtfs.glob("*.txt")):
         zf.writestr(zipfile.ZipInfo(member.name, date_time=(2026, 9, 1, 0, 0, 0)), member.read_bytes())
-gen = njt_static.build_njt_generation(archive, clock=lambda: 1.0)
-gen = replace(gen, identity=replace(gen.identity, content="a1" * 32))
-app = app_module.app
 app.state.static = {}
+one = {"1": {"id": "1", "name": "One", "lat": 40.7, "lon": -73.9}}
+line = [{"id": "L", "name": "Line", "color": "112233", "text_color": "FFFFFF", "shape": [[[40.7, -73.9], [40.8, -73.9]]]}]
+rail = [{"route": "L", "name": "Line", "color": "112233", "text_color": "FFFFFF", "polylines": [[[40.7, -73.9], [40.8, -73.9]]]}]
+held_generations.hold(
+    app.state, **dict.fromkeys(static_generations.GROUPS, "ready"),
+    subway_stops=one, subway_stations=one, subway_routes=[{"route": "1", "polylines": [[[40.7, -73.9], [40.8, -73.9]]]}],
+    railroad_stops={"LIRR": one, "MNR": one}, railroad_routes={"LIRR": rail, "MNR": rail},
+    path_stops=one, path_routes=line, ferry_stops={"1": {**one["1"], "wheelchair": False}}, ferry_routes=line)
+gen = njt_static.build_njt_generation(archive, clock=lambda: 1.0)
 static_refresh.assign_njt(app, gen, now=2.0)
-app.state.njt_rows_generation = app.state.static["njt"]
-entry = app_module._fresh_entry()
-entry.update(data=[], fetched_at=1.0, feed_timestamp=1.0, error=None)
-app.state.feed_cache = {"njt": entry}
-stop_id = next(iter(gen.stops))
-app.state.njt_arrivals = {stop_id: []}
-alerts = app_module._fresh_alerts_entry()
-alerts.update(alerts=[], fetched_at=1.0, health={})
-app.state.alerts_cache = alerts
-if hasattr(airtrain_static, "read_airtrain"):
-    payload, sha = airtrain_static.read_airtrain()
-    app.state.airtrain = payload
-    app.state.airtrain_read = (payload, sha)
-else:
-    app.state.airtrain = airtrain_static.load_airtrain()
+of_a = {a: replace(g, identity=replace(g.identity, content=A)) for a, g in app.state.static.items()}
+of_b = {a: replace(g, identity=replace(g.identity, content=B)) for a, g in of_a.items()}
+
+
+def held(generations):
+    app.state.static = {**app.state.static, **generations}
+
+
+def rows_under(generations):
+    """What each archive's poll records when it stores rows decoded under these generations."""
+    app.state.rows_generations = {a: generations[a] for a in FIVE if a in generations}
+    app.state.njt_rows_generation = generations.get("njt")
+
+
+held(of_a)
+rows_under(of_a)
+app.state.feed_cache = {}
+for key in ("subways", "railroads", "path", "ferry", "njt"):
+    app.state.feed_cache[key] = app_module._fresh_entry()
+    app.state.feed_cache[key].update(data=[], fetched_at=1.0, feed_timestamp=1.0, error=None)
+for name in ("subway_arrivals", "railroad_arrivals", "path_arrivals", "ferry_arrivals", "njt_arrivals"):
+    setattr(app.state, name, {})
+app.state.alerts_cache = app_module._fresh_alerts_entry()
+app.state.alerts_cache.update(alerts=[], fetched_at=1.0, health={})
+payload, sha = airtrain_static.read_airtrain()
+app.state.airtrain, app.state.airtrain_read = payload, (payload, sha)
+njt_stop = next(iter(gen.stops))
+BOARD = {"subway": "/api/subway-arrivals/1", "railroad_LIRR": "/api/railroad-arrivals/LIRR/1",
+         "railroad_MNR": "/api/railroad-arrivals/MNR/1", "path": "/api/path-arrivals/1", "ferry": "/api/ferry-arrivals/1",
+         "njt": "/api/njt-arrivals/" + njt_stop}
+HEX = {"a": A[:16], "b": B[:16]}
+
+
+def g_of(archives, letters):
+    return "-".join(HEX[letter] for _, letter in zip(archives, letters, strict=True))
+
+
+def names(r):
+    """Which generation of each archive the header names, as letters in its own order, or null."""
+    header = r.headers.get("x-static-generations")
+    letters = {v: k for k, v in HEX.items()}
+    return None if header is None else {part.split("=")[0]: letters.get(part.split("=")[1], "?") for part in header.split(", ")}
 
 
 def seen(r):
-    if r is None:
-        return None
     return {"status": r.status_code, "cache_control": r.headers.get("cache-control"),
-            "etag": r.headers.get("etag") is not None,
-            "stamp": r.headers.get("x-static-generations") is not None, "length": len(r.content)}
+            "etag": r.headers.get("etag") is not None, "names": names(r)}
+
+
+feed = gtfs_realtime_pb2.FeedMessage()
+feed.header.gtfs_realtime_version = "2.0"
+EMPTY_FEED = feed.SerializeToString()
+os.environ[njt_auth.USERNAME_VAR] = os.environ[njt_auth.PASSWORD_VAR] = "a06-probe"
+
+
+async def njt_alerts(_url, _form=None, **_more):
+    return EMPTY_FEED
+
+
+njt_auth.njt_post = njt_alerts
+
+
+async def alerts_poll(meanwhile=None):
+    """One real alerts poll over a stubbed transport (nothing is sent). With meanwhile, the bus feed's response is
+    held until every other system's has arrived and meanwhile has run."""
+    out, go_on, arrived = asyncio.Event(), asyncio.Event(), []
+
+    async def answer(request):
+        if meanwhile is not None and "bus" in str(request.url):
+            out.set()
+            await go_on.wait()
+        arrived.append(str(request.url))
+        return httpx.Response(200, content=EMPTY_FEED)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        poll = asyncio.create_task(pollers._refresh_alerts(app, client))
+        if meanwhile is not None:
+            await out.wait()
+            for _ in range(200):
+                await asyncio.sleep(0)
+            assert len(arrived) == 4, arrived
+            meanwhile()
+            go_on.set()
+        await poll
 
 
 async def go():
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://probe",
-                                 headers={"accept-encoding": "identity"}) as c:
-        out = {}
-        for name, path in (("njt", "/api/njt-stops"), ("airtrain", "/api/airtrain")):
+    async with httpx.AsyncClient(transport=transport, base_url="http://probe", headers={"accept-encoding": "identity"}) as c:
+        out = {"static": {}, "alone": {}, "envelope": {}, "board": {}, "alerts_poll": {}, "alerts_arrival": {}}
+
+        async def alerts_named():
+            named = (await c.get("/api/alerts")).json().get("static_generations") or {}
+            return {system: {A[:16]: "a", B[:16]: "b"}.get(named.get(archive)) for system, archive in ALERTS.items()}
+
+        # UNDER A, the rows' and the live generation: the bare URL, the live g, another g, a conditional request.
+        for path, archives in ENDPOINTS.items():
             bare = await c.get(path)
-            named = bare.headers.get("x-static-generations")
-            live = await c.get(path + "?g=" + named.split("=", 1)[1]) if named else None
-            other = await c.get(path + "?g=ffffffffffffffff")
             etag = bare.headers.get("etag")
-            conditional = await c.get(path, headers={"if-none-match": etag}) if etag else None
-            out[name] = {"bare": seen(bare), "live": seen(live), "other": seen(other), "conditional": seen(conditional)}
-        out["envelope_names_rows"] = "static_generations" in (await c.get("/api/njt-trains")).json()
-        out["stale_board_status"] = (await c.get("/api/njt-arrivals/" + stop_id + "?g=ffffffffffffffff")).status_code
-        # ALERTFEED'S STAMP: one successful alerts fetch under A (a stubbed fetch, dummy credentials,
-        # nothing sent), then B promoted: does /api/alerts name the generation held at the fetch, the one
-        # held as it answers, or none? The stub reads the poller's stamp readers where its response
-        # arrives, at once, as the real fetch reads them since item 37.
-        os.environ[njt_auth.USERNAME_VAR] = "a06-probe"
-        os.environ[njt_auth.PASSWORD_VAR] = "a06-probe"
-
-        async def fetched(_client, *, stamp_readers=None):
-            stamps = {system: read() for system, read in (stamp_readers or {}).items()}
-            return AlertsFetch(alerts=[], suppressed=0, failed={}, served_empty=[], stamps=stamps)
-
-        app_module.fetch_service_alerts = fetched
-        await pollers._refresh_alerts(app, None)
-        b = replace(gen, identity=replace(gen.identity, content="b2" * 32))
-        static_refresh.assign_njt(app, b, now=3.0)
-        named = ((await c.get("/api/alerts")).json().get("static_generations") or {}).get("njt")
-        out["alerts_stamp"] = {"a1" * 8: "fetch", "b2" * 8: "answer"}.get(named)
-        out["alerts_name_held"] = out["alerts_stamp"] is not None
-        # THE ROWS' g WHILE THE ROWS TRAIL: the rows decoded under A, B live, A's g asked.
-        rows = await c.get("/api/njt-stops?g=" + "a1" * 8)
-        out["njt"]["rows"] = {**seen(rows), "names": {"njt=" + "a1" * 8: "rows", "njt=" + "b2" * 8: "live"}.get(
-            rows.headers.get("x-static-generations"))}
+            out["static"][path] = {
+                "bare": seen(bare), "live": seen(await c.get(path + "?g=" + g_of(archives, "a" * len(archives)))),
+                "other": seen(await c.get(path + "?g=ffffffffffffffff")),
+                "conditional": (await c.get(path, headers={"if-none-match": etag})).status_code if etag else None}
+        air = await c.get("/api/airtrain")
+        air_etag = air.headers.get("etag")
+        air_named = air.headers.get("x-static-generations")
+        out["static"]["/api/airtrain"] = {
+            "bare": {**seen(air), "names": {"airtrain": "a"} if air_named else None},
+            "conditional": (await c.get("/api/airtrain", headers={"if-none-match": air_etag})).status_code if air_etag else None}
+        # ITEM 36: one alerts poll under A, then B promoted: which does /api/alerts name?
+        await alerts_poll()
+        held(of_b)
+        out["alerts_poll"] = {s: {"a": "fetch", "b": "answer"}.get(v) for s, v in (await alerts_named()).items()}
+        # UNDER B, THE ROWS STILL A'S: the rows' g (item 32), the envelopes, the boards.
+        for path, archives in ENDPOINTS.items():
+            out["static"][path]["rows"] = seen(await c.get(path + "?g=" + g_of(archives, "a" * len(archives))))
+        for archive, path in ENVELOPE.items():
+            named = (await c.get(path)).json().get("static_generations") or {}
+            out["envelope"][archive] = {A[:16]: "a", B[:16]: "b"}.get(named.get(archive))
+        for archive, path in BOARD.items():
+            asked = {"own": HEX["a"], "stale": HEX["b"]}
+            if archive.startswith("railroad"):
+                asked["pair"] = g_of(ENDPOINTS["/api/railroad-stops"], "ab" if archive.endswith("LIRR") else "ba")
+            out["board"][archive] = {how: (await c.get(path + "?g=" + g)).status_code for how, g in asked.items()}
+        # ITEM 37: every stamped system's response arrives under A, B is promoted while the bus's is still out.
+        held(of_a)
+        await alerts_poll(meanwhile=lambda: held(of_b))
+        out["alerts_arrival"] = {s: {"a": "arrival", "b": "gather"}.get(v) for s, v in (await alerts_named()).items()}
+        # ONE RAILROAD ALONE: what its two answers name while Metro-North holds no schedule.
+        app.state.static = {k: v for k, v in of_a.items() if k != "railroad_MNR"}
+        rows_under({k: v for k, v in of_a.items() if k != "railroad_MNR"})
+        for path in ("/api/railroad-routes", "/api/railroad-stops"):
+            r = await c.get(path)
+            out["alone"][path] = {**seen(r), "systems": sorted({row["system"] for row in r.json()})}
         print("PROBE " + json.dumps(out))
 
 
@@ -254,57 +364,93 @@ function readBackendPolicy() {
 const POLICY = readBackendPolicy();
 
 /* ==== THE WORLD ==== */
-const STATIC = {
-  "/api/subway-routes": "subwayRoutes", "/api/subway-stops": "subwayStops", "/api/railroad-routes": "railroadRoutes",
-  "/api/railroad-stops": "railroadStops", "/api/airtrain": "airtrain", "/api/path-routes": "pathRoutes",
-  "/api/path-stops": "pathStops", "/api/ferry-routes": "ferryRoutes", "/api/ferry-stops": "ferryStops",
-  "/api/njt-routes": "njtRoutes", "/api/njt-stops": "njtStops",
+// The six archives a live answer names: the entries' key prefix, the loaders' two endpoints, the feed that carries
+// its rows, its alert system (PATH has none), the station a rider follows, and what its first station's id becomes.
+const ARCHIVES = {
+  njt: { key: "NJT", stops: "/api/njt-stops", routes: "/api/njt-routes", feed: "/api/njt-trains", alerts: "njt", station: "New York Penn Station" },
+  subway: { key: "subway", stops: "/api/subway-stops", routes: "/api/subway-routes", feed: "/api/subways", alerts: "subway", station: "Times Sq-42 St", id: ["127", "128"] },
+  railroad_LIRR: { key: "LIRR", stops: "/api/railroad-stops", routes: "/api/railroad-routes", feed: "/api/railroads", alerts: "LIRR", station: "Jamaica", id: ["12", "13"] },
+  railroad_MNR: { key: "MNR", stops: "/api/railroad-stops", routes: "/api/railroad-routes", feed: "/api/railroads", alerts: "MNR", station: "Grand Central", id: ["1", "2"] },
+  path: { key: "PATH", stops: "/api/path-stops", routes: "/api/path-routes", feed: "/api/path", alerts: null, station: "World Trade Center", id: ["26734", "26735"] },
+  ferry: { key: "ferry", stops: "/api/ferry-stops", routes: "/api/ferry-routes", feed: "/api/ferry", alerts: "ferry", station: "Wall St/Pier 11", id: ["18", "19"] },
 };
-const NJT = ["/api/njt-stops", "/api/njt-routes"];
-const OTHERS = Object.keys(STATIC).filter((u) => !NJT.includes(u));
-const LIVE = {
-  "/api/buses": "buses", "/api/subways": "subways", "/api/railroads": "railroads", "/api/path": "path",
-  "/api/ferry": "ferry", "/api/njt-trains": "njt", "/api/alerts": "alerts",
-};
-const BOARDS = { subway: "subwayArrivals", railroad: "railroadArrivals", path: "pathArrivals", ferry: "ferryArrivals" };
+const NAMES = Object.keys(ARCHIVES);
+const FOUR = NAMES.filter((a) => a !== "njt"); // the subway's, the two railroads', PATH's and the ferry's: Step 4c's
+const AIRTRAIN = "/api/airtrain";
+// Each static endpoint's archives, in the order its header and its `g` name them.
+const STATIC = { [AIRTRAIN]: ["airtrain"] };
+for (const name of NAMES) for (const table of ["stops", "routes"]) (STATIC[ARCHIVES[name][table]] ??= []).push(name);
+const TEN = Object.keys(STATIC).filter((u) => u !== AIRTRAIN);
+const tableOf = (url) => (/-stops$/.test(url) ? "stops" : "routes");
+const FIXTURE = { njt: ["njtStops", "njtRoutes"], subway: ["subwayStops", "subwayRoutes"], railroad_LIRR: ["railroadStops", "railroadRoutes"],
+  railroad_MNR: ["railroadStops", "railroadRoutes"], path: ["pathStops", "pathRoutes"], ferry: ["ferryStops", "ferryRoutes"] };
+const LIVE = { "/api/buses": "buses", "/api/subways": "subways", "/api/railroads": "railroads", "/api/path": "path",
+  "/api/ferry": "ferry", "/api/njt-trains": "njt", "/api/alerts": "alerts" };
+const BOARDS = { subway: "subwayArrivals", railroad: "railroadArrivals", path: "pathArrivals", ferry: "ferryArrivals", njt: "njtArrivals" };
+function boardOf(url) {
+  const m = /^\/api\/(subway|railroad|path|ferry|njt)-arrivals\/(?:(LIRR|MNR)\/)?([^/]+)$/.exec(url);
+  return m && { kind: m[1], archive: m[2] ? `railroad_${m[2]}` : m[1], id: decodeURIComponent(m[3]) };
+}
 const ORIGIN = "http://localhost";
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const [RESTART, BACK] = [60_000, 360_000];
-// The rows move 5 s past the minute, between two of each page's trains polls (every 15 s from its
-// boot), so a board asked as they move is answered 409 before the next trains poll (item 33's window).
-const [SWAP1, ROWS1] = [20 * MIN, 40 * MIN + 5_000];
+// The archives swap a minute apart, in NAMES' order, and each one's rows move 5 s past a minute, between two of each
+// page's trains polls (every 15 s from its boot), so a board asked as they move is answered 409 before the next trains
+// poll (item 33's window).
+const at = (base) => (archive) => base + NAMES.indexOf(archive) * MIN;
+const [SWAP1, ROWS1] = [at(20 * MIN), at(40 * MIN + 5_000)];
 const PAGE2 = 30 * MIN;
-const [SWAP2, ROWS2] = [13 * HOUR + 30 * MIN, 13 * HOUR + 32 * MIN + 5_000];
+const [SWAP2, ROWS2] = [at(13 * HOUR + 30 * MIN), at(13 * HOUR + 32 * MIN + 5_000)];
+const ALL_ROWS1 = ROWS1(NAMES.at(-1));
 const END = 25 * HOUR;
 const FRAME_MS = MIN;
-const STAMP = { 1: "5150aa11c0ffee01", 2: "5150aa22c0ffee02", 3: "5150aa33c0ffee03" };
-const AIR_STAMP = { 1: "a1a1a1a1a1a1a1a1", 2: "a2a2a2a2a2a2a2a2" };
+const STAMP = Object.fromEntries([...NAMES, "airtrain"].map((name, i) =>
+  [name, Object.fromEntries([1, 2, 3].map((v) => [v, `5150aa${v}${v}c0ff${i}${i}0${v}`]))]));
 const HIDE = ["visibilitychange", "blur", "freeze", "pagehide", "offline"];
 const SHOW = ["online", "resume", "pageshow", "visibilitychange", "focus"];
 let now = 0; // fake ms since FROZEN_MS
 
-const heldNjt = (t) => (t < SWAP1 ? 1 : t < SWAP2 ? 2 : 3);
-const rowsNjt = (t) => (t < ROWS1 ? 1 : t < ROWS2 ? 2 : 3);
-const deployed = (t) => (t < BACK ? 1 : 2); // the eight unstamped archives and AirTrain
-const down = (t) => t >= RESTART && t < BACK;
-
-// NJ Transit's three publications. v2 is 2026-11-03's renumbering; v3 moves v2's stations again.
-const NJT_V2_IDS = { 109: "105", 112: "107" };
-const njtStopsAt = (v) => {
-  if (v === 1) return FIX.njtStops();
-  const moved = FIX.njtStops()
-    .filter((s) => NJT_V2_IDS[s.id])
-    .map((s) => ({ ...s, id: NJT_V2_IDS[s.id], lat: s.lat + 0.05 * (v - 1) }));
-  return [...moved, { id: "109", name: "North Elizabeth", lat: 40.695 + 0.05 * (v - 1), lon: -74.2155, routes: ["9"] }];
+// THE FIRST WORLD: every archive's generation swapped twice in the running process, its rows trailing each swap; a
+// restart that reloads the same publications; and a deploy, with that restart, that changes AirTrain's file.
+const FIRST = {
+  board: "njt", cache: new Map(), count: new Map(),
+  held: (a) => (a === "airtrain" ? (now < BACK ? 1 : 2) : now < SWAP1(a) ? 1 : now < SWAP2(a) ? 2 : 3),
+  rows: (a) => (now < ROWS1(a) ? 1 : now < ROWS2(a) ? 2 : 3),
+  heldAt: (a, t) => (t < SWAP1(a) ? 1 : t < SWAP2(a) ? 2 : 3),
+  down: () => now >= RESTART && now < BACK,
 };
-const njtRoutesAt = (v) => mapLats(FIX.njtRoutes(), (lat) => lat + 0.05 * (v - 1));
-const njtVersions = { "/api/njt-stops": njtStopsAt, "/api/njt-routes": njtRoutesAt };
+// THE SECOND WORLD (the design's 6.4): Metro-North's archive fails at boot and loads at t = 360 s; nothing else moves.
+const [ASSIGNED, DECODED, WORLD2_END] = [360_000, 365_000, 15 * MIN];
+const absent = (from) => (a) => (a === "railroad_MNR" && now < from ? null : 1);
+const SECOND = {
+  board: "railroad_LIRR", cache: new Map(), count: new Map(),
+  held: absent(ASSIGNED), rows: absent(DECODED), heldAt: () => 1, down: () => false,
+};
+
+// EACH ARCHIVE'S THREE PUBLICATIONS. NJ Transit's v2 is 2026-11-03's renumbering; the others' v2 is that shape made
+// small: the station the rider follows gets a new id, and its old id is handed to another, its Annex. v3 keeps v2's ids.
+// Every version's coordinates move, and every route's name says which version it is of.
+const NJT_V2_IDS = { 109: "105", 112: "107" };
+function stopsAt(archive, v) {
+  const rows = FIX[FIXTURE[archive][0]]().filter((s) => !s.system || `railroad_${s.system}` === archive);
+  const shift = (s) => ({ ...s, lat: s.lat + 0.05 * (v - 1) });
+  if (v === 1) return rows;
+  if (archive === "njt") {
+    const moved = rows.filter((s) => NJT_V2_IDS[s.id]).map((s) => shift({ ...s, id: NJT_V2_IDS[s.id] }));
+    return [...moved, shift({ id: "109", name: "North Elizabeth", lat: 40.695, lon: -74.2155, routes: ["9"] })];
+  }
+  const { id: [was, is], station } = ARCHIVES[archive];
+  const theirs = rows.find((s) => s.id === was);
+  return [...rows.map((s) => shift(s.id === was ? { ...s, id: is } : s)), shift({ ...theirs, name: `${station} Annex`, lat: theirs.lat + 0.02 })];
+}
+const routesAt = (archive, v) => mapLats(FIX[FIXTURE[archive][1]]().filter((r) => !r.system || `railroad_${r.system}` === archive), (lat) => lat + 0.05 * (v - 1))
+  .map((r) => (r.name == null ? r : { ...r, name: `${r.name} v${v}` }));
 
 /* ==== OBSERVATION: tagged latitudes ==== */
-const tags = new Map(); // tagged latitude -> "endpoint vN"
+const tags = new Map(); // tagged latitude -> "archive table vN"
 const collisions = [];
-const drawnEver = new Map(); // "endpoint vN" -> latitudes handed to Leaflet
+const drawnEver = new Map(); // "archive table vN" -> latitudes handed to Leaflet
 function isPair(v) {
   return Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number");
 }
@@ -313,22 +459,21 @@ function mapLats(v, f) {
     : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) =>
       [k, k === "lat" && typeof x === "number" ? f(x) : mapLats(x, f)])) : v;
 }
-const added = (e) => ({ ...e, ...(e.id != null && { id: `${e.id}-a06` }), ...(e.route != null && { route: `${e.route}-a06` }) });
-const grow = (pub) => (Array.isArray(pub) ? [...pub, ...pub.map(added)]
-  : Object.fromEntries(Object.entries(pub).map(([k, v]) => [k, Array.isArray(v) ? grow(v) : v])));
 const PUB = {};
-Object.keys(STATIC).forEach((url, i) => {
-  for (const version of NJT.includes(url) ? [1, 2, 3] : [1, 2]) {
-    const raw = NJT.includes(url) ? njtVersions[url](version)
-      : version === 1 ? FIX[STATIC[url]]() : mapLats(grow(FIX[STATIC[url]]()), (lat) => lat + 0.05);
-    PUB[`${url} v${version}`] = mapLats(raw, (lat) => {
-      const tagged = lat + (3 * i + version) * 1e-8;
-      if (tags.has(tagged) && tags.get(tagged) !== `${url} v${version}`) collisions.push(tagged);
-      tags.set(tagged, `${url} v${version}`);
-      return tagged;
-    });
-  }
-});
+const publish = (label, i, raw) => {
+  PUB[label] = mapLats(raw, (lat) => {
+    const tagged = lat + i * 1e-8;
+    if (tags.has(tagged) && tags.get(tagged) !== label) collisions.push(tagged);
+    tags.set(tagged, label);
+    return tagged;
+  });
+};
+let nth = 0;
+for (const name of NAMES) for (const v of [1, 2, 3]) {
+  publish(`${name} stops v${v}`, ++nth, stopsAt(name, v));
+  publish(`${name} routes v${v}`, ++nth, routesAt(name, v));
+}
+for (const v of [1, 2]) publish(`airtrain all v${v}`, ++nth, mapLats(FIX.airtrain(), (lat) => lat + 0.05 * (v - 1)));
 const tagsOf = (label) => [...tags].filter(([, l]) => l === label).map(([lat]) => lat);
 function watch(v, depth = 0) {
   if (typeof v === "number" && tags.has(v)) drawnEver.set(tags.get(v), (drawnEver.get(tags.get(v)) ?? 0) + 1);
@@ -340,112 +485,129 @@ const bodyHash = (body) => crypto.createHash("sha256").update(JSON.stringify(bod
 const restamp = (v) => (Array.isArray(v) ? v.map(restamp) : !v || typeof v !== "object" ? v
   : Object.fromEntries(Object.entries(v).map(([k, x]) => [k,
     typeof x === "number" && /(_at|_time|timestamp)$/.test(k) ? x + Math.floor(now / 1000) : restamp(x)])));
-const NJT_STOP_ALERT = (v) => ({
-  id: v === 1 ? "njt-stop-penn" : "njt-stop-north-elizabeth", system: "njt",
-  header: v === 1 ? "New York Penn Station platforms closed" : "North Elizabeth platforms closed",
-  description: null, effect: "NO_SERVICE", cause: "MAINTENANCE", routes: [], stops: ["109"],
+// One stop alert per system, always on the same id: the followed station's under v1, and from v2 the station that id
+// was handed to. Its header names the station its publisher means.
+const OLD_ID = (archive) => (archive === "njt" ? "109" : ARCHIVES[archive].id[0]);
+const MEANT = (archive, v) => stopsAt(archive, v).find((s) => s.id === OLD_ID(archive)).name;
+const STOP_ALERT = (archive, v) => ({
+  id: `${archive}-stop-v${Math.min(v, 2)}`, system: ARCHIVES[archive].alerts, header: `${MEANT(archive, v)} platforms closed`,
+  description: null, effect: "NO_SERVICE", cause: "MAINTENANCE", routes: [], stops: [OLD_ID(archive)],
   starts_at: FIX.FROZEN_S - 600, ends_at: null,
 });
-const ALERT_HEADERS = [NJT_STOP_ALERT(1).header, NJT_STOP_ALERT(2).header];
-const staticCount = new Map(); // endpoint -> requests that reached the server (its first three are refused)
-function serverAnswer(url, ifNoneMatch) {
-  const u = url.split("?")[0];
-  const g = new URLSearchParams(url.split("?")[1] ?? "").getAll("g");
-  if (STATIC[u]) {
-    const n = staticCount.get(u) ?? 0;
-    staticCount.set(u, n + 1);
-    if (down(now) || n < 2) return { status: 503, body: { detail: "warming" }, head: {}, refused: true };
-    if (n === 2) return { status: 200, body: [], head: { "cache-control": "no-cache" }, refused: true };
-    const live = NJT.includes(u) ? heldNjt(now) : deployed(now);
-    const archive = NJT.includes(u) ? "njt" : u === "/api/airtrain" ? "airtrain" : null;
-    if (!archive) return { status: 200, body: structuredClone(PUB[`${u} v${live}`]), head: { "cache-control": "public, max-age=3600" }, version: live };
-    const policy = POLICY[archive];
-    // ITEM 32, WHERE THE PROBE READ IT: the `g` of the generation the rows were decoded under, while
-    // that is not the live one, answered with the rows' generation under its own stamp.
-    const rows = archive === "njt" ? rowsNjt(now) : null;
-    const rowsG = policy.rows && policy.rows.names === "rows" && rows !== live && g.length === 1 && g[0] === STAMP[rows];
-    const version = rowsG ? rows : live;
-    const body = structuredClone(PUB[`${u} v${version}`]);
-    const stamp = archive === "njt" ? STAMP[version] : AIR_STAMP[version];
-    const kind = rowsG ? "rows" : !g.length ? "bare" : g.length === 1 && g[0] === stamp ? "live" : "other";
-    const rule = policy[kind] ?? policy.bare;
-    const etag = rule.etag ? `"${stamp}.${bodyHash(body)}"` : null;
-    const head = { "cache-control": rule.cache_control, ...(etag && { etag }),
-      ...(rule.stamp && { "x-static-generations": `${archive}=${stamp}` }) };
-    const matches = etag && ifNoneMatch && ifNoneMatch.split(",").some((t) => t.trim().replace(/^W\//, "") === etag);
-    if (matches && policy.conditional && policy.conditional.status === 304) return { status: 304, body: null, head, version };
-    return { status: 200, body, head, version };
-  }
-  if (down(now) && (LIVE[u] || /-arrivals\//.test(u))) return { status: 503, body: { detail: "warming" }, head: {} };
-  if (u === "/api/njt-trains") {
-    const rows = rowsNjt(now);
-    const body = restamp(FIX.njt());
-    // Hoboken is gone from v2 on: its dwelling train is at Newark Penn, 107, instead. The train
-    // heading for 109 heads for North Elizabeth under v2, which is what 109 names then.
-    if (rows > 1) for (const t of body.trains) if (t.stop_id === "12") t.stop_id = "107";
-    // A train dwelling at New York Penn (named as injected), at the id its rows' generation gives it:
-    // 109 under v1, which v2 hands to North Elizabeth, and 105 from v2. Its link is item 33's case.
-    body.trains.push({ ...body.trains.find((t) => t.id === "NJ_6633"), id: "NJ_A06", trip_id: "NJ_A06", train_num: "A06",
-      route_id: "9", headsign: "Trenton", stop_id: rows > 1 ? "105" : "109", stop_name: "New York Penn Station",
-      latitude: 40.750568, longitude: -73.993519 });
-    if (POLICY.envelope_names_rows) body.static_generations = { njt: STAMP[rows] };
-    return { status: 200, body, head: { "cache-control": "no-store" }, rows };
-  }
+const ALERTED = NAMES.filter((a) => ARCHIVES[a].alerts);
+const gOf = (archives, version) => archives.map((a) => STAMP[a][version(a)]).join("-");
+function staticAnswer(world, url, ifNoneMatch) {
+  const [u, query] = url.split("?");
+  const g = new URLSearchParams(query ?? "").getAll("g");
+  const n = world.count.get(u) ?? 0;
+  world.count.set(u, n + 1);
+  if (world.down() || n < 2) return { status: 503, body: { detail: "warming" }, head: {}, refused: true };
+  if (n === 2) return { status: 200, body: [], head: { "cache-control": "no-cache" }, refused: true };
+  const policy = POLICY.static[u];
+  const archives = STATIC[u].filter((a) => world.held(a) != null);
+  const live = (a) => world.held(a);
+  const rows = (a) => (u === AIRTRAIN ? live(a) : world.rows(a) ?? live(a));
+  // ITEMS 32 AND 80, WHERE THE PROBE READ THEM: the `g` of the generations the rows were decoded under, system by
+  // system, while they are not the live ones, answered with theirs under their own stamps.
+  const named = (letter) => !!policy.rows?.names && Object.values(policy.rows.names).every((v) => v === letter);
+  const kind = !g.length ? "bare" : g.length === 1 && g[0] === gOf(archives, live) ? "live"
+    : g.length === 1 && g[0] === gOf(archives, rows) && named("a") ? "rows" : "other";
+  const version = kind === "rows" ? rows : live;
+  const body = structuredClone(u === AIRTRAIN ? PUB[`airtrain all v${live("airtrain")}`]
+    : archives.flatMap((a) => PUB[`${a} ${tableOf(u)} v${version(a)}`]));
+  const rule = policy[kind] ?? policy.bare;
+  const etag = rule.etag ? `"${gOf(archives, version)}.${bodyHash(body)}"` : null;
+  const head = { "cache-control": rule.cache_control, ...(etag && { etag }),
+    ...(rule.names && { "x-static-generations": archives.map((a) => `${a}=${STAMP[a][version(a)]}`).join(", ") }) };
+  const versions = Object.fromEntries(archives.map((a) => [a, version(a)]));
+  const matches = etag && ifNoneMatch && ifNoneMatch.split(",").some((t) => t.trim().replace(/^W\//, "") === etag);
+  if (matches && policy.conditional === 304) return { status: 304, body: null, head, versions };
+  return { status: 200, body, head, versions };
+}
+// The generation an envelope or a board names for its rows, where the probe read that it does.
+const stampsOf = (world, archives) => {
+  const out = Object.fromEntries(archives.filter((a) => POLICY.envelope[a] && world.rows(a) != null).map((a) =>
+    [a, STAMP[a][POLICY.envelope[a] === "a" ? world.rows(a) : world.held(a)]]));
+  return Object.keys(out).length ? { static_generations: out } : {};
+};
+function serverAnswer(world, url, ifNoneMatch) {
+  const [u, query] = url.split("?");
+  if (STATIC[u]) return staticAnswer(world, url, ifNoneMatch);
+  const live = { "cache-control": "no-store" };
+  if (world.down() && (LIVE[u] || boardOf(u))) return { status: 503, body: { detail: "warming" }, head: {} };
   if (u === "/api/alerts") {
-    // THE SERVER'S ALERTS POLL, every minute at 30 s past it: the alerts it serves are its last
-    // fetch's, numbered as the generation it held then. AlertFeed names that generation where the
-    // probe read item 36's rule, and the one held as it answers where it read item 22's.
+    // THE SERVER'S ALERTS POLL, every minute at 30 s past it: the alerts it serves are its last fetch's, numbered as
+    // the generation it held then. AlertFeed names that generation where the probe read item 36's rule, and the one
+    // held as it answers where it did not. (An assignment starts a fetch at once since Step 4c, item 85, which is the
+    // server's own business and narrows the window this world keeps open.)
     const fetchedAt = Math.floor((now - 30_000) / MIN) * MIN + 30_000;
-    const held = POLICY.alerts_stamp === "answer" ? heldNjt(now) : heldNjt(fetchedAt);
-    const body = { ...restamp(FIX.alerts()), alerts: [NJT_STOP_ALERT(heldNjt(fetchedAt))] };
-    if (POLICY.alerts_stamp) body.static_generations = { njt: STAMP[held] };
-    return { status: 200, body, head: { "cache-control": "no-store" }, held };
+    const held = {}, stamps = {};
+    const alerts = ALERTED.filter((a) => world.held(a) != null).map((a) => {
+      held[a] = world.heldAt(a, fetchedAt);
+      const policy = POLICY.alerts_poll[ARCHIVES[a].alerts];
+      if (policy) stamps[a] = STAMP[a][policy === "fetch" ? held[a] : world.held(a)];
+      return STOP_ALERT(a, held[a]);
+    });
+    return { status: 200, body: { ...restamp(FIX.alerts()), alerts, ...(Object.keys(stamps).length && { static_generations: stamps }) }, head: live, held };
   }
-  if (u.startsWith("/api/njt-arrivals/")) {
-    const rows = rowsNjt(now);
-    const id = decodeURIComponent(u.split("/").pop());
-    const stops = Object.fromEntries(njtStopsAt(rows).map((s) => [s.id, s]));
-    if (POLICY.stale_board_status === 409 && g.length && (g.length !== 1 || g[0] !== STAMP[rows])) {
-      return { status: 409, body: { detail: "stale" }, head: { "cache-control": "no-store", "x-static-generations": `njt=${STAMP[rows]}` }, rows };
+  const board = boardOf(u);
+  if (board) {
+    const g = new URLSearchParams(query ?? "").getAll("g");
+    const rows = world.rows(board.archive) ?? world.held(board.archive);
+    const own = STAMP[board.archive][rows];
+    if (POLICY.board[board.archive].stale === 409 && g.length && (g.length !== 1 || g[0] !== own)) {
+      return { status: 409, body: { detail: "stale" }, head: { ...live, "x-static-generations": `${board.archive}=${own}` }, rows };
     }
-    if (!stops[id]) return { status: 404, body: { detail: `Unknown NJ Transit stop ${id}.` }, head: {}, rows };
-    const body = { ...restamp(FIX.njtArrivals()), stop_id: id, stop_name: stops[id].name,
-      ...(POLICY.envelope_names_rows && { static_generations: { njt: STAMP[rows] } }) };
-    return { status: 200, body, head: { "cache-control": "no-store" }, rows };
+    const stop = stopsAt(board.archive, rows).find((s) => s.id === board.id);
+    if (!stop) return { status: 404, body: { detail: `Unknown stop ${board.id}.` }, head: {}, rows };
+    const body = { ...restamp(FIX[BOARDS[board.kind]]()), stop_id: board.id, stop_name: stop.name, ...stampsOf(world, [board.archive]) };
+    if (board.kind === "subway") body.station_id = board.id;
+    return { status: 200, body, head: live, rows, named: stop.name };
   }
-  const board = /^\/api\/(subway|railroad|path|ferry)-arrivals\//.exec(u);
-  if (board) return { status: 200, body: restamp(FIX[BOARDS[board[1]]]()), head: { "cache-control": "no-store" } };
-  if (LIVE[u]) return { status: 200, body: restamp(FIX[LIVE[u]]()), head: { "cache-control": "no-store" } };
-  return null;
+  if (!LIVE[u]) return null;
+  const archives = NAMES.filter((a) => ARCHIVES[a].feed === u);
+  const rows = Object.fromEntries(archives.map((a) => [a, world.rows(a)]));
+  const body = { ...restamp(FIX[LIVE[u]]()), ...stampsOf(world, archives) };
+  if (u === "/api/railroads") body.data = body.data.filter((t) => rows[`railroad_${t.system}`] != null);
+  if (u === "/api/njt-trains") {
+    // Hoboken is gone from v2 on: its dwelling train is at Newark Penn, 107, instead. The train heading for 109 heads
+    // for North Elizabeth under v2, which is what 109 names then.
+    if (rows.njt > 1) for (const t of body.trains) if (t.stop_id === "12") t.stop_id = "107";
+    // A train dwelling at New York Penn (named as injected), at the id its rows' generation gives it: 109 under v1,
+    // which v2 hands to North Elizabeth, and 105 from v2. Its link is item 33's case.
+    body.trains.push({ ...body.trains.find((t) => t.id === "NJ_6633"), id: "NJ_A06", trip_id: "NJ_A06", train_num: "A06",
+      route_id: "9", headsign: "Trenton", stop_id: rows.njt > 1 ? "105" : "109", stop_name: "New York Penn Station",
+      latitude: 40.750568, longitude: -73.993519 });
+  }
+  return { status: 200, body, head: live, rows };
 }
 
-/* ==== THE HTTP CACHE BOTH PAGES SHARE ==== */
-const httpCache = new Map(); // url -> { body, head, storedAt, maxAge, etag }
+/* ==== THE HTTP CACHE A WORLD'S PAGES SHARE ==== */
 const cacheStats = { hits: 0, revalidated: 0, notModified: 0 };
 function storeable(answer) {
   const cc = answer.head["cache-control"] ?? "";
   if (answer.status !== 200 || /no-store/.test(cc)) return null;
   const maxAge = /no-cache/.test(cc) ? 0 : Number((/max-age=(\d+)/.exec(cc) ?? [])[1] ?? 0);
   if (!maxAge && !answer.head.etag) return null;
-  return { body: answer.body, head: answer.head, storedAt: now, maxAge, etag: answer.head.etag ?? null, version: answer.version };
+  return { body: answer.body, head: answer.head, storedAt: now, maxAge, etag: answer.head.etag ?? null, versions: answer.versions };
 }
-function viaCache(url, init) {
-  const stored = init.cache === "reload" ? null : httpCache.get(url);
+function viaCache(world, url, init) {
+  const stored = init.cache === "reload" ? null : world.cache.get(url);
   if (stored && stored.maxAge > 0 && now - stored.storedAt < stored.maxAge * 1000) {
     cacheStats.hits += 1;
     return { ...stored, status: 200, fromCache: true };
   }
-  const answer = serverAnswer(url, stored?.etag ?? null);
+  const answer = serverAnswer(world, url, stored?.etag ?? null);
   if (!answer) return null;
   if (stored?.etag) cacheStats.revalidated += 1;
   if (answer.status === 304 && stored) {
     cacheStats.notModified += 1;
     const refreshed = { ...stored, head: { ...stored.head, ...answer.head }, storedAt: now };
-    httpCache.set(url, refreshed);
-    return { ...refreshed, status: 200, server: true };
+    world.cache.set(url, refreshed);
+    return { ...refreshed, status: 200, server: true, notModified: true };
   }
   const keep = storeable(answer);
-  if (keep) httpCache.set(url, keep);
+  if (keep) world.cache.set(url, keep);
   return { ...answer, server: true };
 }
 
@@ -544,8 +706,8 @@ const refreshS = Number(/content=["']?\s*(\d+)/i.exec(metaRefresh ?? "")?.[1] ??
 const strays = [];
 const pages = [];
 
-function makePage(name, selectAfterMs) {
-  const page = { name, gen: 0, boots: 0, requests: [], navigations: [], listeners: [], visible: true, calls: 0,
+function makePage(name, world, selectAfterMs) {
+  const page = { name, world, gen: 0, boots: 0, requests: [], taken: new Map(), navigations: [], listeners: [], visible: true, calls: 0,
     frames: 0, loaded: [], unmodelled: new Map(), selectAfterMs };
   page.guarded = (label) => page.unmodelled.get(label) ?? page.unmodelled.set(label, standIn((args) =>
     args.some((a) => typeof a === "function") && handed.push(`${name}: ${label} at ${now / 1000} s`))).get(label);
@@ -581,17 +743,19 @@ function boot(page) {
     const url = String(input?.url ?? input).replace(ORIGIN, "");
     if (!url.startsWith("/api/")) { strays.push(url); return Promise.reject(new TypeError(`refused: ${url}`)); }
     const record = { t: now, url, path: url.split("?")[0] };
-    // The name the page holds for an NJ Transit id at the moment it asks for that id's board.
-    if (record.path.startsWith("/api/njt-arrivals/")) {
-      const key = `NJT|${decodeURIComponent(record.path.split("/").pop())}`;
-      record.held = inPage(page, `(stationRegistry.find((e) => e.key === ${JSON.stringify(key)}) || {}).name`);
+    // The name the page holds for a station's id at the moment it asks for that id's board.
+    const board = boardOf(record.path);
+    if (board) {
+      record.board = board.archive;
+      record.held = inPage(page, `(stationRegistry.find((e) => e.key === ${JSON.stringify(`${ARCHIVES[board.archive].key}|${board.id}`)}) || {}).name`);
     }
     page.requests.push(record);
-    const answer = viaCache(url, init);
+    const answer = viaCache(page.world, url, init);
     if (!answer) { record.answer = "unclassified"; return new Promise(() => {}); }
     Object.assign(record, { status: answer.status, fromCache: !!answer.fromCache, server: !!answer.server,
-      refused: !!answer.refused || answer.status === 503, version: answer.version, rows: answer.rows,
-      held_v: answer.held, named: answer.body && answer.body.stop_name });
+      refused: !!answer.refused || answer.status === 503, versions: answer.versions, rows: answer.rows,
+      held_v: answer.held, notModified: !!answer.notModified, named: answer.body && answer.body.stop_name });
+    if (record.status === 200 && !record.refused) page.taken.set(record.path, record);
     const head = { date: new Date(FIX.FROZEN_MS + now).toUTCString(), ...answer.head };
     const headers = { get: (name) => head[String(name).toLowerCase()] ?? null };
     const body = answer.body;
@@ -626,14 +790,18 @@ function boot(page) {
     catch (err) { note(`${page.name} load ${rel}: ${err && err.message}`); break; }
     page.loaded.push(rel);
   }
-  // A RIDER'S BOARD (named as injected): the panel open and New York Penn selected, so the panel
-  // asks for its board on its own cadence.
+  // A RIDER'S BOARD (named as injected): the panel open and one station selected, so the panel asks for
+  // its board on its own cadence.
   timeout(() => {
     inPage(page, "stationsPanel.hidden = false;");
-    const key = inPage(page, `(stationRegistry.find((e) => e.kind === "njt" && e.name === "New York Penn Station") || {}).key`);
-    if (key) inPage(page, `selectStation(${JSON.stringify(key)})`);
-    page.selected = key ?? null;
+    select(page, page.world.board);
   }, page.selectAfterMs);
+}
+// The rider picks an archive's own station from the panel, by its name, whatever id the table gives it.
+function select(page, archive) {
+  const { key, station } = ARCHIVES[archive];
+  const found = inPage(page, `(stationRegistry.find((e) => e.key.startsWith(${JSON.stringify(`${key}|`)}) && e.name === ${JSON.stringify(station)}) || {}).key`);
+  if (found) inPage(page, `selectStation(${JSON.stringify(found)})`);
 }
 
 function dispatch(page, types, detail = {}) {
@@ -650,56 +818,91 @@ function dispatch(page, types, detail = {}) {
 }
 
 /* ==== MEASURED AS THE WORLD RUNS ==== */
-// The version of the NJ Transit stations table a page holds, read off its registry's tagged latitudes.
-function njtTable(page) {
-  const lats = inPage(page, `stationRegistry.filter((e) => e.kind === "njt").map((e) => e.lat)`);
-  const versions = new Set(lats.map((lat) => tags.get(lat)).filter(Boolean).map((l) => Number(l.split(" v")[1])));
-  return versions.size === 1 ? [...versions][0] : versions.size ? "mixed" : null;
+const versionOf = (label) => Number(String(label ?? "").split(" v")[1]) || null;
+// The version of each archive's stations table a page holds, read off its registry's tagged latitudes.
+function stopsTables(page) {
+  const out = {};
+  for (const [key, lat] of inPage(page, "stationRegistry.map((e) => [e.key, e.lat])")) {
+    const archive = NAMES.find((a) => key.startsWith(`${ARCHIVES[a].key}|`));
+    if (archive && tags.has(lat)) (out[archive] ??= new Set()).add(versionOf(tags.get(lat)));
+  }
+  return Object.fromEntries(Object.entries(out).map(([a, versions]) => [a, versions.size === 1 ? [...versions][0] : "mixed"]));
 }
-const tally = { alertsAcross: 0, mixed: 0, samples: 0, stepsAcross: 0, linksAcross: 0, glidesJoinedAcross: 0,
-  linksAgreed: 0, glidesAgreed: 0 };
-// ITEM 33: the links the page draws for its NJ Transit trains (njt.js's popup composes exactly this,
-// njtAtItsStation then crossLinkHtml), and the version of the table each glide's target came from.
+const lastTaken = (page, path) => page.taken.get(path); // the last usable answer the page was given from an endpoint
+const perArchive = () => ({ across: 0, joinedAcross: 0, joinedAgreed: 0, joinedWrong: 0, alertSteps: 0, alertsAcross: 0, alertsAgreed: 0, misplaced: 0 });
+const tally = { samples: 0, mixed: 0, links: { across: 0, agreed: 0 }, glides: { across: 0, agreed: 0 },
+  of: Object.fromEntries(NAMES.map((a) => [a, perArchive()])) };
+// WHAT A VEHICLE TAKES FROM ITS ROUTES TABLE (ruling 24; item 33), asked of the page's own functions: its route's name,
+// which carries its table's version, and, for the subway, whose route id is its name, the track it glides along, whose
+// latitudes do. (A track is cut when a row is applied and kept until the next, so across a swap it is the rows' own.)
+const JOINS = `(() => {
+  const at = correctedNow();
+  return {
+    subway: [...trains.values()].map((r) => (r.latest._route ? r.latest._route.points[0] : "")),
+    railroad_LIRR: [...railroads.values()].filter((r) => r.latest.system === "LIRR").map((r) => railroadMarkerName(r.latest, at)),
+    railroad_MNR: [...railroads.values()].filter((r) => r.latest.system === "MNR").map((r) => railroadMarkerName(r.latest, at)),
+    path: [...pathTrainRecords.values()].map((r) => pathMarkerName(r.latest, at)),
+    ferry: [...ferryBoatRecords.values()].map((r) => ferryMarkerName(r.latest)),
+    njt: [...njtTrainRecords.values()].map((r) => njtMarkerName(r.latest, at)),
+  };
+})()`;
+// ITEM 33 FOR NJ TRANSIT'S STOPS: the links the page draws for its trains (njt.js's popup composes exactly this), and
+// the version of the table each glide's target came from.
 const LINKS = "[...njtTrainRecords.values()].filter((r) => njtAtItsStation(r.latest) && crossLinkHtml(`NJT|${r.latest.stop_id}`)).length";
 const GLIDE_LATS = "[...njtTrainRecords.values()].filter((r) => r.glide).map((r) => r.glide.latitude)";
 function sample(page) {
-  if (!page.gen || page.loaded.length !== scripts.length) return;
+  if (!page.live || page.loaded.length !== scripts.length) return;
   // Only after a timer that asked something: a countdown tick changes no table and no row.
   if (page.sampledAt === page.requests.length) return;
   page.sampledAt = page.requests.length;
   tally.samples += 1;
-  const table = njtTable(page);
-  if (table === "mixed") tally.mixed += 1;
-  if (table == null) return;
-  // The generation the last trains answer the page took was decoded under, against the table it holds.
-  const trains = page.requests.findLast((r) => r.path === "/api/njt-trains" && r.status === 200);
-  // ITEM 33, AT EVERY STEP AT WHICH THE TABLE'S STAMP DIFFERS FROM THE STAMP OF THE ENVELOPE THAT
-  // SUPPLIED THE TRAINS ON SCREEN: the links drawn, and the glides joined to the table of another
-  // stamp than their rows' (a glide's target latitude names its table's version). Counted while
-  // the two agree as well, so a page that drew nothing at all would not pass for one that withheld.
-  if (trains) {
-    const links = inPage(page, LINKS);
-    const joined = inPage(page, GLIDE_LATS).filter((lat) => Number(String(tags.get(lat) ?? "").split(" v")[1]) !== trains.rows).length;
-    const glides = inPage(page, GLIDE_LATS).length;
-    if (trains.rows !== table) {
-      tally.stepsAcross += 1;
-      tally.linksAcross += links;
-      tally.glidesJoinedAcross += joined;
-    } else {
-      tally.linksAgreed += links;
-      tally.glidesAgreed += glides;
+  const stops = stopsTables(page);
+  tally.mixed += Object.values(stops).filter((v) => v === "mixed").length;
+  // For each archive: the generation of the last vehicles answer the page took, against the tables it holds. While they
+  // differ every step is read; while they agree, one in ten, so that a page that joined nothing at all would not pass.
+  const rows = Object.fromEntries(NAMES.map((a) => [a, lastTaken(page, ARCHIVES[a].feed)?.rows?.[a] ?? null]));
+  const routes = Object.fromEntries(NAMES.map((a) => [a, lastTaken(page, ARCHIVES[a].routes)?.versions?.[a] ?? null]));
+  const alerts = lastTaken(page, "/api/alerts");
+  const tenth = tally.samples % 10 === 0;
+  if (tenth || NAMES.some((a) => rows[a] && ((routes[a] && rows[a] !== routes[a]) || (stops[a] && rows[a] !== stops[a])))) {
+    const joins = inPage(page, JOINS);
+    for (const a of NAMES) {
+      if (!rows[a] || !routes[a]) continue;
+      const joined = joins[a].map((x) => (typeof x === "string" ? Number(/ v([123])\b/.exec(x)?.[1]) || null
+        : versionOf(tags.get(Object.values(x).find((n) => tags.has(n)))))).filter(Boolean);
+      if (rows[a] !== routes[a]) {
+        tally.of[a].across += 1;
+        tally.of[a].joinedAcross += joined.filter((v) => v !== rows[a]).length;
+      } else {
+        tally.of[a].joinedAgreed += joined.length;
+        tally.of[a].joinedWrong += joined.filter((v) => v !== rows[a]).length;
+      }
+    }
+    if (rows.njt && stops.njt) {
+      const how = rows.njt !== stops.njt ? "across" : "agreed";
+      const lats = inPage(page, GLIDE_LATS);
+      tally.links[how] += inPage(page, LINKS);
+      tally.glides[how] += how === "across" ? lats.filter((lat) => versionOf(tags.get(lat)) !== rows.njt).length : lats.length;
     }
   }
-  // AN NJ TRANSIT ALERT JOINED TO A STATION WHILE THE PAGE'S TABLE AND ALERTFEED'S DIFFERED: the
-  // generation the last alerts answer the page took was the server's, against the page's table.
-  const alerts = page.requests.findLast((r) => r.path === "/api/alerts" && r.status === 200);
-  if (alerts && alerts.held_v !== table) {
-    const blocks = inPage(page, `stationRegistry.filter((e) => e.kind === "njt").map((e) => stationAlertsBlock("njt", e, null)).join("")`);
-    tally.alertsAcross += ALERT_HEADERS.filter((h) => blocks.includes(h)).length;
+  // AN ALERT JOINED TO A STATION WHILE THE PAGE'S TABLE AND ALERTFEED'S DIFFERED, and one joined to a station its
+  // publisher did not mean, whatever the stamps say.
+  if (!alerts) return;
+  for (const a of ALERTED) {
+    const [table, fed] = [stops[a], alerts.held_v[a]];
+    if (!table || !fed || (table === fed && !tenth)) continue;
+    if (table !== fed) tally.of[a].alertSteps += 1;
+    const headers = [STOP_ALERT(a, 1).header, STOP_ALERT(a, 2).header];
+    const blocks = inPage(page, `stationRegistry.filter((e) => e.key.startsWith(${JSON.stringify(`${ARCHIVES[a].key}|`)})).map((e) => [e.name, stationAlertsBlock(${JSON.stringify(ARCHIVES[a].alerts)}, e, null)])`);
+    for (const [name, block] of blocks) for (const header of headers) {
+      if (!block.includes(header)) continue;
+      tally.of[a][table === fed ? "alertsAgreed" : "alertsAcross"] += 1;
+      if (header !== `${name} platforms closed`) tally.of[a].misplaced += 1;
+    }
   }
 }
 
-/* ==== RUN THE WORLD ==== */
+/* ==== RUN THE WORLDS ==== */
 async function settle() {
   await new Promise((resolve) => setImmediate(resolve)); // drain every promise chain the last step started
   for (const page of pages) {
@@ -724,29 +927,43 @@ async function runUntil(end) {
   now = end;
 }
 const snapshots = {};
-function snapshot(label) {
-  snapshots[label] = pages.filter((p) => p.gen).map((page) => ({
-    page: page.name, drawn: tagsDrawnNow(page), table: njtTable(page),
+function snapshot(label, of) {
+  snapshots[label] = of.filter((p) => p.live).map((page) => ({
+    page: page.name, drawn: tagsDrawnNow(page), tables: stopsTables(page),
     coords: inPage(page, "[...njtStopCoords.keys()]"),
-    registry: inPage(page, "stationRegistry.map((e) => e.key)"),
+    registry: inPage(page, "stationRegistry.map((e) => [e.key, e.arrivalsUrl])"),
     panel: inPage(page, "panelStation ? panelStation.key : null"),
   }));
 }
 const drawnOf = (drawn, label) => [...drawn.values()].filter((l) => l === label).length;
 
-const page1 = makePage("page 1", BACK + 40_000);
-const page2 = makePage("page 2", 2 * MIN);
-boot(page1);
+if (POLICY.error) {
+  console.log(`A06: the backend's policy could not be read from the real app (${POLICY.error})`);
+  console.log("\nDISPOSITION: NOT AS RECORDED, see the failed checks above");
+  process.exit(1);
+}
+const page1 = makePage("page 1", FIRST, BACK + 40_000);
+const page2 = makePage("page 2", FIRST, 2 * MIN);
+const page3 = makePage("page 3", SECOND, 2 * MIN);
+const firstWorld = () => [page1, page2].filter((p) => p.live);
+const start = (page) => { page.live = true; boot(page); };
+start(page1);
+start(page3);
 await settle();
 let returns = 0;
+const askNow = async (page) => {
+  inPage(page, "fetchPanelArrivals({ refresh: true });");
+  await settle();
+  sample(page);
+};
 const events = [
   [PAGE2, async () => {
-    boot(page2);
+    start(page2);
     await settle();
     await settle();
     const drawn = tagsDrawnNow(page2);
-    page2.firstDraw = { v1: drawnOf(drawn, "/api/njt-stops v1"), v2: drawnOf(drawn, "/api/njt-stops v2"),
-      cached: page2.requests.filter((r) => OTHERS.includes(r.path) && r.fromCache).length };
+    const count = (v) => Object.fromEntries(NAMES.flatMap((a) => ["stops", "routes"].map((t) => [`${a} ${t}`, drawnOf(drawn, `${a} ${t} v${v}`)])));
+    page2.firstDraw = { v1: count(1), v2: count(2), air: [1, 2].map((v) => drawnOf(drawn, `airtrain all v${v}`)) };
   }],
   // The rider closes the panel as they leave at 1 h, reopens it at 13 h 20 m to watch New York Penn
   // across the second swap, and closes it at 14 h (a rider's actions, named as injected; a board's
@@ -754,32 +971,37 @@ const events = [
   // Through the panel's own state (its hidden flag, and stopPanelArrivals and resumePanelArrivals,
   // which its close and open call), not the close and open paths themselves, whose focus and
   // inertness walks have no end over stand-in elements.
-  [1 * HOUR, async () => { for (const p of pages) { inPage(p, "stationsPanel.hidden = true; stopPanelArrivals();"); p.visible = false; dispatch(p, HIDE); } }],
-  [13 * HOUR + 20 * MIN, async () => { for (const p of pages) inPage(p, "stationsPanel.hidden = false; resumePanelArrivals();"); }],
-  [14 * HOUR, async () => { for (const p of pages) inPage(p, "stationsPanel.hidden = true; stopPanelArrivals();"); }],
-  [SWAP2 - 5 * MIN, async () => snapshot("before the second swap")],
-  // ITEM 33'S WINDOW (named as injected): as the rows move, each page's open panel asks its board, by
-  // its own refresh, before the page's next trains poll. Its 409 moves the page's tables ahead of the
-  // trains on screen until that poll, and every step until then is sampled.
-  ...[ROWS1, ROWS2].map((at) => [at, async () => {
-    for (const p of pages.filter((q) => q.gen)) {
-      inPage(p, "fetchPanelArrivals({ refresh: true });");
-      await settle();
-      sample(p);
-    }
-  }]),
+  [1 * HOUR, async () => { for (const p of firstWorld()) { inPage(p, "stationsPanel.hidden = true; stopPanelArrivals();"); p.visible = false; dispatch(p, HIDE); } }],
+  [13 * HOUR + 20 * MIN, async () => { for (const p of firstWorld()) inPage(p, "stationsPanel.hidden = false; resumePanelArrivals();"); }],
+  [14 * HOUR, async () => { for (const p of firstWorld()) inPage(p, "stationsPanel.hidden = true; stopPanelArrivals();"); }],
+  [13 * HOUR + 25 * MIN, async () => snapshot("before the second swap", [page1, page2])],
+  // ITEM 33'S WINDOW (named as injected): as an archive's rows move, an open panel asks its board, by its own refresh,
+  // before the page's next trains poll. Its 409 moves the page's tables ahead of the trains on screen until that poll,
+  // and every step until then is sampled. Both pages hold New York Penn's board as NJ Transit's rows move; page 1's
+  // rider then looks at one station of each other archive in turn, as its rows move, and goes back to New York Penn.
+  ...[ROWS1, ROWS2].flatMap((rowsMove) => [
+    [rowsMove("njt"), async () => { for (const p of firstWorld()) await askNow(p); }],
+    ...FOUR.flatMap((a) => [[rowsMove(a) - 25_000, async () => select(page1, a)], [rowsMove(a), async () => askNow(page1)]]),
+    [rowsMove(NAMES.at(-1)) + 35_000, async () => select(page1, "njt")],
+  ]),
+  [ASSIGNED - 1_000, async () => snapshot("before Metro-North loads", [page3])],
+  [WORLD2_END, async () => {
+    snapshot("after Metro-North loads", [page3]);
+    page3.live = false;
+    page3.gen += 1; // the second world ends: its page asks nothing more
+  }],
 ];
 for (let hour = 13; hour <= 25; hour += 1) {
-  events.push([hour * HOUR, async () => { returns += 1; for (const p of pages) { p.visible = true; dispatch(p, SHOW); } }]);
+  events.push([hour * HOUR, async () => { returns += 1; for (const p of firstWorld()) { p.visible = true; dispatch(p, SHOW); } }]);
 }
 events.sort((a, b) => a[0] - b[0]);
-for (const [at, fn] of events) {
-  await runUntil(at);
+for (const [when, fn] of events) {
+  await runUntil(when);
   await fn();
   await settle();
 }
 await runUntil(END);
-snapshot("at the end");
+snapshot("at the end", [page1, page2]);
 
 /* ==== THE CHECKS ==== */
 const results = [];
@@ -787,30 +1009,29 @@ const check = (name, ok, measured, expected) => {
   results.push(ok);
   console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}\n        measured: ${measured}\n        expected: ${expected}`);
 };
-const clockOf = (ms) => `${Math.floor(ms / MIN)} min ${(ms % MIN) / 1000} s`;
-const asked = (page, from, to, paths) => page.requests.filter((r) => r.t >= from && r.t < to && paths.includes(r.path));
-const arrivals = pages.flatMap((p) => p.requests.filter((r) => r.path.startsWith("/api/njt-arrivals/")));
+const seconds = (ms) => `${ms / 1000} s`;
+const count = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+// A loader's requests after its first usable answer, in the page's own time.
+const later = (page, url) => {
+  const log = page.requests.filter((r) => r.path === url);
+  return log.slice(log.findIndex((r) => r.status === 200 && !r.refused) + 1);
+};
+const boards = pages.flatMap((p) => p.requests.filter((r) => r.board));
 
 console.log("A06 (Medium): frontend static loaders and a changed static generation");
 console.log(`  page scripts, one node:vm context per page, in index.html order: ${page1.loaded.join(", ")}`);
-console.log(`  the backend's policy, read from the real app: ${JSON.stringify(POLICY)}`);
-console.log(`  timeline: restart ${RESTART / 1000} to ${BACK / 1000} s; NJ Transit swapped at ${SWAP1 / MIN} min (its rows at`
-  + ` ${clockOf(ROWS1)}) and at ${SWAP2 / MIN} min (its rows at ${clockOf(ROWS2)}); page 2 at ${PAGE2 / MIN} min; the end at ${END / HOUR} h`);
-console.log(`  the shared HTTP cache: ${cacheStats.hits} answers reused while fresh, ${cacheStats.revalidated} revalidated,`
-  + ` ${cacheStats.notModified} answered 304`);
-console.log("\n  static endpoint        page 1: requests (s) after its first usable answer              page 2: requests (s)");
+console.log(`  timeline, first world: restart ${RESTART / 1000} to ${BACK / 1000} s; the six archives swapped from ${SWAP1("njt") / MIN} min and from`
+  + ` ${SWAP2("njt") / MIN} min, a minute apart, each one's rows from ${seconds(ROWS1("njt"))} and ${seconds(ROWS2("njt"))}; page 2 at ${PAGE2 / MIN} min; the end at ${END / HOUR} h`);
+console.log(`  timeline, second world: Metro-North absent until ${seconds(ASSIGNED)}, its first rows decoded at ${seconds(DECODED)}; the end at ${WORLD2_END / MIN} min`);
+console.log(`  the HTTP caches: ${cacheStats.hits} answers reused while fresh, ${cacheStats.revalidated} revalidated, ${cacheStats.notModified} answered 304`);
+console.log("\n  static endpoint        requests (s) after the first usable answer: page 1 | page 2 | page 3");
 for (const url of Object.keys(STATIC)) {
-  const first = page1.requests.find((r) => r.path === url && r.status === 200 && !r.refused);
-  const later = first ? page1.requests.filter((r) => r.path === url && r.t > first.t) : [];
-  const fmt = (rs) => JSON.stringify(rs.map((r) => `${Math.round(r.t / 1000)}${r.url.includes("?g=") ? " g" : ""}`
-    + `${r.fromCache ? " cached" : ""}`).slice(0, 5));
-  console.log(`  ${url.padEnd(22)} ${fmt(later).padEnd(62)} ${fmt(page2.requests.filter((r) => r.path === url))}`);
+  const fmt = (page) => JSON.stringify(later(page, url).map((r) => `${Math.round(r.t / 1000)}${r.url.includes("?g=") ? " g" : ""}${r.fromCache ? " cached" : ""}`).slice(0, 6));
+  console.log(`  ${url.padEnd(22)} ${fmt(page1)} | ${fmt(page2)} | ${fmt(page3)}`);
 }
-console.log(`\n  NJ Transit boards asked: ${arrivals.length}, ${arrivals.filter((r) => r.status === 409).length} answered 409`
-  + ` (never printed); samples taken after every timer: ${tally.samples}`);
-console.log(`  item 33: ${tally.stepsAcross} steps at which the table's stamp differed from the trains' envelope's: links drawn`
-  + ` ${tally.linksAcross}, glides joined ${tally.glidesJoinedAcross} (while they agreed: ${tally.linksAgreed} links,`
-  + ` ${tally.glidesAgreed} glides)`);
+console.log(`\n  samples taken after every timer that asked something: ${tally.samples}; per archive, while its rows and its table differ, and while they agree:`);
+for (const a of NAMES) console.log(`    ${a.padEnd(14)} ${JSON.stringify(tally.of[a])}`);
+console.log(`    NJ Transit's links ${JSON.stringify(tally.links)}, its glides to a stop ${JSON.stringify(tally.glides)}`);
 
 console.log("\nSETUP");
 for (const page of pages) {
@@ -821,14 +1042,13 @@ check("the pages raised no error and logged no warning", pageErrors.length === 0
   `${pageErrors.length}${pageErrors.length ? `, first: ${pageErrors[0]}` : ""}`, "0");
 check("no function was handed to a member this script does not model (its callback would never run)", handed.length === 0,
   `${handed.length}${handed.length ? `, first: ${handed[0]}` : ""}`, "0");
-check("every tagged latitude names one endpoint and one version", collisions.length === 0 && tags.size > 0,
+check("every tagged latitude names one archive's table and one version", collisions.length === 0 && tags.size > 0,
   `${tags.size} tagged latitudes, ${collisions.length} collisions`, "0 collisions");
 check("no request left the page's origin", strays.length === 0, `${strays.length} ${JSON.stringify(strays.slice(0, 3))}`, "0");
 const unclassified = pages.flatMap((p) => p.requests.filter((r) => r.answer === "unclassified").map((r) => r.path));
 check("every request was classified (a new endpoint needs this script re-read)", unclassified.length === 0,
   `${unclassified.length} ${JSON.stringify(unclassified.slice(0, 3))}`, "0");
-check("the backend's policy was read from the real app", !POLICY.error, POLICY.error ?? "read", "read");
-for (const page of pages) {
+for (const page of [page1, page2]) {
   const polls = page.requests.filter((r) => r.path === "/api/subways");
   check(`${page.name} polled to the end and was never navigated`,
     polls.length > 24 && polls.at(-1).t >= END - MIN && page.navigations.length === 0,
@@ -836,92 +1056,148 @@ for (const page of pages) {
     "more than 24, the last in the final minute; 0");
 }
 
+console.log("\nTHE BACKEND'S POLICY, read from the real app: what the page's following rests on");
+const off = (entries) => JSON.stringify(entries.filter(([, ok]) => !ok).map(([name, , got]) => `${name}: ${JSON.stringify(got)}`).slice(0, 4));
+const policy = (name, entries, expected) => check(name, entries.length > 0 && entries.every(([, ok]) => ok), `${entries.filter(([, ok]) => ok).length} of ${entries.length}; ${off(entries)}`, expected);
+const all = (names, letter) => !!names && Object.values(names).length > 0 && Object.values(names).every((v) => v === letter);
+policy("each of the ten endpoints names its generations on the bare URL, revalidated, and keeps the hour at the live g alone",
+  TEN.map((u) => { const p = POLICY.static[u]; return [u, all(p.bare.names, "a") && Object.keys(p.bare.names).join() === STATIC[u].join() && p.bare.cache_control === "no-cache" && p.bare.etag
+    && p.live.cache_control === "public, max-age=3600" && p.other.cache_control === "no-cache" && p.conditional === 304, p]; }), "10 of 10");
+policy("item 32 (and 80): the g of the generation the rows were decoded under is answered with that generation, revalidated, while a newer is live",
+  TEN.map((u) => { const p = POLICY.static[u].rows; return [u, all(p.names, "a") && p.cache_control === "no-cache", p]; }), "10 of 10, each naming the rows'");
+policy("an envelope names the generation its rows were decoded under, while a newer is live", NAMES.map((a) => [a, POLICY.envelope[a] === "a", POLICY.envelope[a]]), "6 of 6");
+policy("a board answers its rows' stamp and refuses the live one's 409, and a railroad's takes the pair on its own half",
+  NAMES.map((a) => { const b = POLICY.board[a]; return [a, b.own === 200 && b.stale === 409 && (!a.startsWith("railroad") || b.pair === 200), b]; }), "6 of 6");
+policy("item 36: /api/alerts names the generation held at the last successful alerts fetch, not the one held as it answers",
+  Object.entries(POLICY.alerts_poll).map(([s, v]) => [s, v === "fetch", v]), "5 of 5");
+policy("item 37: each system's is the one held when its own response arrived, not when the slowest feed's did",
+  Object.entries(POLICY.alerts_arrival).map(([s, v]) => [s, v === "arrival", v]), "5 of 5");
+policy("with Metro-North absent, the railroads' two answers serve and name the LIRR alone",
+  Object.entries(POLICY.alone).map(([u, p]) => [u, JSON.stringify(p.names) === '{"railroad_LIRR":"a"}' && p.systems.join() === "LIRR", p]), "2 of 2");
+
 console.log("\nCONTROL: before a usable answer the loaders retry, and what they take reaches the map");
 const retried = Object.keys(STATIC).filter((url) => page1.requests.filter((r) => r.path === url).findIndex((r) => !r.refused) === 3);
 check("page 1: each loader retried through all three refusals before its first usable answer", retried.length === 11,
   `${retried.length} of 11`, "11 of 11");
-const reached = Object.keys(STATIC).filter((url) => (drawnEver.get(`${url} v1`) ?? 0) > 0);
-check("each loader's first usable answer (v1) reached the map", reached.length === 11, `${reached.length} of 11`, "11 of 11");
+const TABLES = NAMES.flatMap((a) => [`${a} stops`, `${a} routes`]);
+const reached = [...TABLES.map((t) => `${t} v1`), "airtrain all v1"].filter((label) => (drawnEver.get(label) ?? 0) > 0);
+check("each archive's first tables (v1) reached the map", reached.length === TABLES.length + 1, `${reached.length} of ${TABLES.length + 1}`, "all of them");
 
-console.log("\nTHE REPAIR, NJ TRANSIT: an open page follows each swap of its generation");
-for (const [label, from, to, rowsAt, stamp] of [["the first swap", SWAP1, SWAP2, ROWS1, STAMP[2]], ["the second swap", SWAP2, END + 1, ROWS2, STAMP[3]]]) {
-  const rs = asked(page1, from, to, NJT);
-  check(`page 1, ${label}: one request per NJ Transit loader, at the stamped URL, once the rows named the stamp`,
-    rs.length === 2 && NJT.every((u) => rs.filter((r) => r.path === u).length === 1) && rs.every((r) => r.url.endsWith(`?g=${stamp}`) && r.t >= rowsAt),
-    JSON.stringify(rs.map((r) => `${r.url} at ${r.t / 1000} s`)), `one each, ?g=${stamp}, from ${rowsAt / 1000} s (before Step 3: none)`);
-}
-const othersAsked = [...asked(page1, BACK, END + 1, OTHERS), ...asked(page2, PAGE2 + 10_000, END + 1, OTHERS)];
-check("no request for a loader whose archive no answer named a stamp for", othersAsked.length === 0,
-  `${othersAsked.length} ${JSON.stringify(othersAsked.slice(0, 3).map((r) => r.url))}`, "0");
-for (const [label, version] of [["before the second swap", 2], ["at the end", 3]]) {
-  for (const snap of snapshots[label]) {
-    const want = NJT.map((u) => tagsOf(`${u} v${version}`).length);
-    const have = NJT.map((u) => drawnOf(snap.drawn, `${u} v${version}`));
-    check(`${snap.page}, ${label}: every coordinate of NJ Transit's v${version} drawn, stations and lines`,
-      have[0] === want[0] && have[1] === want[1], `${have[0]} of ${want[0]} station and ${have[1]} of ${want[1]} line latitudes`,
-      "all of them (before Step 3: none)");
-    const replaced = [1, 2, 3].filter((n) => n !== version).flatMap((n) => NJT.map((u) => drawnOf(snap.drawn, `${u} v${n}`)))
-      .reduce((a, b) => a + b, 0);
-    check(`${snap.page}, ${label}: no coordinate of a replaced NJ Transit table still drawn`, replaced === 0, `${replaced}`, "0");
-    const ids = new Set(njtStopsAt(version).map((s) => s.id));
-    const stale = snap.coords.filter((id) => !ids.has(id));
-    check(`${snap.page}, ${label}: no njtStopCoords entry for an id the generation lacks`, stale.length === 0, JSON.stringify(stale), "[]");
-    const dupes = snap.registry.filter((k, i) => snap.registry.indexOf(k) !== i);
-    const lacking = snap.registry.filter((k) => k.startsWith("NJT|") && !ids.has(k.slice(4)));
-    check(`${snap.page}, ${label}: no duplicate registry entry, and none for an id the generation lacks`,
-      dupes.length === 0 && lacking.length === 0, `${dupes.length} duplicates; ${JSON.stringify(lacking)}`, "0; []");
-    check(`${snap.page}, ${label}: its panel's station followed New York Penn to its new id`, snap.panel === "NJT|105",
-      String(snap.panel), "NJT|105");
+console.log("\nTHE REPAIR: an open page follows each swap of each of the six archives (ten loaders)");
+// What each loader owes: one request, at the stamped URL of the rows' generations, each time its archives' rows move.
+const owed = (url, from) => {
+  const archives = STATIC[url];
+  const moves = archives.flatMap((a) => [[ROWS1(a), a], [ROWS2(a), a]]).sort((x, y) => x[0] - y[0]);
+  return [...from, ...moves.map(([t]) => t)].map((t) => {
+    const version = (a) => (t < ROWS1(a) ? 1 : t < ROWS2(a) ? 2 : 3);
+    return { t, url: `${url}?g=${gOf(archives, version)}` };
+  });
+};
+for (const [page, from] of [[page1, []], [page2, [PAGE2]]]) {
+  for (const url of TEN) {
+    const got = later(page, url).filter((r) => page !== page1 || r.t >= BACK);
+    const want = owed(url, from);
+    check(`${page.name}, ${url}: one request each time its rows' stamp moved, at the stamped URL${from.length ? ", the first for the rows its first answer was ahead of (ruling 26)" : ""}`,
+      got.length === want.length && want.every((w, i) => got[i].url === w.url && got[i].t >= w.t && got[i].t <= w.t + 15_000),
+      JSON.stringify(got.map((r) => `${r.url.split("?")[1] ?? "bare"} at ${seconds(r.t)}`)), JSON.stringify(want.map((w) => `${w.url.split("?")[1]} from ${seconds(w.t)}`)));
   }
 }
-check(`item 33: at the ${tally.stepsAcross} steps at which the table's stamp and that of the envelope supplying the trains on screen differed, no link drawn`,
-  tally.stepsAcross > 0 && tally.linksAcross === 0, `${tally.linksAcross} links at ${tally.stepsAcross} steps`, "0, at more than 0 steps");
-check("item 33: at those steps, no train glided toward a coordinate of a table of another stamp than its rows'", tally.glidesJoinedAcross === 0,
-  `${tally.glidesJoinedAcross}`, "0");
-check("item 33's control: while the two agreed, the page drew links and glided trains (the counts above can see them)",
-  tally.linksAgreed > 0 && tally.glidesAgreed > 0, `${tally.linksAgreed} links, ${tally.glidesAgreed} glides`, "more than 0 each");
-check("no NJ Transit alert joined to a station while AlertFeed's generation and the page's table differed",
-  tally.alertsAcross === 0, `${tally.alertsAcross}`, "0");
-check("no page held two NJ Transit tables at once", tally.mixed === 0, `${tally.mixed} samples`, "0");
-const bare = arrivals.filter((r) => !r.url.includes("?g="));
-check("every NJ Transit board was asked with ?g= of the table its id came from", bare.length === 0 && arrivals.length > 0,
-  `${bare.length} of ${arrivals.length} without it`, "0 of more than 0");
-const wrong = arrivals.filter((r) => r.status === 200 && r.held && r.named !== r.held);
+for (const [label, version] of [["before the second swap", 2], ["at the end", 3]]) {
+  for (const snap of snapshots[label]) {
+    const short = TABLES.filter((t) => drawnOf(snap.drawn, `${t} v${version}`) !== tagsOf(`${t} v${version}`).length);
+    check(`${snap.page}, ${label}: every coordinate of every archive's v${version} drawn, stations and lines`, short.length === 0,
+      `${TABLES.length - short.length} of ${TABLES.length} tables whole; ${JSON.stringify(short.slice(0, 4))}`, "12 of 12 (before Step 3: none; before Step 4c: NJ Transit's 2)");
+    const stale = TABLES.flatMap((t) => [1, 2, 3].filter((v) => v !== version).map((v) => [`${t} v${v}`, drawnOf(snap.drawn, `${t} v${v}`)])).filter(([, n]) => n);
+    check(`${snap.page}, ${label}: no coordinate of a replaced table still drawn`, stale.length === 0, JSON.stringify(stale.slice(0, 4)), "[]");
+    const want = NAMES.flatMap((a) => stopsAt(a, version).map((s) => `${ARCHIVES[a].key}|${s.id}`)).sort();
+    const have = snap.registry.map(([key]) => key).filter((k) => !k.startsWith("airtrain|")).sort();
+    check(`${snap.page}, ${label}: its stations are the generations', each once, and njtStopCoords holds no other id`,
+      JSON.stringify(have) === JSON.stringify(want) && snap.coords.every((id) => want.includes(`NJT|${id}`)), `${have.length} entries of ${want.length}; ${snap.coords.length} coordinates`, "the same");
+    const unlike = snap.registry.filter(([key, url]) => { const a = NAMES.find((n) => key.startsWith(`${ARCHIVES[n].key}|`)); return a && !String(url).endsWith(`?g=${STAMP[a][version]}`); });
+    check(`${snap.page}, ${label}: every station's board URL carries its own archive's stamp alone (item 86)`, unlike.length === 0, `${unlike.length} ${JSON.stringify(unlike.slice(0, 2))}`, "0");
+    check(`${snap.page}, ${label}: its panel's station followed New York Penn to its new id`, snap.panel === "NJT|105", String(snap.panel), "NJT|105");
+  }
+}
+
+console.log("\nNOTHING JOINED ACROSS STAMPS, for each archive, with the control that the same reading sees joins while the stamps agree");
+for (const a of NAMES) {
+  const t = tally.of[a];
+  check(`${a}: at the steps its rows and its routes table differed, no vehicle had a name or a track of another version than its rows' (item 33)`,
+    t.across > 0 && t.joinedAcross === 0, `${t.joinedAcross} at ${t.across} steps`, "0, at more than 0 steps");
+  check(`${a}, the control: while they agreed its vehicles were joined to it, and to no other version`, t.joinedAgreed > 0 && t.joinedWrong === 0,
+    `${t.joinedAgreed} joined, ${t.joinedWrong} of another version`, "more than 0; 0");
+}
+check("NJ Transit: at those steps no link was drawn and no train glided to a stop of another table's", tally.links.across === 0 && tally.glides.across === 0,
+  `${tally.links.across} links, ${tally.glides.across} glides`, "0; 0");
+check("NJ Transit, the control: while they agreed the page drew links and glided trains", tally.links.agreed > 0 && tally.glides.agreed > 0,
+  `${tally.links.agreed} links, ${tally.glides.agreed} glides`, "more than 0 each");
+for (const a of ALERTED) {
+  const t = tally.of[a];
+  check(`${a}: no alert joined a station while AlertFeed's generation and the page's table differed, and none ever a station its publisher did not mean`,
+    t.alertSteps > 0 && t.alertsAcross === 0 && t.misplaced === 0, `${t.alertsAcross} at ${t.alertSteps} steps; ${t.misplaced}`, "0, at more than 0 steps; 0");
+  check(`${a}, the control: while they agreed, its alert was on its station`, t.alertsAgreed > 0, `${t.alertsAgreed}`, "more than 0");
+}
+check("no page held two tables of one archive at once", tally.mixed === 0, `${tally.mixed} samples`, "0");
+
+console.log("\nTHE BOARDS, of every archive");
+const bare = boards.filter((r) => !r.url.includes("?g="));
+check("every board was asked with ?g= of the table its id came from", bare.length === 0 && boards.length > 0, `${bare.length} of ${boards.length} without it`, "0 of more than 0");
+const wrong = boards.filter((r) => r.status === 200 && r.held && r.named !== r.held);
 check("no board was answered under another station's name than the page holds for its id", wrong.length === 0,
   `${wrong.length} ${JSON.stringify(wrong.slice(0, 2).map((r) => `${r.url}: held ${r.held}, answered ${r.named}`))}`, "0");
+const asked = Object.fromEntries(NAMES.map((a) => [a, [200, 409, 404].map((s) => boards.filter((r) => r.board === a && r.status === s).length)]));
+check("each archive's board was answered, refused as its rows moved, and never unknown", NAMES.every((a) => asked[a][0] > 0 && asked[a][1] > 0 && asked[a][2] === 0),
+  JSON.stringify(asked), "[200s, 409s, 404s]: more than 0, more than 0, 0");
 
-console.log("\nTHE REPAIR, A SECOND PAGE WITHIN THE HOUR, through the cache the first one filled");
-const first = page2.firstDraw ?? {};
-check("page 2, before its first poll: the server's NJ Transit table (v2), revalidated, and none of the cached v1",
-  first.v2 === tagsOf("/api/njt-stops v2").length && first.v1 === 0,
-  `${first.v2} v2 and ${first.v1} v1 station latitudes drawn`, `${tagsOf("/api/njt-stops v2").length} and 0`);
-// Each loader's requests after its first usable answer, while the rows trailed its tables.
-const ahead = NJT.flatMap((u) => {
-  const log = asked(page2, PAGE2, ROWS1, [u]);
-  return log.slice(log.findIndex((r) => r.status === 200 && !r.refused) + 1);
-});
-check("page 2, while the rows trail its tables: one request per NJ Transit loader after its first answer, no more (ruling 26)",
-  ahead.length === 2 && NJT.every((u) => ahead.filter((r) => r.path === u).length === 1),
-  `${ahead.length} over ${(ROWS1 - PAGE2) / MIN} minutes of polls: ${JSON.stringify(ahead.map((r) => r.url))}`, "2, one per loader");
+console.log("\nA SECOND PAGE WITHIN THE HOUR, through the cache the first one filled");
+const first = page2.firstDraw;
+const whole = TABLES.filter((t) => first.v2[t] === tagsOf(`${t} v2`).length);
+check("page 2, before its first poll: every archive's live table (v2), revalidated, and none of the cached v1", whole.length === TABLES.length && count(first.v1) === 0,
+  `${whole.length} of ${TABLES.length} tables whole; ${count(first.v1)} v1 latitudes drawn`, "12 of 12; 0 (before Step 4c: NJ Transit's 2)");
 
-console.log("\nTHE FINDING'S REMAINDER: the other nine loaders, which no server names a stamp for until Step 4");
-const otherV2 = OTHERS.filter((u) => u !== "/api/airtrain")
-  .map((u) => drawnOf(snapshots["at the end"].find((s) => s.page === "page 1").drawn, `${u} v2`)).reduce((a, b) => a + b, 0);
-check("page 1: no stamp named, unchanged by rule: the nine took one usable answer, and none of their v2 is drawn",
-  asked(page1, BACK, END + 1, OTHERS).length === 0 && otherV2 === 0,
-  `${asked(page1, BACK, END + 1, OTHERS).length} requests; ${otherV2} v2 latitudes drawn`, "0; 0 (Step 4 changes this)");
-console.log(`  page 2 took ${first.cached} of the nine tables from the cache page 1 filled within the hour, as on main;`
-  + " AirTrain's is stamped and revalidates, and no live answer names AirTrain.");
+console.log("\nAIRTRAIN, which no live answer names: its file changes only with a deploy, and a page load revalidates it");
+const air = { asked: later(page1, AIRTRAIN).length, v1: drawnOf(snapshots["at the end"][0].drawn, "airtrain all v1"), v2: drawnOf(snapshots["at the end"][0].drawn, "airtrain all v2") };
+check("page 1, open since before the deploy: asked nothing after its first usable answer, and draws the file it was given", air.asked === 0 && air.v1 === tagsOf("airtrain all v1").length && air.v2 === 0,
+  JSON.stringify(air), "0 requests; every v1 latitude; no v2");
+const airBoot = page2.requests.find((r) => r.path === AIRTRAIN);
+check("page 2, loaded after it: revalidated what the cache held and drew the deploy's", airBoot.server && !airBoot.fromCache && first.air[0] === 0 && first.air[1] === tagsOf("airtrain all v2").length,
+  `asked the server: ${airBoot.server}; v1 ${first.air[0]}, v2 ${first.air[1]} latitudes`, `true; 0, ${tagsOf("airtrain all v2").length}`);
+
+console.log("\nTHE SECOND WORLD: Metro-North's archive fails at boot and loads at t = 360 s, in an open page (the design's 6.4)");
+const [without] = snapshots["before Metro-North loads"];
+const [withIt] = snapshots["after Metro-North loads"];
+const mnr = (snap) => ["stops", "routes"].map((t) => drawnOf(snap.drawn, `railroad_MNR ${t} v1`));
+const lirr = (snap) => ["stops", "routes"].map((t) => drawnOf(snap.drawn, `railroad_LIRR ${t} v1`));
+const wantOf = (a) => ["stops", "routes"].map((t) => tagsOf(`${a} ${t} v1`).length);
+const RAIL = ["/api/railroad-stops", "/api/railroad-routes"];
+check("before it loads: the LIRR is drawn and Metro-North is not, the LIRR's boards carry its stamp alone, and neither loader asks again",
+  `${lirr(without)}` === `${wantOf("railroad_LIRR")}` && `${mnr(without)}` === "0,0" && RAIL.every((u) => later(page3, u).every((r) => r.t >= ASSIGNED))
+    && without.registry.filter(([k]) => k.startsWith("LIRR|")).every(([, url]) => url.endsWith(`?g=${STAMP.railroad_LIRR[1]}`)),
+  `LIRR ${lirr(without)}, Metro-North ${mnr(without)} latitudes; ${RAIL.map((u) => later(page3, u).filter((r) => r.t < ASSIGNED).length)} requests`, `${wantOf("railroad_LIRR")}; 0,0; 0,0`);
+const pair = `?g=${STAMP.railroad_LIRR[1]}-${STAMP.railroad_MNR[1]}`;
+const after = RAIL.map((u) => later(page3, u));
+check("after the first poll that names it: one request per railroad loader, for both, and none after",
+  after.every((log) => log.length === 1 && log[0].url.endsWith(pair) && log[0].t >= DECODED && log[0].t <= DECODED + 15_000),
+  JSON.stringify(after.map((log) => log.map((r) => `${r.url.split("?")[1]} at ${seconds(r.t)}`))), `one each, ${pair.slice(1)}, from ${seconds(DECODED)}`);
+check("and the open page draws Metro-North's stations and routes, the LIRR's as they were", `${mnr(withIt)}` === `${wantOf("railroad_MNR")}` && `${lirr(withIt)}` === `${wantOf("railroad_LIRR")}`,
+  `Metro-North ${mnr(withIt)}, LIRR ${lirr(withIt)} latitudes`, `${wantOf("railroad_MNR")}; ${wantOf("railroad_LIRR")}`);
+check("its boards carry its own stamp, and the open LIRR board was answered throughout",
+  withIt.registry.filter(([k]) => k.startsWith("MNR|")).length > 0 && withIt.registry.filter(([k]) => k.startsWith("MNR|")).every(([, url]) => url.endsWith(`?g=${STAMP.railroad_MNR[1]}`))
+    && page3.requests.some((r) => r.board) && page3.requests.filter((r) => r.board).every((r) => r.status === 200),
+  `${JSON.stringify(withIt.registry.filter(([k]) => k.startsWith("MNR|")).map(([, url]) => url))}; ${page3.requests.filter((r) => r.board && r.status !== 200).length} refused`, "Metro-North's stamp; 0");
 
 const polls = page1.requests.filter((r) => r.path === "/api/subways").length;
 if (results.every(Boolean)) {
-  console.log(`\nDISPOSITION: PARTLY  NJ Transit's 2 loaders followed both swaps of its generation in an open page, 1 request`
-    + ` each per stamp at the stamped URL, drawing every changed coordinate and none of a replaced table; a page loaded`
-    + ` within the hour revalidated and drew the new table; nothing joined across stamps. The other 9 loaders: no stamp`
-    + ` named, unchanged by rule until Step 4. Page 1 polled /api/subways ${polls} times and came back ${returns} times.`);
-  console.log(`BEFORE: ${BEFORE}`);
+  console.log(`\nAll ${results.length} checks passed.`);
+  console.log(`DISPOSITION: FIXED (claude/release2-step4c-stamps)  Ten of the 11 frontend static loaders followed both swaps of their`
+    + ` archive in an open page, 1 request each per stamp at the stamped URL, drawing every changed coordinate and none of a`
+    + ` replaced table, with nothing joined across stamps; a page loaded within the hour revalidated and drew the live tables;`
+    + ` a railroad absent at boot was drawn in the open page once a poll named it. AirTrain's, which no live answer names,`
+    + ` changes only with a deploy and is revalidated at a page load. Page 1 polled /api/subways ${polls} times and came back ${returns} times.`);
+  for (const line of BEFORE) console.log(`BEFORE: ${line}`);
   process.exit(0);
 }
-console.log("\nDISPOSITION: NOT AS RECORDED, see the failed checks above");
-console.log(`BEFORE: ${BEFORE}`);
+console.log(`\n${results.filter((ok) => !ok).length} of ${results.length} checks failed.`);
+console.log("DISPOSITION: NOT AS RECORDED, see the failed checks above");
+for (const line of BEFORE) console.log(`BEFORE: ${line}`);
 process.exit(1);

@@ -261,6 +261,9 @@ async def test_one_railroads_first_assignment_beside_the_other_ends_no_sleep(tmp
 # ---------------------------------------------------------------------------
 
 
+STAMPED_GROUPS = {"subway_static_status"}
+
+
 @pytest.mark.parametrize("group", GROUPS)
 async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorded(
     group,
@@ -293,14 +296,16 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
         if expected[2]:
             assert cached == expected[2]
 
+    # The bare URL of a group whose endpoints name a stamp is revalidated (item 78).
+    ready = "no-cache" if group in STAMPED_GROUPS else "public, max-age=3600"
     for archive in GROUPS[group]:
         generation = _build(archive, CACHES[archive]())
         served.state.static = {archive: generation}  # for the railroads, either one alone
         for stored in ("loading", "failed", "ready"):
             setattr(served.state, group, stored)
-            assert await reads() == ("ready", 200, "public, max-age=3600")
+            assert await reads() == ("ready", 200, ready)
     served.state.static = {archive: _build(archive, CACHES[archive]()) for archive in GROUPS[group]}
-    assert await reads() == ("ready", 200, "public, max-age=3600")
+    assert await reads() == ("ready", 200, ready)
 
 
 async def test_healthz_reads_the_subways_derived_status(served, caches):  # noqa: F811

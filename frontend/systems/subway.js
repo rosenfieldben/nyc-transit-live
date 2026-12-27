@@ -233,7 +233,7 @@ const routeIndex = new Map(); // route_id -> [{ points, cum }] for interpolation
 // (shared.js's reloadStaticIfBehind) calls it with the stamp a live answer named,
 // so a loader keeps no state between runs that its build and swap do not replace
 // as a set (ruling 27).
-// The subway's two tables' stamps (Release 2, Step 3). No server names the subway's until Step 4.
+// The subway's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
 defineStaticTable("subwayRoutes", ["subway"], (g) => loadRouteLines(g));
 defineStaticTable("subwayStops", ["subway"], (g) => loadStations(g));
 

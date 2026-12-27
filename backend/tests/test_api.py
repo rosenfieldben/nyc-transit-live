@@ -659,6 +659,19 @@ def subway_state(cache):
     return cache
 
 
+async def assert_the_hour_is_the_stamped_urls(client, path: str, bare) -> None:
+    """RELEASE 2, STEP 4c ("Open at the build" item 78): the bare URL is revalidated, by a
+    validator beside the stamps of what it was built from, and only the URL that names those
+    keeps the hour the bare one used to, for the same bytes."""
+    assert bare.headers["cache-control"] == "no-cache"
+    named = bare.headers["x-static-generations"].split(", ")
+    g = "-".join(pair.split("=")[1] for pair in named)
+    assert bare.headers["etag"].startswith(f'"{g}.')
+    stamped = await client.get(f"{path}?g={g}")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
+    assert stamped.content == bare.content
+
+
 async def test_subway_stops_lists_stations(client, subway_state):
     res = await client.get("/api/subway-stops")
     assert res.status_code == 200
@@ -673,7 +686,7 @@ async def test_subway_stops_lists_stations(client, subway_state):
             "complex_id": "A01",
         }
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/subway-stops", res)
 
 
 async def test_subway_stops_routes_default_empty_when_index_absent(client, subway_state):

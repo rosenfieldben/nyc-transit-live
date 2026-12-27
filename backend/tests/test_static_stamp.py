@@ -5,16 +5,17 @@ What is pinned here, each with literal expectations rather than a value read off
 under test:
 
   - the stamp: the first 16 hexadecimal digits of a digest, lowercase, made in one place;
-  - the twelve static-derived endpoints' headers, all listed in one test: the three that name
-    a stamp (/api/njt-stops, /api/njt-routes, /api/airtrain) and the nine that answer header
-    for header and byte for byte as at fa45da7 (the fork point), whose bytes were captured
-    there by the same world this file builds;
+  - the twelve static-derived endpoints' headers, all listed in one test, each body byte for
+    byte as at fa45da7 (Step 3's fork point), captured there by the same world this file builds:
+    NJ Transit's two and AirTrain's, which have named a stamp since Step 3, the subway's two
+    since Step 4c, and the rest, which answer fa45da7's headers too;
   - the three stamped endpoints' bodies, byte for byte the fork point's for the committed
     publication and the committed AirTrain file;
   - the bare URL's 200 and a conditional request's bodiless 304, through the real ASGI app and
     its GZipMiddleware, with and without gzip, with a W/ validator and with a list;
   - `g`: live, a generation no longer held, malformed (each with its Cache-Control), and never
     reflected;
+  - the same of the other systems' endpoints (Step 4c, items 78 to 80), over real builds;
   - the arrivals board's 409, and the order of its checks;
   - the rows' generation answered for its own `g` while the rows trail the live one (item 32);
   - AlertFeed's stamp, as of each system's last successful fetch, across a swap (item 36), read
@@ -28,10 +29,14 @@ under test:
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
+import gc
 import gzip
 import hashlib
 import json
 import logging
+import weakref
 from pathlib import Path
 
 import httpx
@@ -39,6 +44,7 @@ import njt_generations
 import pytest
 from held_generations import hold
 from test_feeds_alerts import _alert_feed
+from test_static_builders import KNOWN, TABLES, _build, _write
 from test_static_generation import TU, TU_NOW, archive, build
 
 import airtrain_static
@@ -49,6 +55,7 @@ import main as app_module
 import njt_auth
 import njt_static
 import pollers
+import static_generations
 import static_refresh
 import static_shared
 from feeds import njt as njt_feed
@@ -164,7 +171,7 @@ BUS_ROUTE = {"route": "M15", "directions": [[[40.71, -74.0], [40.8, -73.93]]]}
 def seed_twelve(setattr_) -> None:
     """Every one of the twelve static-derived endpoints ready. `setattr_` is monkeypatch's
     setattr, so each value is undone at the end of a test. The same world, read at fa45da7,
-    gave this file's literals for the nine endpoints this step leaves alone."""
+    gave this file's literals for the bodies of the nine endpoints Step 3 left alone."""
     state = app_module.app.state
     for name, value in (
         ("subway_static_status", "ready"),
@@ -197,6 +204,7 @@ def seed_twelve(setattr_) -> None:
         ferry_stops=FERRY_STOPS,
         ferry_station_routes={"4": ["ER"]},
         ferry_routes=FERRY_ROUTES,
+        contents={"subway": "c3" * 32},
     )
     payload = airtrain_static.load_airtrain()
     setattr_(state, "airtrain", payload, raising=False)
@@ -227,27 +235,27 @@ def _seen(response: httpx.Response) -> dict:
     }
 
 
-# THE TWELVE, as each answers its bare URL in the world above. The nine this step leaves alone
-# are as fa45da7 answered them, read there with this file's seed_twelve and _seen on
-# 2026-12-13: public, max-age=3600 on the eight GTFS endpoints and no Cache-Control at all on
-# the bus route, no validator and no stamp anywhere, and these exact bytes. The three stamped
-# ones answer the same bytes fa45da7 did (the sha256 and length are fa45da7's) under no-cache,
-# with an ETag of the stamp and the body's hash, and the stamp header.
+# THE TWELVE, as each answers its bare URL in the world above. EVERY sha256 AND LENGTH IS
+# fa45da7's, read there with this file's seed_twelve and _seen on 2026-12-13, when the nine but
+# NJ Transit's and AirTrain's answered public, max-age=3600 (the bus route, no Cache-Control at
+# all) with no validator and no stamp. One that names a stamp answers those bytes under no-cache,
+# with an ETag of the stamp and the body's hash, and the stamp header; the others still answer
+# as they did there.
 TWELVE = {
     "/api/subway-routes": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"c3c3c3c3c3c3c3c3.9eed6a4a0b0ac174"',
+        "x-static-generations": "subway=c3c3c3c3c3c3c3c3",
         "content-type": "application/json",
         "sha256": "9eed6a4a0b0ac17489433022cabe601effeba70d72426f39c59e0be94c733a7f",
         "length": 59,
     },
     "/api/subway-stops": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"c3c3c3c3c3c3c3c3.281fcedf611aa3a0"',
+        "x-static-generations": "subway=c3c3c3c3c3c3c3c3",
         "content-type": "application/json",
         "sha256": "281fcedf611aa3a0b9935ffb4309273f90f6258d22bce3f7fd90f9a4bdd0c524",
         "length": 117,
@@ -346,10 +354,9 @@ TWELVE = {
 
 
 async def test_the_twelve_static_endpoints_answer_as_listed(twelve):
-    """ONE TEST THAT LISTS ALL TWELVE (the brief's 5.1): the nine this step leaves alone answer
-    header for header and byte for byte as at fa45da7, and the three that name a stamp answer
-    fa45da7's bytes under the new headers. Mutation 12 (_static_endpoint_ready changed for all
-    ten of its callers) moves eight of the nine here."""
+    """ONE TEST THAT LISTS ALL TWELVE (the brief's 5.1): those that name a stamp answer fa45da7's
+    bytes under the new headers, and the rest answer header for header as at fa45da7 too.
+    Mutation 12 (_static_endpoint_ready changed for all ten of its callers) moves those here."""
     seen = {url: _seen(await get(url)) for url in TWELVE}
     assert seen == TWELVE
 
@@ -700,6 +707,323 @@ async def test_a_fault_making_the_stamp_or_the_body_is_a_200_unstamped(
         assert "etag" not in response.headers
         assert "x-static-generations" not in response.headers
         assert hashlib.sha256(response.content).hexdigest() == FORK_BODIES[path][0]
+
+
+# ---------------------------------------------------------------------------
+# The other systems' static endpoints (Release 2, Step 4c; items 78 to 80)
+# ---------------------------------------------------------------------------
+#
+# Each archive's two publications of test_static_builders', "one" and "two", built by the real
+# builders, with two's lines a degree north as well as its names two's, so that every one of
+# these endpoints' bodies tells the two apart. A stamp here is the first 16 digits of a digest,
+# taken by a slice of this file's and never by static_shared.stamp: edition one's digests are
+# test_static_builders' KNOWN, taken outside the code under test.
+
+LIRR, MNR = "railroad_LIRR", "railroad_MNR"
+# Endpoint -> the archives it is built from, in the header's order.
+PUBLIC = {
+    "/api/subway-stops": ("subway",),
+    "/api/subway-routes": ("subway",),
+}
+SINGLE = [path for path, archives in PUBLIC.items() if len(archives) == 1]
+PUBLIC_GROUPS = {
+    path: f"{path.removeprefix('/api/').rsplit('-', 1)[0]}_static_status" for path in PUBLIC
+}
+
+
+def known(archive: str) -> str:
+    """Edition one's stamp, from the digest taken outside the code under test."""
+    return KNOWN[archive, "one"].content[:16]
+
+
+def named_header(*stamps: tuple[str, str]) -> str:
+    return ", ".join(f"{archive}={value}" for archive, value in stamps)
+
+
+class Public:
+    """The real app holding what a test gives it, with the generations it was given."""
+
+    def __init__(self, tmp_path) -> None:
+        self.state = app_module.app.state
+        self.tmp_path = tmp_path
+        self.built: dict[tuple[str, str], object] = {}
+
+    def build(self, archive: str, edition: str = "one", *, again: bool = False):
+        """An edition's generation, one object however often it is asked for, or, `again`, a
+        second build of the same archive."""
+        if again or (archive, edition) not in self.built:
+            more = {}
+            if edition == "two":
+                more["shapes"] = TABLES[archive]("two")["shapes"].replace(",40.", ",41.")
+            file = self.tmp_path / f"{archive}-{edition}.zip"
+            made = _build(archive, _write(file, archive, edition, **more))
+            if again:
+                return made
+            self.built[archive, edition] = made
+        return self.built[archive, edition]
+
+    def hold(self, *archives: str, edition: str = "one") -> None:
+        """Assign an edition of each archive as the app does, together."""
+        static_generations.assign(
+            app_module.app, *(self.build(archive, edition) for archive in archives), now=TU_NOW
+        )
+
+    def stamp(self, archive: str, edition: str = "one") -> str:
+        """An edition's stamp: one's from outside, two's off its own digest."""
+        found = self.build(archive, edition).identity.content[:16]
+        assert edition != "one" or found == known(archive)
+        assert edition == "one" or found != known(archive)
+        return found
+
+    def rows_under(self, archive: str) -> None:
+        """Record the archive's live rows as decoded under the generation held now."""
+        static_generations.note_rows(app_module.app, archive, self.state.static[archive])
+
+    def bodies(self, path: str) -> int:
+        return len(self.state.stamped_static_bodies.get(path, ()))
+
+
+@pytest.fixture
+def public(tmp_path, monkeypatch):
+    state = app_module.app.state
+    for name, value in {
+        "static": {},
+        "rows_generations": {},
+        "stamped_static_bodies": {},
+        **dict.fromkeys(static_generations.GROUPS, "loading"),
+    }.items():
+        monkeypatch.setattr(state, name, value, raising=False)
+    monkeypatch.setattr(cache, "_LOGGED_FAULTS", {})
+    return Public(tmp_path)
+
+
+@pytest.fixture
+def makes(monkeypatch):
+    """The path of every stamped answer made, in order."""
+    made: list[str] = []
+    real = cache._make_stamped_body
+
+    def counting(request, *args, **kwargs):
+        made.append(request.url.path)
+        return real(request, *args, **kwargs)
+
+    monkeypatch.setattr(cache, "_make_stamped_body", counting)
+    return made
+
+
+def _etag(g: str, body: bytes) -> str:
+    return f'"{g}.{hashlib.sha256(body).hexdigest()[:16]}"'
+
+
+@pytest.mark.parametrize("path", PUBLIC)
+async def test_a_public_endpoints_urls_each_answer_under_their_own_rule(public, path):
+    """Item 78, as items 19 and 20 have it for NJ Transit's: the bare URL under no-cache with a
+    validator and the stamps; the URL that names what is live the same bytes under max-age; any
+    other `g` the live answer under no-cache, none of it reflected; and a bodiless 304 to the
+    validator on each. Mutants: a `g` reflected; the ETag of the stamp alone; any `g` kept."""
+    archives = PUBLIC[path]
+    public.hold(*archives)
+    stamps = [(archive, known(archive)) for archive in archives]
+    g = "-".join(value for _, value in stamps)
+    bare = await get(path)
+    assert bare.status_code == 200 and len(bare.json()) > 0
+    assert bare.headers["cache-control"] == "no-cache"
+    assert bare.headers["x-static-generations"] == named_header(*stamps)
+    assert bare.headers["etag"] == _etag(g, bare.content)
+    asked = {
+        "": "no-cache",
+        f"?g={g}": "public, max-age=3600",
+        f"?g={STAMP_B}": "no-cache",
+        f"?g={g.upper()}": "no-cache",
+        f"?g={g[:-1]}": "no-cache",
+        f"?g={g}-{g}": "no-cache",
+        f"?g={g}&g={g}": "no-cache",
+        "?g=": "no-cache",
+        "?g=zzREFLECTEDzz": "no-cache",
+    }
+    for query, cache_control in asked.items():
+        answer = await get(path + query)
+        assert answer.status_code == 200
+        assert answer.content == bare.content, query
+        assert answer.headers["cache-control"] == cache_control, query
+        for name in ("etag", "x-static-generations", "content-type"):
+            assert answer.headers[name] == bare.headers[name], query
+        assert STAMP_B not in str(dict(answer.headers)) + answer.text
+        assert "REFLECTED" not in str(dict(answer.headers)) + answer.text
+        for validator in (bare.headers["etag"], f"W/{bare.headers['etag']}"):
+            again = await get(path + query, **{"if-none-match": validator})
+            assert (again.status_code, again.content) == (304, b"")
+            assert again.headers["cache-control"] == cache_control
+            assert again.headers["etag"] == bare.headers["etag"]
+            assert again.headers["x-static-generations"] == named_header(*stamps)
+    moved = await get(path, **{"if-none-match": f'"{g}.{"0" * 16}"'})
+    assert moved.status_code == 200 and moved.content == bare.content
+
+
+@pytest.mark.parametrize("path", PUBLIC)
+async def test_a_public_endpoints_body_is_made_once_for_a_generation(public, makes, path):
+    public.hold(*PUBLIC[path])
+    for query in ("", "?g=x", "", f"?g={'-'.join(known(a) for a in PUBLIC[path])}", ""):
+        assert (await get(path + query)).status_code == 200
+    assert makes == [path]
+    assert public.bodies(path) == 1
+    public.hold(PUBLIC[path][-1], edition="two")
+    for _ in range(3):
+        assert (await get(path)).status_code == 200
+    assert makes == [path] * 2
+    assert public.bodies(path) == 1, "the replaced generation's answer is let go"
+
+
+@pytest.mark.parametrize("path", PUBLIC)
+async def test_an_answer_kept_keeps_no_replaced_generation_alive(public, path):
+    """Item 79's last words, for one archive and for two: the answer is held, what it was made
+    from is not. The builder's own references are dropped first."""
+    archives = PUBLIC[path]
+    public.hold(*archives)
+    assert (await get(path)).status_code == 200
+    gone = [weakref.ref(public.state.static[archive]) for archive in archives]
+    public.built.clear()
+    public.hold(*archives, edition="two")
+    gc.collect()
+    assert [ref() for ref in gone] == [None] * len(archives)
+    assert public.bodies(path) == 1, "its answer is still there, until the next request"
+    assert (await get(path)).headers["x-static-generations"] == named_header(
+        *((archive, public.stamp(archive, "two")) for archive in archives)
+    )
+    assert public.bodies(path) == 1
+
+
+@pytest.mark.parametrize("path", SINGLE)
+async def test_a_public_rows_g_is_the_rows_generations_tables_while_they_trail(public, makes, path):
+    """Item 80, as item 32 has it for NJ Transit's. The rows decoded under one, two promoted: the
+    rows' `g` is answered with one's tables, stamps and ETag under no-cache, and a 304 to that
+    validator; the bare URL and two's `g` are two's; six alternating requests remake neither;
+    and once the rows move on, one's `g` is any other `g` and its answer is dropped. Mutants:
+    the rows' `g` answered with the live tables; the rows' `g` keeping the hour."""
+    (archive,) = PUBLIC[path]
+    public.hold(archive)
+    public.rows_under(archive)
+    was = await get(path)
+    public.hold(archive, edition="two")
+    one, two = known(archive), public.stamp(archive, "two")
+    for _ in range(3):
+        rows, bare = await get(f"{path}?g={one}"), await get(path)
+        assert rows.content == was.content != bare.content
+        assert rows.headers["cache-control"] == "no-cache"
+        assert rows.headers["x-static-generations"] == f"{archive}={one}"
+        assert rows.headers["etag"] == was.headers["etag"] == _etag(one, was.content)
+        assert bare.headers["x-static-generations"] == f"{archive}={two}"
+        assert bare.headers["etag"] == _etag(two, bare.content)
+        assert bare.headers["cache-control"] == "no-cache"
+    assert makes == [path] * 2 and public.bodies(path) == 2
+    kept = await get(f"{path}?g={two}")
+    assert kept.headers["cache-control"] == "public, max-age=3600"
+    assert kept.content == bare.content
+    for g, etag, status in (
+        (one, was.headers["etag"], 304),
+        (one, bare.headers["etag"], 200),
+        (two, was.headers["etag"], 200),
+    ):
+        assert (await get(f"{path}?g={g}", **{"if-none-match": etag})).status_code == status
+    # A repeated rows' `g` is not one `g`.
+    assert (await get(f"{path}?g={one}&g={one}")).content == bare.content
+
+    public.rows_under(archive)
+    moved_on = await get(f"{path}?g={one}")
+    assert moved_on.content == bare.content
+    assert moved_on.headers["x-static-generations"] == f"{archive}={two}"
+    assert moved_on.headers["cache-control"] == "no-cache"
+    assert public.bodies(path) == 1 and makes == [path] * 2
+
+
+@pytest.mark.parametrize("path", PUBLIC)
+async def test_two_builds_of_one_public_archive_are_two_answers_under_one_stamp(
+    public, monkeypatch, path
+):
+    """The ETag covers the body (3.7), and an answer is told apart by the generation and not by
+    its stamp (item 79). A second build of one archive whose tables differ is another body and
+    another validator under the same `g`. Mutant: an ETag of the stamp alone."""
+    archives = PUBLIC[path]
+    public.hold(*archives)
+    first = await get(path)
+    archive = archives[0]
+    again = public.build(archive, again=True)
+    table = {"stops": "stations" if archive == "subway" else "stops", "routes": "routes"}[
+        path.rsplit("-", 1)[1]
+    ]
+    changed = copy.deepcopy(getattr(again, table))
+    if isinstance(changed, dict):
+        next(iter(changed.values()))["lat"] = 1.25
+    else:
+        changed[0]["polylines" if "polylines" in changed[0] else "shape"] = [[[1.25, 2.5]] * 2]
+    static_generations.assign(
+        app_module.app, dataclasses.replace(again, **{table: changed}), now=TU_NOW
+    )
+    second = await get(path)
+    assert "1.25" in second.text and "1.25" not in first.text
+    assert second.headers["x-static-generations"] == first.headers["x-static-generations"]
+    assert (
+        second.headers["etag"]
+        == _etag("-".join(known(a) for a in archives), second.content)
+        != first.headers["etag"]
+    )
+    stale = await get(path, **{"if-none-match": first.headers["etag"]})
+    assert stale.status_code == 200 and stale.content == second.content
+
+
+@pytest.mark.parametrize("path", PUBLIC)
+@pytest.mark.parametrize("where", ["content", "stamp", "body", "rows"])
+async def test_a_fault_in_a_public_stamp_costs_the_stamp_and_nothing_else(
+    public, monkeypatch, caplog, path, where
+):
+    """Item 30 for these: the body the route always returned, under no-cache with no stamp and no
+    validator, logged at ERROR once for the generations and not once a request. A fault in the
+    ROWS' answer alone serves the live one, as any other `g` is."""
+    archives = PUBLIC[path]
+    public.hold(*archives)
+    good = await get(path)
+    public.state.stamped_static_bodies.clear()
+    if where in ("content", "rows"):
+        held = public.state.static[archives[-1]]
+        broken = dataclasses.replace(
+            held, identity=dataclasses.replace(held.identity, content="not a digest")
+        )
+        if where == "content":
+            public.state.static[archives[-1]] = broken
+        else:
+            static_generations.note_rows(app_module.app, archives[-1], broken)
+    else:
+
+        def raises(*_args, **_kwargs):
+            raise RuntimeError("injected")
+
+        name = {"stamp": (static_shared, "stamp"), "body": (cache, "_serialized_as_the_route_does")}
+        monkeypatch.setattr(*name[where], raises)
+    with caplog.at_level(logging.ERROR, logger="main"):
+        for _ in range(3):
+            answer = await get(f"{path}?g={STAMP_B}")
+            assert answer.status_code == 200
+            assert answer.content == good.content
+            assert answer.headers["cache-control"] == "no-cache"
+            named = {"etag", "x-static-generations"} & set(answer.headers)
+            assert named == ({"etag", "x-static-generations"} if where == "rows" else set())
+    faults = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(faults) == 1 and faults[0].startswith(path)
+
+
+@pytest.mark.parametrize("path", PUBLIC)
+async def test_a_public_endpoint_that_is_not_ready_answers_as_it_always_has(public, path):
+    """Item 21: a 503 while its group loads, and [] under no-cache where its load failed, neither
+    with a stamp or a validator, whatever is asked."""
+    for stored, status, cache_control in (("loading", 503, None), ("failed", 200, "no-cache")):
+        setattr(public.state, PUBLIC_GROUPS[path], stored)
+        for query in ("", f"?g={STAMP_A}"):
+            answer = await get(path + query)
+            assert answer.status_code == status
+            assert answer.headers.get("cache-control") == cache_control
+            assert not {"etag", "x-static-generations"} & set(answer.headers)
+            if status == 200:
+                assert answer.json() == []
 
 
 # ---------------------------------------------------------------------------
@@ -1219,6 +1543,77 @@ async def test_a_cold_starts_alerts_name_no_stamp_through_retention_and_a_promot
     assert "static_generations" not in promoted
     assert _alert_ids(promoted) == ["njt-penn-platforms"]
     assert [alert["provenance"] for alert in promoted["alerts"]] == ["retained"]
+
+
+# The other alert systems whose stations a stamped archive supplies (Step 4c, item 84), each with
+# that archive.
+ALERTED = {"subway": "subway"}
+
+
+@pytest.mark.parametrize("system", ALERTED)
+async def test_each_systems_stamp_is_read_where_its_own_response_arrives(
+    rows_world, alerts_world, tmp_path, system
+):
+    """Item 37's rule for the others. A swap while ANOTHER feed is still out names what was held
+    when this system's response landed; a swap while its own is out, what is held when it lands;
+    a poll it fails leaves its stamp with its alerts. NJ Transit's beside it does not move.
+    Mutants: the stamps read after the gather; read as /api/alerts answers."""
+    wire, archive, made = alerts_world, ALERTED[system], Public(tmp_path)
+    one, two = made.stamp(archive), made.stamp(archive, "two")
+    beside = {"njt": STAMP_A}
+    assert (await wire.poll(set()))["static_generations"] == beside, "none held, so none named"
+    made.hold(archive)
+    assert (await get("/api/alerts")).json()["static_generations"] == beside
+    assert (await wire.poll(set()))["static_generations"] == {**beside, archive: one}
+
+    async def a_swap_while(held: str, edition: str) -> dict:
+        wire.outcome(set())
+        waiting, release = wire.hold(held)
+        poll = asyncio.create_task(wire.refresh())
+        await waiting.wait()
+        await asyncio.sleep(0)
+        made.hold(archive, edition=edition)
+        release.set()
+        await poll
+        body = (await get("/api/alerts")).json()
+        assert _systems_ok(body) == dict.fromkeys(ALERT_SYSTEMS, True)
+        return body["static_generations"]
+
+    assert await a_swap_while("bus", "two") == {**beside, archive: one}
+    assert await a_swap_while(system, "one") == {**beside, archive: one}
+    assert await a_swap_while(system, "two") == {**beside, archive: two}
+    made.hold(archive)
+    assert (await wire.poll({system}))["static_generations"] == {**beside, archive: two}
+    assert (await wire.poll(set()))["static_generations"] == {**beside, archive: one}
+
+
+@pytest.mark.parametrize("system", [*ALERTED, "njt"])
+async def test_a_reader_that_raises_costs_its_system_the_stamp_and_never_its_alerts(
+    rows_world, alerts_world, tmp_path, monkeypatch, system
+):
+    """Choice 24, pinned (6.3's "Owed to Step 4"). The fault is logged and that system's stamp
+    left off; its alerts, and every other system's stamp, are as they were. Mutant: the guard in
+    fetch_service_alerts' read_stamp removed, by which the system fails the poll."""
+    wire, made = alerts_world, Public(tmp_path)
+    made.hold(*dict.fromkeys(ALERTED.values()))
+    whole = await wire.poll(set())
+    archives = {**ALERTED, "njt": "njt"}
+    assert sorted(whole["static_generations"]) == sorted(set(archives.values()))
+    real = pollers._alert_stamp_readers
+
+    def one_raises(state):
+        def broken():
+            raise RuntimeError("injected")
+
+        return {**real(state), system: broken}
+
+    monkeypatch.setattr(pollers, "_alert_stamp_readers", one_raises)
+    body = await wire.poll(set())
+    left = {k: v for k, v in whole["static_generations"].items() if k != archives[system]}
+    assert body.get("static_generations", {}) == left
+    assert _alert_ids(body) == ["njt-penn-platforms"]
+    assert [alert["provenance"] for alert in body["alerts"]] == ["reported"]
+    assert _systems_ok(body) == dict.fromkeys(ALERT_SYSTEMS, True)
 
 
 async def test_a_swap_held_at_the_trains_polls_await_pairs_no_rows_with_the_others_stamp(

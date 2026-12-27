@@ -14,7 +14,7 @@ finishes on the publication they started with.
 THE LIVE-STATE RULE: the rows a poll writes carry the generation it decoded them under
 (app.state.rows_generations, by archive, as njt_rows_generation is NJ Transit's), and a
 board names them from that one, never from the newest; only a station that one does not
-name is the newest's to answer for, and then with none of those rows (_board). At its first
+name is the newest's to answer for, and then with none of those rows (answered_from). At its first
 decoded poll under another generation a system's older live state is not carried in (pollers'
 refreshers say what each drops).
 
@@ -23,18 +23,24 @@ strings the warmups store beside them (app.state.<group>_static_status) are the 
 own record of their last attempt: the transition log reads them, and here only a stored
 "failed" is read, for a group that holds nothing.
 
+WHAT AN ANSWER NAMES (Step 4c): a static table the generations it was built from
+(serve_tables), a live envelope the ones its rows were decoded under (rows_stamps), and a board
+the one it is answered from (board_stamps), so an open page can tell that a table it holds has
+been replaced, and joins nothing across the two.
+
 Nothing in this module checks or downloads an archive. The cold start's warmups and Step 4b's
 refresh (static_refresh.check_public) do, and each assigns through `assign`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any, Generic, NamedTuple, TypeVar
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 
+from cache import RowsGeneration, generation_stamp, serve_stamped_static
 from ferry_static import FerryGeneration
 from path_static import PathGeneration
 from railroad_static import RailroadGeneration
@@ -57,7 +63,7 @@ ARCHIVES = (SUBWAY, *RAILROADS.values(), PATH, FERRY)
 # and this module imports no poller. IN STEP WITH THE TABLES: under item 38 a stamped table joins
 # no alerts whose feed names none, and a feed that names a stamp is joined by no table that names
 # none, so a system is here exactly when its two static endpoints name a stamp.
-STAMPED_ALERT_ARCHIVES = {"njt": "njt"}
+STAMPED_ALERT_ARCHIVES = {"subway": SUBWAY, "njt": "njt"}
 
 # Each warmup group: its stored string's name on app.state, and the archives whose
 # generations make it ready. The railroads are one group of two archives, ready when either
@@ -147,7 +153,7 @@ _Held = TypeVar("_Held")
 
 class Board(NamedTuple, Generic[_Held]):
     """What one station's board is answered from: a generation of its archive's type, None while
-    none is held, and whether the live rows held are its to serve (_board)."""
+    none is held, and whether the live rows held are its to serve (answered_from)."""
 
     generation: _Held | None
     serves_the_rows: bool
@@ -158,10 +164,12 @@ class Board(NamedTuple, Generic[_Held]):
         return (held or {}) if self.serves_the_rows else {}
 
 
-def _board(state: object, archive: str, station: str, table: str = "stops") -> Board[Any]:
+def answered_from(
+    rows: _Held | None, live: _Held | None, station: str, table: str = "stops"
+) -> Board[_Held]:
     """What the board of `station` is answered from, `table` its generation's stations (items
-    70 and 76 of "Open at the build"): the generation `archive`'s live rows were decoded under,
-    or the live one while none are held.
+    70, 76 and 83 of "Open at the build"): `rows`, the generation its archive's live rows were
+    decoded under, or `live`, the one held now, while no rows' is recorded.
 
     AND THE LIVE ONE FOR A STATION THE ROWS' DOES NOT NAME AND IT DOES. A feed that fails keeps
     its rows, so across a swap that brings a station a new id the rows' generation can go on
@@ -171,12 +179,16 @@ def _board(state: object, archive: str, station: str, table: str = "stops") -> B
     feed names, joined to the route the older schedule gives its boat, and one answer is of one
     generation. The first poll decoded under the live one fills it. An id both name is the
     rows' always: the same id can be another station in the newer table."""
-    rows, live = _rows(state).get(archive), _held(state).get(archive)
     if rows is None:
         return Board(live, True)
     if live is not None and station in getattr(live, table) and station not in getattr(rows, table):
         return Board(live, False)
     return Board(rows, True)
+
+
+def _board(state: object, archive: str, station: str, table: str = "stops") -> Board[Any]:
+    """answered_from, for one of this module's archives."""
+    return answered_from(_rows(state).get(archive), _held(state).get(archive), station, table)
 
 
 def subway_board(state: object, station_id: str) -> Board[SubwayGeneration]:
@@ -197,6 +209,85 @@ def path_board(state: object, stop_id: str) -> Board[PathGeneration]:
 def ferry_board(state: object, stop_id: str) -> Board[FerryGeneration]:
     """The same for a ferry dock, whose rows' buckets are keyed by the routes' long names."""
     return _board(state, FERRY, stop_id)
+
+
+# ---------------------------------------------------------------------------
+# What the answers name (Step 4c; the design's 4.4, "Open at the build" items 78 to 82)
+# ---------------------------------------------------------------------------
+
+
+def _digests(generations: Mapping[str, Any]) -> tuple[tuple[str, str | None], ...]:
+    """(archive, content digest) for each of `generations`, in their order, which is the
+    header's. Read defensively: one whose `content` cannot be read has no stamp, and its answer
+    is served unstamped (cache.serve_stamped_static, item 30)."""
+    return tuple(
+        (archive, getattr(getattr(generation, "identity", None), "content", None))
+        for archive, generation in generations.items()
+    )
+
+
+def serve_tables(
+    request: Request,
+    response: Response,
+    *,
+    endpoint: str,
+    live: Mapping[str, Any],
+    tables: Callable[[Mapping[str, Any]], list[dict]],
+) -> Response | list[dict]:
+    """A static endpoint's ready answer, stamped (items 78 to 80). `live` is the generation held
+    for each archive the endpoint serves, by archive, in the header's order and only those held;
+    `tables` builds its payload from such a mapping.
+
+    The rows' `g` beside it is made archive by archive: the generation that archive's live rows
+    were decoded under where one is recorded, and the live one where none is."""
+    decoded = _rows(request.app.state)
+    rows = {
+        archive: held if decoded.get(archive) is None else decoded[archive]
+        for archive, held in live.items()
+    }
+    return serve_stamped_static(
+        request,
+        response,
+        endpoint=endpoint,
+        source=tuple(live.values()),
+        digests=_digests(live),
+        content=lambda: tables(live),
+        rows=RowsGeneration(
+            source=tuple(rows.values()), digests=_digests(rows), content=lambda: tables(rows)
+        ),
+    )
+
+
+def rows_stamps(state: object, where: str, *archives: str) -> dict[str, str] | None:
+    """`static_generations` for the envelope `where` serves: for each of `archives`, the stamp
+    of the generation the rows in that answer were decoded under (item 81), never the newest, so
+    a page first sees a new stamp on the poll whose rows are new. An archive with no rows'
+    generation recorded, or whose stamp cannot be made, is left out; None where all are, and the
+    field is then left off the wire. READ WITH THE ROWS, in one step of the loop: a poll writes
+    the two together (note_rows)."""
+    rows = _rows(state)
+    named = {}
+    for archive in archives:
+        # Named apart where the envelope serves several, so a fault is logged once for each.
+        of = where if len(archives) == 1 else f"{where} ({archive})"
+        value = generation_stamp(of, rows.get(archive))
+        if value is not None:
+            named[archive] = value
+    return named or None
+
+
+def board_stamps(
+    state: object, where: str, archive: str, board: Board[Any]
+) -> dict[str, str] | None:
+    """`static_generations` for one station's board (item 82), and what a `g` is judged against
+    (cache.refuse_a_stale_board): the stamp of the ONE generation the board is answered from,
+    the rows' own or, for a station only the live one names, the live one. None where no rows'
+    generation is recorded for the archive: a board that serves what is held under no generation
+    has none for a `g` to be stale against."""
+    if _rows(state).get(archive) is None:
+        return None
+    value = generation_stamp(where, board.generation)
+    return {archive: value} if value is not None else None
 
 
 # ---------------------------------------------------------------------------

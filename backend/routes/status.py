@@ -108,8 +108,8 @@ async def get_alerts(request: Request, response: Response) -> dict:
             # Release 2, Step 3 (Q24; "Open at the build" items 22 and 36): by archive, the
             # stamp of the generation the server held when that system's alerts were last
             # fetched successfully (pollers._note_alert_generations), never the one held as it
-            # answers. The page joins NJ Transit's alerts to its stations only while its own
-            # stamp agrees.
+            # answers. The page joins a system's alerts to its stations only while its own
+            # stamp for them agrees.
             "static_generations": _fetched_generations(entry),
         }
     if entry["error"]:
@@ -122,8 +122,8 @@ async def get_alerts(request: Request, response: Response) -> dict:
 def _fetched_generations(entry: dict) -> dict[str, str] | None:
     """AlertFeed.static_generations (items 36 and 37): archive to the stamp of the generation
     the server held when that system's own alerts response arrived, in the poll that last
-    decoded it, NJ Transit's alone until Step 4 names the others; null where no such response
-    has arrived under a held generation, and then left off the wire."""
+    decoded it, for each system static_generations.STAMPED_ALERT_ARCHIVES names (item 84); null
+    where no such response has arrived under a held generation, and then left off the wire."""
     return dict(entry.get("static_generations") or {}) or None
 
 

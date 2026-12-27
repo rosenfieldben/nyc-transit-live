@@ -437,8 +437,11 @@ def main_script() -> None:
     # ---- (b) ---------------------------------------------------------------
     rule(f"(b) SERVED /api/subway-arrivals/{STATION_ID} : two contributors, each dated")
     golden = json.loads(world.GOLDEN.read_text())
+    # Less the one member Release 2's Step 4c adds, the stamp of the schedule the board is
+    # answered from (backend/tests/test_f03_boards.py checks it for what it is).
+    handed = {key: value for key, value in board_1.items() if key != "static_generations"}
     check(
-        board_1 == golden,
+        handed == golden,
         "the served board is tests/e2e/fixtures/f03_board_219.json, the body the browser "
         "half renders",
     )

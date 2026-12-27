@@ -25,12 +25,19 @@ real fetchers. THE CLOCK IS HELD: time.time() answers one instant throughout, wh
 every field that carries a clock (fetched_at, served_at, feed_timestamp, retained_since),
 and the PATH identity epoch, minted from random bytes at boot, is held at one value. The poll
 loop's own schedule runs on the event loop's monotonic clock and is not held.
+
+ONE MEMBER IS CUT BEFORE A LIVE BODY IS HASHED (Release 2, Step 4c; the design's "Open at the
+build", item 91). An envelope and a board gain `static_generations`, which names the schedule
+their rows were decoded under, and must otherwise be the bytes they were: so that one member
+is taken out of the bytes received (without_the_stamps) and what is left is hashed against the
+literal as first committed. The eight static tables are hashed whole: nothing is added to them.
 """
 
 import asyncio
 import csv
 import hashlib
 import io
+import json
 import time
 import zipfile
 
@@ -526,11 +533,33 @@ async def _polls(world: World, more: int = 3) -> None:
     raise AssertionError("the poll loop stopped")
 
 
+# The one member an envelope or a board gains, as the wire carries it: after the member before
+# it, since a model's last field is served last. Inside a JSON string its quotes would be
+# escaped, so these bytes are a member's name and never a value's text.
+STAMPS_MEMBER = b',"static_generations":'
+# The static tables, which gain nothing and are hashed as received.
+TABLES = ("-stops", "-routes")
+
+
+def without_the_stamps(body: bytes) -> bytes:
+    """`body` with its `static_generations` member cut out, that member and nothing else, and
+    `body` itself where it has none. The rest is not parsed and written again: what is hashed
+    is the bytes that were sent."""
+    at = body.find(STAMPS_MEMBER)
+    if at < 0:
+        return body
+    assert body.count(STAMPS_MEMBER) == 1, "one answer names its generations once"
+    after = body[at + len(STAMPS_MEMBER) :].decode()
+    _, length = json.JSONDecoder().raw_decode(after)
+    return body[:at] + after[length:].encode()
+
+
 async def _answers(client: httpx.AsyncClient) -> dict[str, tuple[int, str]]:
     found = {}
     for path in ASKED:
         response = await client.get(path)
-        found[path] = (response.status_code, hashlib.sha256(response.content).hexdigest())
+        body = response.content if path.endswith(TABLES) else without_the_stamps(response.content)
+        found[path] = (response.status_code, hashlib.sha256(body).hexdigest())
     return found
 
 
@@ -825,6 +854,36 @@ ACE_FAILING: dict[str, tuple[int, str]] = {
         "fcfd34ecb6a6613a0ad035dc9fd118cc73a9061c3a2cb5f2deafbca5970c02ce",
     ),
 }
+
+
+# A body as FastAPI sends one, around the member: what stands before it, and what follows.
+STAMPED_BODIES = {
+    "last": (b'{"fetched_at":1.5,"trains":[{"id":"t"}]', b"}"),
+    "before another member": (b'{"systems":{"path":{"ok":true}}', b',"served_at":2.0}'),
+    "beside names like it": (b'{"static_generation":"x","n":[{"a":{}}]', b',"generations":{}}'),
+    "beside its own name in a value": (
+        b'{"name":"a \\",\\"static_generations\\":{}\\" station \xc3\xa9"',
+        b"}",
+    ),
+}
+STAMPS = {
+    "one archive": b'{"path":"0123456789abcdef"}',
+    "two archives": b'{"railroad_LIRR":"0123456789abcdef","railroad_MNR":"fedcba9876543210"}',
+    "null": b"null",
+}
+
+
+@pytest.mark.parametrize("around", list(STAMPED_BODIES))
+@pytest.mark.parametrize("stamps", list(STAMPS))
+def test_the_cut_takes_the_one_member_and_no_other_byte(around, stamps):
+    before, after = STAMPED_BODIES[around]
+    body = before + STAMPS_MEMBER + STAMPS[stamps] + after
+    whole = json.loads(body)
+    assert without_the_stamps(body) == before + after
+    assert whole.pop("static_generations", "absent") != "absent"
+    assert json.loads(without_the_stamps(body)) == whole
+    # And a body that names no generation is its own bytes.
+    assert without_the_stamps(before + after) == before + after
 
 
 async def test_every_answer_with_every_archive_loaded_and_every_feed_decoding(world):

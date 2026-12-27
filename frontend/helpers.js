@@ -358,10 +358,11 @@ function stationTrunks(routes) {
    every caller that hands one meant: PATH's `[]` (no routes, so a dot either way), every caller
    written before complexes, and a station the payload gives no complex_id. THE LAST IS REAL FOR
    AN HOUR after a deploy, and this branch's review measured it (finding H1): /api/subway-stops
-   is served max-age=3600 while the scripts are revalidated, so a returning rider runs this code
-   on yesterday's payload. Read as "a stop alone", that payload rang 14 stations and named no
-   subway station in Manhattan at zoom 12 or 13 while Names read pressed; read as F9's answer, it
-   draws yesterday's map until the next fetch, which is the least a rider can be surprised by.
+   was served max-age=3600 while the scripts are revalidated, so a returning rider ran this code
+   on yesterday's payload (since Release 2, Step 4c the URL that names the publication alone is,
+   and an open page that follows a swap can still be handed it). Read as "a stop alone", that
+   payload rang 14 stations and named no subway station in Manhattan at zoom 12 or 13 while Names
+   read pressed; read as F9's answer, it draws yesterday's map until the next fetch, which is the least a rider can be surprised by.
    The backend keeps the same distinction on the wire (complex_id None is "no index loaded",
    never "a complex of one"). */
 const HUB_TRUNKS_AT_ONE_STOP = 3;
@@ -1705,8 +1706,8 @@ const FETCH_DEADLINE_MS = 15000;
 
    The deploy hazard systems/shared.js's fetchRoutesPayload exists for, as a pure predicate so it
    can be asked here rather than in a browser. /api/railroad-routes and /api/njt-routes are
-   static-derived and served under an hour-long cache, so a release that ADDS a field to one of
-   them ships a frontend reading that field against a response held from before the backend
+   static-derived and, at the URL that names their publication, served under an hour-long cache, so
+   a release that ADDS a field to one of them ships a frontend reading that field against a response held from before the backend
    rolled. Absent, not malformed: nothing errors, and every tag silently prints a fallback.
 
    "SOME ENTRY CARRIES IT", NOT "EVERY ENTRY DOES", and that is the whole subtlety. A payload

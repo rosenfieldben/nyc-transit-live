@@ -199,7 +199,8 @@ def test_railroad_route_colour_fields_are_additive():
     # THE WIRE SHAPE IS ADDITIVE: a payload built before color/text_color existed
     # still validates, and both come back None rather than missing. This is what the
     # None defaults on the model buy, and it is not cosmetic: /api/railroad-routes
-    # is cacheable for an hour, so a client holding a payload from before the fields
+    # is cacheable for an hour (at the URL that names its publication, since Release 2,
+    # Step 4c), so a client holding a payload from before the fields
     # were served must not start failing the moment the server adds them. Removing
     # either default fails here.
     before = RailroadRoute.model_validate(

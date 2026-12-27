@@ -65,10 +65,12 @@ def _contract_monitor() -> str:
 
 def test_the_read_before_a_deploy_has_six_conditions():
     """4.10's four conditions, Step 2's ruling 4's fifth with the reason Step 4b's rulings
-    restate for it, and Step 4b's own sixth ("Open at the build", item 69, its reason as item
-    74 restates it), each as the operator reads it. The last two are pinned whole, on to the
-    sentence after them, their reasons being what a reader weighs them by; and the fifth's old
-    reason, a cold start as the only recovery, is gone, and the sixth's first one."""
+    restate for it and how its second half is read (Step 4c's ruling 93: by the run's
+    conclusion, with its three limits), and Step 4b's own sixth ("Open at the build", item 69,
+    its reason as item 74 restates it), each as the operator reads it. The last two are pinned
+    whole, on to the sentence after them, their reasons being what a reader weighs them by; and
+    the fifth's old reason, a cold start as the only recovery, is gone, and the sixth's first
+    one."""
     runbook = _runbook()
     assert (
         "before any merge Railway deploys, and before a hand Redeploy**, read `GET /api/status` "
@@ -84,8 +86,14 @@ def test_the_read_before_a_deploy_has_six_conditions():
         "cold start must mint);",
         "5. no publisher is refusing: `subway_feeds.failed`, `railroad_feeds.failed`, "
         "`path_feeds.failed`, `ferry_feeds.failed` and `njt_feeds.failed` are all empty, and the "
-        "newest scheduled monitor run's static lines show no publisher unreachable (the running "
-        "process holds a good generation of every archive and keeps serving it through a "
+        "newest scheduled monitor run's static lines show no publisher unreachable, which that "
+        "run's conclusion answers when it is `success` and the run is a first attempt (a static "
+        "line that finds its publisher unreachable is a `FAIL`, and a run with any `FAIL` ends in "
+        "failure; a re-run never mints, so it can conclude `success` having asked NJ Transit "
+        "nothing). It answers for NJ Transit only while the monitor's two NJ Transit secrets are "
+        "set, and a run that concluded in failure answers nothing by its conclusion, so its log "
+        "is read (the running process holds a good generation of every archive and keeps "
+        "serving it through a "
         "publisher's outage, where a cold start into that outage serves nothing of that system "
         "until the publisher answers: on 2026-12-10 NYC Ferry's whole host answered 503 for "
         "hours); 6. ",

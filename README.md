@@ -25,12 +25,14 @@ A visitor who lands during a backend cold start still gets a full map without
 reloading: the static loaders (route lines, station dots, AirTrain) retry with
 doubling backoff (1s up to 30s) until they populate, matching the backend's
 warmup semantics (a warming group 503s; a failed group serves an empty payload
-under no-cache while its server-side retry heals it, so an empty 200 means "ask
-again later", never success). Each loader's retry stops once it has populated. NJ
-Transit's two tables are fetched again when a live answer names another publication (see
-"The page's stamp" under Monitoring); a new publication of the subway's, a railroad's,
-PATH's or the ferry's, which the server takes while it runs, reaches an open page when it
-is reloaded, until Release 2's Step 4c.
+under no-cache while its server-side retry heals it, so an empty 200 that names no
+publication means "ask again later", never success; one that names the publication it was
+built from is that publication's answer). Each loader's retry stops once it has an answer.
+Each system's two tables are fetched again when a live answer names another publication of
+its archive than theirs (see "The page's stamp" under Monitoring), so a publication the
+server takes while it runs reaches an open page at its next poll, and so does a railroad
+system that had not loaded when the page did. AirTrain's table is the exception: its file
+changes only with a deploy, and an open page takes it when it is reloaded.
 
 Clicking a subway station marker shows the upcoming trains in each direction
 with live countdowns, and any active service alerts affecting that station in a
@@ -51,8 +53,9 @@ in memory (the stops a train placement discards are exactly those arrival times)
 so a click is served from memory without hitting the MTA. The endpoints involved:
 
 - `GET /api/subway-stops`: station markers `[{id, name, lat, lon}]`, from the
-  publication the server holds, which its refresh replaces while it runs (cached
-  by the browser for an hour).
+  publication the server holds, which its refresh replaces while it runs. The answer
+  names that publication, and an open page follows it to the next one ("The page's
+  stamp" under Monitoring), as with every system's stops and routes below.
 - `GET /api/subway-arrivals/{station_id}` — `{fetched_at, station_id,
   station_name, directions: {Northbound, Southbound}}` from the in-memory index,
   refreshed each poll; the frontend ticks the countdowns down between polls.
@@ -62,7 +65,7 @@ into a per-system in-memory index (each system's stops and its `railroad_arrival
 are its own namespace, so the arrivals endpoint is keyed by system):
 
 - `GET /api/railroad-stops`: station markers `[{system, id, name, lat, lon}]`,
-  from the publications the server holds, cached by the browser for an hour; a
+  from the publications the server holds, each system's named by itself; a
   system whose static GTFS did not load contributes nothing until a later try
   loads it (empty list, not an error, when none loaded).
 - `GET /api/railroad-arrivals/{system}/{stop_id}`: `{fetched_at, system,
@@ -1117,30 +1120,35 @@ run rather than how long to wait between attempts.)
 While a static group is still loading, its decorative endpoints
 (`/api/subway-stops`, `/api/subway-routes`, `/api/railroad-stops`,
 `/api/railroad-routes`) return 503 rather than an empty list, so a browser never
-caches an empty payload for the hour-long `max-age` during a cold start; a failed
-group serves `[]` with `no-cache` so a later retry is picked up.
+takes an empty payload for an answer during a cold start; a failed group serves `[]`
+with `no-cache` and no stamp, so a later retry is picked up.
 
-**The page's stamp (Release 2, Step 3).** A static answer names the publication it was
+**The page's stamp (Release 2, Steps 3 and 4c).** A static answer names the publication it was
 built from, and a live answer the publication its rows were decoded under, so an open page
 can tell when its tables are behind. The stamp is the first 16 hexadecimal digits of a
 generation's `content` digest (`static_archives.<archive>.generation.content` in
 `/api/status`), and for AirTrain of the sha256 of `data/airtrain_jfk.json` as the process
-read it at startup; one function makes it (`static_shared.stamp`). Until Step 4c,
-`/api/njt-stops`, `/api/njt-routes` and `/api/airtrain` alone name it, in an
-`X-Static-Generations` header (`njt=0123456789abcdef`); every other static endpoint is
-served as before. Each of the three has two URLs:
+read it at startup; one function makes it (`static_shared.stamp`). The stops and routes
+endpoints of the subway, the railroads, PATH, the ferry and NJ Transit, and
+`/api/airtrain`, name it in an `X-Static-Generations` header (`njt=0123456789abcdef`). The
+railroads' two are built from two archives and name each one held, the LIRR's first
+(`railroad_LIRR=..., railroad_MNR=...`), or the one alone while the other has not loaded.
+NJ Transit's and AirTrain's have done so since Step 3, the rest since Step 4c;
+`/api/bus-route/{route_id}` names none until the design's Step 4d. Each of the eleven has
+two URLs:
 
 - **the bare URL**, served `Cache-Control: no-cache` with a strong `ETag` made of the stamp
   and a hash of the body as sent, so a reload revalidates (a conditional request answers
   304 with no body) instead of reusing an hour-old table, and a deploy that changes the body
   of an unchanged publication changes the `ETag`. For up to an hour after the deploy that
-  brings this in, a browser that fetched the bare URL in the hour before can still answer a
-  reload from that copy, served `max-age=3600` and unstamped; the page then refetches on its
-  first trains answer, which names a stamp the copy does not;
+  brings this in for a system, a browser that fetched the bare URL in the hour before can
+  still answer a reload from that copy, served `max-age=3600` and unstamped; the page then
+  refetches on that system's first live answer, which names a stamp the copy does not;
 - **the stamped URL**, `?g=<stamp>` (the stamps in the header's order, joined by a hyphen),
-  served `public, max-age=3600`, since it names one publication for its whole life. On
-  `/api/njt-stops` and `/api/njt-routes`, a `g` naming the publication the trains' rows were
-  decoded under, while a newer one is live, is answered with that publication's table, its
+  served `public, max-age=3600`, since it names one publication for its whole life (the
+  railroads', one of each). On the ten a live answer can name, a `g` naming the publication
+  the system's rows were decoded under, while a newer one is live, is answered with that
+  publication's table (for the railroads, system by system), its
   own stamp in the header and its own `ETag`, under `no-cache` (a conditional request for it
   answers 304): the server still holds it, and a page whose tables are newer than the rows
   (one loaded between a swap and the next decode, or after a promotion while the trains poll
@@ -1152,28 +1160,37 @@ served as before. Each of the three has two URLs:
   a stamped URL can serve the older body, as every static URL could before.
 
 A loading endpoint is still a 503 and a failed or unconfigured one still `[]` under
-`no-cache`, neither stamped. `/api/njt-trains` and `/api/njt-arrivals/{stop_id}` carry
-`static_generations` (`{"njt": "<stamp>"}`), the stamp of the publication their rows were
-decoded under, and `/api/alerts` the stamp of the publication the server held when NJ
-Transit's own alerts response arrived, in the poll that last decoded it (read as that
+`no-cache`, neither stamped. Each system's vehicles answer carries `static_generations`
+(`{"njt": "<stamp>"}`; `/api/railroads` names each system by itself), the stamp of the
+publication its rows were decoded under, and each station's board the stamp of the one
+publication it is answered from: its rows', or the live one for a station only the live one
+names, whose board then has the station's name and no departure until a poll decodes under it.
+`/api/alerts` carries, for each system with an alerts feed and a stamped archive (the bus has
+none until Step 4d), the stamp of the publication the server held when
+that system's own alerts response arrived, in the poll that last decoded it (read as that
 response arrives, never once the poll's slower feeds have landed), so alerts fetched before
 a swap keep the stamp they were fetched under, through failed polls too, an undecodable
 response included, and are never joined to the new tables; a stamp that is not there (no
-response yet under a held publication) is left off. A board asked with a `g` other than its rows' stamp answers
-**409** (`no-store`, the rows' stamp in its header, a fixed sentence), never the departures
-of whichever station the id names now; a board asked with no `g` is answered as before, so a
-tab still running the page from before the deploy behaves as it did. If a stamp, a
+response yet under a held publication) is left off. An assignment of an archive that alerts
+wait on, a first one or a replacement, ends the alerts poll's sleep, so `/api/alerts` names the
+new publication within one fetch of it and not up to a minute later. A board asked with a `g`
+other than the stamp it is answered from answers **409** (`no-store`, that stamp in its header,
+a fixed sentence), never the departures of whichever station the id names now. A railroad
+board's `g` is its own system's stamp; it also takes both systems' joined by a hyphen, judged by
+its own system's half, which is what the page from before Step 4c asks by and a tab open since
+then goes on asking. A board asked with no `g` is answered as before, so a tab still running the
+page from before Step 3 behaves as it did. If a stamp, a
 validator or a body cannot be made, the endpoint answers its body unstamped under
 `no-cache`, logged once per publication.
 
-What an open tab does at a swap: when a live answer names an NJ Transit stamp its tables do
-not hold, the page refetches the two NJ Transit tables at the stamped URL, once each per
-stamp, builds the new stations, coordinates, lines and arrivals URLs, and swaps them in at
+What an open tab does at a swap, of any of the six archives: when a live answer names a stamp
+its tables do not hold, the page refetches that system's two tables at the stamped URL, once each
+per stamp, builds the new stations, coordinates, lines and arrivals URLs, and swaps them in at
 once, saying nothing. An open board moves to the same station's new entry (matched by name
 and system, never by id alone, since a renumbering hands ids to other stations), and one
 whose station is gone closes as the rider's own close does. The page joins nothing across two
-publications: while its stops table and a trains answer name different stamps, a train is
-drawn where the server placed it and links no station, it follows the track only where its
+publications. For NJ Transit: while its stops table and a trains answer name different stamps,
+a train is drawn where the server placed it and links no station, it follows the track only where its
 routes table names the trains' stamp too (otherwise it glides in a straight line from stop to
 stop, as it always has without route geometry), and while its tables and `/api/alerts` name
 different stamps, or `/api/alerts` names none while its tables name one, NJ Transit's alerts are
@@ -1185,11 +1202,16 @@ while NJ Transit's alerts feed is failing; the banner carries NJ Transit's agenc
 throughout. A station's own route ids (its tags, its chips and their names) join the routes
 table only while the stations table and the routes table name the same stamp, never under a
 board's or a train's: while one of the two has reloaded and the other has not, those lines are
-drawn as a route the table lacks is drawn. The same reload is built for every archive, and
-fires for the others once Step 4c names their stamps. Until then a page open across a swap of
-the subway's, a railroad's, PATH's or the ferry's keeps the tables it loaded until it is
-reloaded, and a reload within the hour can still draw the browser's cached copy
-(`max-age=3600`).
+drawn as a route the table lacks is drawn.
+
+The other four systems follow the same rules, and two things a rider can see come with them. From
+the poll that names a new stamp until that system's next poll, up to 20 s, its trains and boats are
+drawn as ones the routes table does not know: a route's id for its name and code, on the neutral
+colour (that poll's rows arrive before the tables they belong to, and a table's landing redraws no
+mark but at its first load in the page). And from a swap or a cold start until `/api/alerts` names
+the new publication and the page has read it, normally within its own minute, that system's stop and
+route alerts are off its stations, as NJ Transit's are above. A tab that was open across Step 4c's
+deploy meets both once, at its first poll after it, with no swap.
 
 The feed envelopes (`/api/buses`, `/api/subways`, `/api/railroads`) carry
 `fetched_at` (this server's poll time) and `feed_timestamp` (the feed's own
@@ -1347,7 +1369,12 @@ and `GET /healthz` and go ahead only when all six hold:
    start must mint);
 5. no publisher is refusing: `subway_feeds.failed`, `railroad_feeds.failed`,
    `path_feeds.failed`, `ferry_feeds.failed` and `njt_feeds.failed` are all empty, and the
-   newest scheduled monitor run's static lines show no publisher unreachable (the running
+   newest scheduled monitor run's static lines show no publisher unreachable, which that run's
+   conclusion answers when it is `success` and the run is a first attempt (a static line that
+   finds its publisher unreachable is a `FAIL`, and a run with any `FAIL` ends in failure; a
+   re-run never mints, so it can conclude `success` having asked NJ Transit nothing). It answers
+   for NJ Transit only while the monitor's two NJ Transit secrets are set, and a run that
+   concluded in failure answers nothing by its conclusion, so its log is read (the running
    process holds a good generation of every archive and keeps serving it through a
    publisher's outage, where a cold start into that outage serves nothing of that system
    until the publisher answers: on 2026-12-10 NYC Ferry's whole host answered 503 for hours);

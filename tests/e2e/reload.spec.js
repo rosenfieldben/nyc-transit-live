@@ -1531,7 +1531,7 @@ test("R3h. item 86: a first railroad answer naming one system stamps that system
 /* ---------------- ruling 87: an answer that names a stamp is taken, whatever it carries ---------------- */
 
 for (const sys of SYSTEMS) {
-  test(`R3i ${sys.name}. ruling 87: a swap to a publication that draws no line lets the replaced one's lines go, and the loader settles`, async ({ page }) => {
+  test(`R3i. ${sys.name}: ruling 87: a swap to a publication that draws no line lets the replaced one's lines go, and the loader settles`, async ({ page }) => {
     // The design's owed case (6.3, Known gaps: "a swap from shapes to none, reading the lines drawn"). As first
     // built the empty answer replaced nothing: the old publication's lines stayed drawn, and the loader asked
     // again for as long as the publication lasted.
@@ -1591,7 +1591,7 @@ test("R3j. ruling 87: a first load of publications that draw no line settles on 
 /* ---------------- ruling 89: a station with no served name, and a route the next schedule renumbers ---------------- */
 
 for (const sys of SYSTEMS) {
-  test(`R3l ${sys.name}. ruling 89: a station with no served name is carried across a swap to no other, whichever surface has it open`, async ({ page }) => {
+  test(`R3l. ${sys.name}: ruling 89: a station with no served name is carried across a swap to no other, whichever surface has it open`, async ({ page }) => {
     // Two publications that each serve a station with no name under one id, at two different places. As first
     // built both entries were named by the id, so each read as the other and the board went along.
     const NAMELESS = "990";
@@ -1625,7 +1625,7 @@ for (const sys of SYSTEMS) {
 }
 
 for (const sys of ROUTE_EXCHANGES) {
-  test(`R3m ${sys.name}. ruling 89: the announcer says nothing of a route renumbered under the same departures, and says a renamed one once`, async ({ page }) => {
+  test(`R3m. ${sys.name}: ruling 89: the announcer says nothing of a route renumbered under the same departures, and says a renamed one once`, async ({ page }) => {
     const [C, OLD] = ["c3c3c3c3c3c3c3c3", sys.ids[0]];
     const NEW = `${OLD}77`;
     const renumbering = (id) => (id === OLD ? NEW : id);

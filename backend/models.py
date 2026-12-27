@@ -330,9 +330,10 @@ class RailroadRoute(BaseModel):
     #
     # BOTH DEFAULT TO None, which the other fields deliberately do not, so the wire
     # shape is ADDITIVE: a payload built before these existed still validates. That
-    # matters because the endpoint's answer is client-cached for an hour, so a
-    # client holding yesterday's payload must not start failing on a field the
-    # server has only just begun to send. The defaults are not an invitation for
+    # matters because the endpoint's answer is client-cached for an hour (at the URL
+    # that names its publication, since Step 4c), so a client holding yesterday's
+    # payload must not start failing on a field the server has only just begun to
+    # send. The defaults are not an invitation for
     # the builder to omit them; test_models' field-set lock requires every builder
     # entry to carry both.
     color: str | None = None

@@ -5840,7 +5840,8 @@ async def test_njt_routes_served_revalidated_bare_and_cached_stamped_when_ready(
     # with each other and NJ Transit's do not collide with themselves.
     assert "system" not in res.json()[0]
     # THE SHORT NAME IS SERVED AND IS ADDITIVE. A payload built before the field existed still
-    # validates and reads None, which matters because this answer is client-cached for an hour:
+    # validates and reads None, which matters because this answer is client-cached for an hour
+    # (at the URL that names its publication):
     # a browser holding yesterday's copy must not start failing on a field just added.
     assert [row["short_name"] for row in res.json()] == ["NEC", "NJCL"]
     before = {k: v for k, v in NJT_ROUTES[0].items() if k != "short_name"}

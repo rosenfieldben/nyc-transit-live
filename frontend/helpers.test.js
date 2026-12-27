@@ -5047,7 +5047,7 @@ test("Step 3: Q24: a system's alerts join its stations only while AlertFeed's st
   stamps.noteAlertStamps({ njt: B });
   assert.equal(stamps.stationAlertsJoin("njt"), false);
   assert.equal(stamps.stationAlertsJoin("subway"), true, "another system's stamp is not named");
-  assert.equal(stamps.stationAlertsJoin("bus"), true, "the bus has no archive until Step 4");
+  assert.equal(stamps.stationAlertsJoin("bus"), true, "the bus has no archive until Step 4d");
   stamps.noteAlertStamps(null);
   assert.equal(stamps.stationAlertsJoin("njt"), false, "item 38: a stamped table never joins an AlertFeed that names none");
   // A board's joins are made within ITS envelope's stamp, while it renders, and no longer.

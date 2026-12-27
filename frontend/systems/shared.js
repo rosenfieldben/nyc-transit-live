@@ -2128,7 +2128,8 @@ function observationCrossed(now) {
 /* ---------------- MR3 (R-d): ONE RE-READ OF A STATIC PAYLOAD THAT IS MISSING A FIELD -------
 
    THE PROBLEM, which is a deploy problem rather than a code one. /api/railroad-routes and
-   /api/njt-routes are static-derived and served under an hour-long cache. A release that adds a
+   /api/njt-routes are static-derived and served under an hour-long cache (since Release 2's Steps
+   3 and 4c at the URL that names their publication, and no longer at the bare one). A release that adds a
    FIELD to one of them (this stage needs route_short_name on the NJT payload; the branch before
    it added color and text_color to the railroad one) ships a frontend that reads the new field
    against a response the browser or an intermediary may hold from before the backend rolled. The

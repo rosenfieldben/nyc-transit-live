@@ -116,17 +116,20 @@ Three things stop that gate from being decoration:
   `mobile.spec.js A6o`.
 - Closing the panel never strands focus on the body, by any closing path.
   `stations.spec.js A1b`.
-- **When a new NJ Transit publication replaces the stations the page holds**, the page
-  follows it without a word (Release 2, Step 3). An open station popup moves to the same
+- **When a system's new publication replaces the stations the page holds**, the page
+  follows it without a word (Release 2, Step 3 for NJ Transit, Step 4c for the subway, the
+  railroads, PATH and the ferry). An open station popup moves to the same
   station's new entry, its last board on screen, and focus stays where it was; the panel's
   open station does the same. A result row the rider is on is rebuilt with the rest, and
   focus moves to that station's new row, or to the search box where the station is gone. A
   board whose station is gone closes as the rider's own close does, focus on the map, and
   nothing is announced: this is the rider's close path, not the vanishing door above, which
   speaks. The same station is matched by its name and system, never by its id alone, since
-  a renumbering hands ids to other stations. `reload.spec.js R2a`, `R2b`, `R2c`, `R2d`,
-  `R2e`, `R2f`. One function replaces every system's stations, but only NJ Transit's server
-  names a publication before Release 2's Step 4, so these rules are measured on NJ Transit's.
+  a renumbering hands ids to other stations, and one the publication gives no name is the
+  same as none. `reload.spec.js R2a`, `R2b`, `R2c`, `R2d`, `R2e`, `R2f`, measured on NJ
+  Transit's, and `R3l`, on every system's; one function replaces them all. Nor is a route the
+  new publication only renumbers announced, under the same departures; one it renames is,
+  once (`R3m`, the five systems whose routes have names).
 
 ### The station panel, which is the text equivalent of the map
 

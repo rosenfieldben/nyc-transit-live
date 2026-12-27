@@ -1570,6 +1570,100 @@ test("R3j. ruling 87: a first load of publications that draw no line settles on 
   expect((await drawn(page, "ferry")).lines.length).toBeGreaterThan(0);
 });
 
+/* ---------------- ruling 89: a station with no served name, and a route the next schedule renumbers ---------------- */
+
+for (const sys of SYSTEMS) {
+  test(`R3l ${sys.name}. ruling 89: a station with no served name is carried across a swap to no other, whichever surface has it open`, async ({ page }) => {
+    // Two publications that each serve a station with no name under one id, at two different places. As first
+    // built both entries were named by the id, so each read as the other and the board went along.
+    const NAMELESS = "990";
+    const prefix = { subway: "subway", PATH: "PATH", ferry: "ferry" }[sys.name] ?? sys.name;
+    const withNameless = (lat) => () => {
+      const stations = fx[sys.stops]();
+      return [...stations, { ...stations.find(sys.keep), id: NAMELESS, name: null, lat, lon: -73.9 }];
+    };
+    const ctx = await bootInto(page, (c) => {
+      c.tables[sys.stops] = withNameless(40.61);
+    });
+    await registryOpen(page, `${prefix}|${NAMELESS}`);
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, `${prefix}|${NAMELESS}`);
+    await settle(page);
+    expect((await panel(page)).detail, "shown by its id").toContain(NAMELESS);
+    expect(await page.evaluate(() => openPopupsOnMap().length)).toBe(1);
+
+    ctx.tables[sys.stops] = withNameless(40.71);
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    await advance(page, POLL_MS);
+    await settle(page);
+    const moved = await page.evaluate((key) => stationRegistry.find((entry) => entry.key === key).lat, `${prefix}|${NAMELESS}`);
+    expect(moved, "the new publication's own is in the registry").toBe(40.71);
+    expect(await panel(page), "the panel let the replaced one go").toEqual({ key: null, url: null, detail: "" });
+    expect(await page.evaluate(() => openPopupsOnMap().length), "and so did its popup").toBe(0);
+  });
+}
+
+for (const sys of ROUTE_EXCHANGES) {
+  test(`R3m ${sys.name}. ruling 89: the announcer says nothing of a route renumbered under the same departures, and says a renamed one once`, async ({ page }) => {
+    const [C, OLD] = ["c3c3c3c3c3c3c3c3", sys.ids[0]];
+    const NEW = `${OLD}77`;
+    const renumbering = (id) => (id === OLD ? NEW : id);
+    const routes = (rename = (name) => name) => () =>
+      fx[sys.routes]().map((r) => (sys.inSystem(r) && r[sys.idField] === OLD ? { ...r, [sys.idField]: NEW, name: rename(r.name) } : r));
+    let boardRoute = OLD;
+    // The rows are dated as the clock moves, so that no row's age becomes news of its own on the way.
+    let elapsed = 0;
+    const move = async (ms) => {
+      await advance(page, ms);
+      elapsed += ms / 1_000;
+    };
+    const dated = (body) => JSON.parse(JSON.stringify(body), (key, value) => (key === "observed_at" && value != null ? value + elapsed : value));
+    const ctx = await bootInto(page, (c) => {
+      c.overrides[sys.arrivals] = (route) =>
+        json(route, { ...dated(sys.board(boardRoute)), static_generations: { [sys.archive]: c.rows[sys.archive] } });
+    });
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, sys.key);
+    await settle(page);
+    const name = fx[sys.routes]().find((r) => sys.inSystem(r) && r[sys.idField] === OLD).name;
+    const firstRow = () => page.evaluate(() => document.querySelector("#stations-detail ul.station-arrivals li").textContent);
+    expect((await regions(page)).stationsAnnounce, "the board was spoken when it was opened").toContain(name);
+    await watchRegions(page);
+
+    // B renumbers the route. Its routes table answers 503 at first, so the board of B's schedule is on screen
+    // with the name out, shown by the id.
+    ctx.overrides[sys.routes] = (route) => json(route, { detail: "warming" }, 503);
+    ctx.tables[sys.routes] = routes();
+    ctx.tables[sys.stops] = () => fx[sys.stops]().map((s) => (sys.inSystem(s) ? { ...s, routes: (s.routes ?? []).map(renumbering) } : s));
+    boardRoute = NEW;
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    await move(POLL_MS);
+    expect(await firstRow(), "the name is out while the routes table is").toContain(NEW);
+    expect(await firstRow()).not.toContain(name);
+    expect((await regionTexts(page))["stations-announce"], "a name fallen back to its id is no news").toEqual([]);
+    delete ctx.overrides[sys.routes];
+    await move(2 * POLL_MS);
+    expect(await page.evaluate(([n, a]) => staticTableStamps(n)[a], [sys.routes, sys.archive]), "the routes table followed").toBe(B);
+    expect(await firstRow(), "the name is back").toContain(name);
+    expect((await regionTexts(page))["stations-announce"], "and neither is its return, nor the id's own change").toEqual([]);
+
+    // C names the same route otherwise: what the announcer would say has changed.
+    ctx.tables[sys.routes] = routes((was) => `${was} Express`);
+    ctx.stamps[sys.archive] = C;
+    ctx.rows[sys.archive] = C;
+    await move(POLL_MS);
+    await move(POLL_MS);
+    const said = (await regionTexts(page))["stations-announce"].filter(Boolean);
+    expect(said, "spoken once").toEqual([expect.stringContaining(`${name} Express`)]);
+  });
+}
+
 /* ---------------- ruling 95: a reload's marks, between its landing and the next poll ---------------- */
 
 const vehicleMarks = (page) =>

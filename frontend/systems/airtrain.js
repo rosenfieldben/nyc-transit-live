@@ -115,6 +115,7 @@ async function loadAirtrain() {
       noun: "train",
       id: station.id,
       name: station.name ?? station.id,
+      nameless: station.name == null || undefined, // sameStationEntry
       lat: station.lat,
       lon: station.lon,
       // AirTrain stations carry no routes field: the relationship runs the other

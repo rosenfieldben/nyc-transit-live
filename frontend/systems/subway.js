@@ -645,6 +645,7 @@ function buildSubwayStations(stations, g) {
       noun: "train",
       id: station.id,
       name: station.name ?? station.id,
+      nameless: station.name == null || undefined, // sameStationEntry
       lat: station.lat,
       lon: station.lon,
       routes: station.routes ?? [],

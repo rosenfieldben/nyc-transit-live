@@ -411,6 +411,7 @@ function buildRailroadStation(station, g) {
       id: station.id,
       system: station.system,
       name: station.name ?? station.id,
+      nameless: station.name == null || undefined, // sameStationEntry
       lat: station.lat,
       lon: station.lon,
       routes: station.routes ?? [],

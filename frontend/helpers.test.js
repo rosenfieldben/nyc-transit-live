@@ -2816,6 +2816,59 @@ test("announcementWorthy on a REPLACED lead train: visible identity decides", ()
   assert.equal(announcementWorthy(subBefore, subLater), true);
 });
 
+test("Step 4c: RULING 89: the announcer tells rows apart by what it says of them, and never by a route id a name stands over", () => {
+  const now = 1_700_000_000;
+  const [A, B] = ["a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2"];
+  const board = ({ id = "9", train = "3800", names = { 9: "Northeast Corridor" }, stamp = A, namesOut = false, at = 240 }) =>
+    shapeStationArrivals(
+      "njt",
+      { fetched_at: now, served_at: now, arrivals: [{ route_id: id, train_num: train, arrival: now + at, departure: now + at + 30 }] },
+      now,
+      { nameFor: (route) => (namesOut ? null : names[route] ?? null), stamp, namesOut },
+    );
+  const spoken = board({});
+  const renumbered = { id: "19", names: { 19: "Northeast Corridor" }, stamp: B };
+  assert.equal(announcementWorthy(spoken, board(renumbered)), false, "renumbered under the same name");
+  assert.equal(announcementWorthy(spoken, board({ ...renumbered, names: { 19: "Northeast Corridor Line" } })), true, "renamed");
+  assert.equal(announcementWorthy(spoken, board({ names: { 9: "Raritan Valley Line" }, stamp: B })), true, "one id, another line");
+  // The names out for a poll: no change going, and none coming back.
+  const out = board({ ...renumbered, namesOut: true });
+  assert.equal(announcementWorthy(spoken, out), false, "a name fallen back to its id");
+  assert.equal(announcementWorthy(out, board(renumbered)), false, "and its return");
+  assert.equal(announcementWorthy(board({ namesOut: true }), spoken), false, "as at a table's first load");
+  // What is told apart still: under one schedule a route by its id, and across two a train by its number.
+  assert.equal(announcementWorthy(out, board({ ...renumbered, id: "20", namesOut: true })), true, "another route of the same schedule");
+  assert.equal(announcementWorthy(spoken, board({ ...renumbered, train: "3802", namesOut: true })), true, "another train");
+  assert.equal(announcementWorthy(spoken, board({ ...renumbered, namesOut: true, at: 240 + ANNOUNCE_LEAD_SHIFT_S + 1 })), true, "a longer wait");
+  // A route the schedule names nothing for is said by its id, so its id is what is said.
+  assert.equal(announcementWorthy(board({ names: {} }), board({ names: {}, id: "19", stamp: B })), true);
+});
+
+test("Step 4c: RULING 89: a board's names are out while its routes table has not loaded, or is of another schedule than the board", () => {
+  const { staticTables, defineStaticTable, withJoinStamps, boardNamesOut, boardStamp } = stamps;
+  const was = new Map(staticTables);
+  try {
+    const entry = { kind: "railroad", system: "MNR", key: "MNR|1" };
+    assert.equal(boardNamesOut(entry), false, "no such table on the page: nothing to look a name up in");
+    const table = defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"]);
+    assert.equal(boardNamesOut(entry), true, "not loaded");
+    Object.assign(table, { loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B } });
+    const under = (named) => withJoinStamps(named, () => boardNamesOut(entry));
+    assert.equal(under({ railroad_MNR: B }), false, "the board's schedule and the table's agree");
+    assert.equal(under({ railroad_MNR: A }), true, "they differ, though the other system's half is A");
+    assert.equal(under(null), false, "a board that names none is joined as before the stamps");
+    assert.equal(boardNamesOut({ kind: "subway", key: "subway|127" }), false, "a subway route's id is its name");
+    assert.equal(boardNamesOut(null), false);
+    assert.equal(boardStamp(entry, { static_generations: { railroad_MNR: B } }), B);
+    assert.equal(boardStamp(entry, { static_generations: { railroad_LIRR: A } }), null);
+    assert.equal(boardStamp(entry, {}), null);
+    assert.equal(boardStamp({ kind: "airtrain", key: "airtrain|1" }, { static_generations: { njt: A } }), null);
+  } finally {
+    staticTables.clear();
+    for (const [name, table] of was) staticTables.set(name, table);
+  }
+});
+
 /* ---------------- A2: the names on the map ---------------- */
 
 test("A2: every marker name is built from the fields its popup renders", () => {
@@ -4947,6 +5000,13 @@ test("Step 3: RULING 28: the same station is the system and the id and name, or 
   assert.equal(stamps.sameStationEntry(e("NJT|4", "Union"), [e("NJT|4", "Union")], [e("NJT|8", "Union"), e("NJT|7", "Union")]), null);
   // The system must match.
   assert.equal(stamps.sameStationEntry(e("NJT|12", "Jamaica"), [e("NJT|12", "Jamaica")], [e("LIRR|12", "Jamaica")]), null);
+  // RULING 89: a station with no served name, shown by its id, is the same station as nothing: not as another
+  // nameless one under its id, and not as one whose served name happens to read as that id.
+  const nameless = (key) => ({ ...e(key, key.split("|")[1]), nameless: true });
+  assert.equal(stamps.sameStationEntry(nameless("NJT|40"), [nameless("NJT|40")], [nameless("NJT|40")]), null);
+  assert.equal(stamps.sameStationEntry(nameless("NJT|40"), [nameless("NJT|40")], [e("NJT|40", "40")]), null);
+  assert.equal(stamps.sameStationEntry(e("NJT|40", "40"), [e("NJT|40", "40")], [nameless("NJT|40")]), null);
+  assert.equal(stamps.sameStationEntry(e("NJT|40", "40"), [e("NJT|40", "40")], [e("NJT|40", "40")]).key, "NJT|40", "served, it is a name");
   // The panel's focused row follows the same rule, and lands on the search box (null) where there is none.
   const rows = after.map((x) => x.key);
   assert.equal(stamps.reloadedRowFocus("NJT|109", before, after, rows), "NJT|105");

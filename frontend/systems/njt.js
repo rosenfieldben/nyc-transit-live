@@ -337,6 +337,7 @@ function buildNjtStation(station, g, coords) {
       noun: "train",
       id: station.id,
       name: station.name ?? station.id,
+      nameless: station.name == null || undefined, // sameStationEntry
       lat: station.lat,
       lon: station.lon,
       // The routes-per-station index the endpoint derives from trips (H5). A route

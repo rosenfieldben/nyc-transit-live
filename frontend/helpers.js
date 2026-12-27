@@ -5652,6 +5652,11 @@ function shapeStationArrivals(kind, body, now, opts = {}) {
     }),
   }));
   return {
+    // THE SCHEDULE THE BOARD IS ANSWERED FROM, and whether its rows' route names could not be
+    // looked up (boardNamesOut), so that announcementWorthy knows what two boards' rows can be
+    // told apart by (rowsKnownBy; ruling 89).
+    stamp: opts.stamp ?? null,
+    namesOut: opts.namesOut === true,
     // THE BOARD'S SYSTEM LINE, which replaced ageSeconds (6.2). ageSeconds was
     // now - fetched_at, the age of our POLL, and it was the whole of the panel's age
     // judgement: silent while a provider served old content to a poll that kept
@@ -5725,25 +5730,42 @@ function arrivalSentence(row, noun = "train", timeZone = "America/New_York") {
 // live region becomes something a rider turns off.
 const ANNOUNCE_LEAD_SHIFT_S = 60;
 
+// WHAT A ROW IS TOLD APART BY, BETWEEN THE BOARD LAST SPOKEN AND THE NEXT (ruling 89, Release 2's
+// Step 4c). The words, where both boards have them: the route's name, or the id where the schedule
+// names no such route, which is then what is said (arrivalSentence). A ROUTE ID IS NOT SAID WHERE A
+// NAME IS, so a publication that renumbers a route under the same departures changes nothing a
+// rider hears, and a route it renames is news.
+//
+// WHILE A SWAP IS UNDER WAY the names can be out for one poll: a board of the new schedule is on
+// screen before the routes table that names its routes has landed, or the table has moved ahead of
+// the board, and each name falls back to its id (boardNamesOut). That is not a change in what is
+// said, and neither is its return. So where either board's names are out the two are compared by
+// route id, which means the same route on both sides while they are of one schedule; and across two
+// schedules, where an id can mean another route, by the train numbers alone, the one thing said of
+// a row that no schedule's table supplies.
+function rowsKnownBy(prev, next) {
+  const by = (route) => (row) => `${route(row)}|${row.trainNum ?? ""}`;
+  if (!prev.namesOut && !next.namesOut) return by((row) => row.routeName || row.routeId || "?");
+  return sameStamp(prev.stamp, next.stamp) ? by((row) => row.routeId ?? "?") : by(() => "");
+}
+
 // A bucket's comparable signature: which routes are present (as a SORTED
 // multiset, so a reordered payload is not a change) and when the next one
 // arrives. Sorted rather than sequential is deliberate: the backends do not
 // promise a stable row order, and announcing on a reshuffle of the same trains
-// would be noise.
-function arrivalsSignature(shaped) {
+// would be noise. `known` is rowsKnownBy's.
+function arrivalsSignature(shaped, known) {
   const buckets = {};
   for (const bucket of (shaped && shaped.buckets) || []) {
     // THE IDENTITY IS WHAT THE RIDER CAN SEE, which is route plus train number
-    // where the feed carries one. That choice decides the swapped-lead case: a
+    // where the feed carries one (rowsKnownBy). That choice decides the swapped-lead case: a
     // railroad train 8412 replaced by 8414 at nearly the same minute changes the
     // rendered sentence, so it is news and this key changes with it. The same
     // swap on the subway, where no train number exists and every "1" train reads
     // identically, changes nothing a rider could perceive, so the key is stable
     // and the live region stays quiet. Announcing an invisible identity change
     // would be indistinguishable from noise to the person listening.
-    const routes = bucket.rows
-      .map((r) => `${r.routeId ?? "?"}|${r.trainNum ?? ""}`)
-      .sort();
+    const routes = bucket.rows.map(known).sort();
     // Lead arrival as the ABSOLUTE instant the shaped row already carries.
     // Comparing absolute times is what makes a tick a non-event: the same train
     // an hour from now is the same instant on every tick, while `seconds` counts
@@ -5772,7 +5794,8 @@ function arrivalsSignature(shaped) {
 // Announce when the ARRIVALS changed in a way a rider would care about:
 //   1. a bucket appeared or vanished (a direction started or stopped running),
 //   2. a bucket's set of routes changed (a train appeared, vanished, or the next
-//      one is on a different line),
+//      one is on a different line), as the rider hears them named and not as the schedule
+//      numbers them (rowsKnownBy),
 //   3. a bucket's next arrival moved by more than ANNOUNCE_LEAD_SHIFT_S (the
 //      wait got materially longer or shorter),
 //   4. (6.2) a bucket's set of qualifier KINDS changed, or the board's system line
@@ -5805,8 +5828,9 @@ function announcementWorthy(prev, next) {
   // stays present, and a change of KIND is news exactly as it is for a row's qualifier. A
   // line that only counts up keeps its kind and stays quiet.
   if ((prev.systemLineKind ?? "") !== (next.systemLineKind ?? "")) return true; // clause 4
-  const before = arrivalsSignature(prev);
-  const after = arrivalsSignature(next);
+  const known = rowsKnownBy(prev, next);
+  const before = arrivalsSignature(prev, known);
+  const after = arrivalsSignature(next, known);
   const names = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const name of names) {
     const a = before[name];
@@ -6421,14 +6445,37 @@ function stationTableOf(entry) {
   return Object.hasOwn(STATION_TABLES, key) ? STATION_TABLES[key] : null;
 }
 
+// THE LOADER WHOSE TABLE NAMES A BOARD'S ROUTES, by the entry's kind. The subway has none: its
+// route id is its name.
+const ROUTE_NAME_TABLES = { railroad: "railroadRoutes", path: "pathRoutes", ferry: "ferryRoutes", njt: "njtRoutes" };
+
+// RULING 89: the schedule a board names, for its own system's archive, or null.
+function boardStamp(entry, body) {
+  const table = stationTableOf(entry);
+  const named = body ? body.static_generations : null;
+  return (table && named && named[table.archive]) || null;
+}
+
+// RULING 89: whether a board's route names cannot be looked up now, so that each is shown and said
+// by its id: its system's names are in a routes table that has not loaded, or is of another
+// schedule than the board. Asked under the board's own stamp (withJoinStamps), as its names are.
+function boardNamesOut(entry) {
+  const loader = entry && Object.hasOwn(ROUTE_NAME_TABLES, entry.kind) ? ROUTE_NAME_TABLES[entry.kind] : null;
+  const table = loader ? staticTables.get(loader) : null;
+  if (!table) return false;
+  return !table.loaded || !staticJoin([loader], stationTableOf(entry).archive);
+}
+
 // RULING 28: the same station across a reload. Two entries are the same station when the
 // system matches and either the id and the served name both match, or exactly one station in
 // each table has that served name. NOT THE ID ALONE: in 2026-11-03's renumbering 101 of 172
-// ids named another station, so an id carried across tables is the incident.
+// ids named another station, so an id carried across tables is the incident. SO A STATION WITH NO
+// SERVED NAME IS THE SAME STATION AS NOTHING (ruling 89): its entry shows its id where a name goes,
+// and says so (`nameless`), and two such entries that share an id agree on that one fact alone.
 function sameStationEntry(oldEntry, oldEntries, newEntries) {
-  if (!oldEntry) return null;
+  if (!oldEntry || oldEntry.nameless) return null;
   const system = stationSystemOf(oldEntry);
-  const inSystem = (entry) => stationSystemOf(entry) === system;
+  const inSystem = (entry) => stationSystemOf(entry) === system && !entry.nameless;
   const byBoth = newEntries.find(
     (entry) => inSystem(entry) && entry.id === oldEntry.id && entry.name === oldEntry.name,
   );
@@ -6758,7 +6805,7 @@ if (typeof module !== "undefined" && module.exports) {
     // Release 2, Step 3: the static tables' stamps.
     STATIC_GENERATIONS_HEADER, STAMP_PATTERN, ALERT_SYSTEM_ARCHIVES, parseStaticGenerations,
     envelopeStamps, stampJoins, tablesJoin, staticLoaderKey, staticLoaderDecision,
-    staticAnswerReplaces, staticListTaken, stampedUrl, tableG, stationSystemOf, sameStationEntry, reloadedRowFocus,
+    staticAnswerReplaces, staticListTaken, stampedUrl, tableG, stationSystemOf, boardStamp, boardNamesOut, sameStationEntry, reloadedRowFocus,
     STATION_TABLES, stationTableOf,
     staticTables, liveStamps, rowsStamps, alertStamps, defineStaticTable, noteRowsStamps, staticTableStamps,
     joinStamps, withJoinStamps, staticJoin, stationLinkStamp, stationLinkOpens, ALERT_SYSTEM_STATIONS,

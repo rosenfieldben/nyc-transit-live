@@ -759,6 +759,9 @@ function renderStationDetail({ error = panelError, tick = false } = {}) {
     // "No boats" over "No trains" for the empty slot (boardLine, Amendment 1's Q3).
     routes: entry.routes,
     noun: entry.noun,
+    // What tells this board's rows from the last one's, for the announcer (rowsKnownBy).
+    stamp: boardStamp(entry, panelBody),
+    namesOut: boardNamesOut(entry),
   }));
 
   // THE BOARD'S SYSTEM LINE, the one line a board says about its system rather than a

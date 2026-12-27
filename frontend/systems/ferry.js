@@ -178,6 +178,7 @@ function buildFerryDock(stop, g) {
       noun: "boat",
       id: stop.id,
       name: stop.name ?? stop.id,
+      nameless: stop.name == null || undefined, // sameStationEntry
       lat: stop.lat,
       lon: stop.lon,
       routes: stop.routes ?? [],

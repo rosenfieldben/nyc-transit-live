@@ -154,11 +154,20 @@
  *
  * RUN IT (from the repository root):
  *   node docs/reviews/audit-2026-10-12/a12_path_fallback_color.mjs
- * Exits 0 while the finding behaves as recorded, 1 the moment it does not.
+ * Exits 0 while the repair is in place, 1 the moment it is not.
  *
- * RECORDED DISPOSITION: VERIFIED. Both pre-table diamonds are drawn in the fallback #546e7a
- * and stay #546e7a after the table supplies route 862's #d93a30 and through every later poll,
- * while a route-862 diamond created after the table is #d93a30 in the same poll.
+ * RECORDED DISPOSITION: FIXED (claude/release2-step4c-stamps, Release 2's Step 4c; ruling 88 of
+ * docs/design/static-refresh.md, "Open at the build"). A routes table's first load applies its
+ * system's rows on screen again, so both pre-table diamonds are drawn in the fallback #546e7a only
+ * while the table is out, and in route 862's #d93a30 from the moment it lands, before any later
+ * poll: one re-render each, the marker the same one. The rest of the drive is the finding's own.
+ * BEFORE (the line this script printed at 6224bd2, exit 0):
+ *   DISPOSITION: VERIFIED  Two PATH diamonds drawn before the route table landed paint the
+ *   fallback #546e7a and still paint #546e7a after the table supplied route 862's #d93a30 and 3
+ *   more polls, with 0 re-renders, while a route-862 diamond created after the table paints
+ *   #d93a30 in the same poll; only a route_id change re-renders the icon.
+ * The claim, the injected parts and the verification round above are the finding's record and are
+ * left as they were written; the lines of path.js they quote are its lines at that revision.
  */
 
 import { createRequire } from "node:module";
@@ -1772,18 +1781,19 @@ const checks = [
     `before ${JSON.stringify(poll1.trains["p-1"].name)} / after ${JSON.stringify(post1.trains["p-1"].name)}`,
   ],
   [
-    "THE FINDING: both pre-table diamonds still paint the fallback after the table and three later polls (audit: gray remained)",
+    "THE REPAIR: both pre-table diamonds paint the route's red from the moment the table lands, before any later poll, and keep it (audit: gray remained)",
     isColour(FALLBACK) &&
-      afterTable.every((row) => preTable.every((id) => same(row.trains[id].colours, [FALLBACK]))) &&
-      same(post4.trains["p-1"].colours, [FALLBACK]),
+      landed.polls === poll1.polls &&
+      afterTable.every((row) => preTable.every((id) => same(row.trains[id].colours, [ROUTE_862]))) &&
+      same(post4.trains["p-1"].colours, [ROUTE_862]),
     [...afterTable, post4]
       .map((row) => preTable.map((id) => `${id}=${row.trains[id].colours.join(",")}`).join(" "))
       .join(" | ") + " (the last pair is the poll where p-2 changed route)",
   ],
   [
-    "and their elements were never re-rendered after the table landed (no setIcon reached them)",
-    preTable.every((id) => post3.trains[id].renders === poll1.trains[id].renders) &&
-      post4.trains["p-1"].renders === poll1.trains["p-1"].renders,
+    "and their elements were re-rendered once each, when the table landed, and by no poll after it",
+    preTable.every((id) => landed.trains[id].renders === poll1.trains[id].renders + 1 && post3.trains[id].renders === landed.trains[id].renders) &&
+      post4.trains["p-1"].renders === landed.trains["p-1"].renders,
     `p-1: ${poll1.trains["p-1"].renders} -> ${post4.trains["p-1"].renders} through the route-change poll, ` +
       `p-2: ${poll1.trains["p-2"].renders} -> ${post3.trains["p-2"].renders} before it`,
   ],
@@ -1827,9 +1837,9 @@ if (failed) {
 }
 say(`All ${checks.length} checks passed.`);
 say(
-  `DISPOSITION: VERIFIED  Two PATH diamonds drawn before the route table landed paint the fallback ${FALLBACK} ` +
-    `and still paint ${FALLBACK} after the table supplied route 862's ${ROUTE_862} and ${post3.polls - landed.polls} ` +
-    `more polls, with ${post3.trains["p-1"].renders - poll1.trains["p-1"].renders} re-renders, while a route-862 ` +
-    `diamond created after the table paints ${ROUTE_862} in the same poll; only a route_id change re-renders the icon.`,
+  `DISPOSITION: FIXED (claude/release2-step4c-stamps)  BEFORE: two PATH diamonds drawn before the route table landed ` +
+    `painted the fallback for good. AFTER: they paint ${FALLBACK} until it lands and route 862's ${ROUTE_862} from then on, ` +
+    `with ${landed.polls - poll1.polls} polls between, ${post3.trains["p-1"].renders - poll1.trains["p-1"].renders} re-render ` +
+    `each and the markers kept, as a route-862 diamond created after the table does; a route_id change still re-renders the icon.`,
 );
 process.exit(0);

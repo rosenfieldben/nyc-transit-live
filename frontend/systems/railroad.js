@@ -25,7 +25,8 @@ const railroadRouteColors = new Map();
 
 // THE RAILROAD TABLES' STAMPS (Release 2, Step 3): one answer serves both systems, so each
 // table names both archives, and a reload replaces only the systems its answer speaks for.
-defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadRoutes(g));
+defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadRoutes(g), () =>
+  applyRowsAgain(railroads, applyRailroads));
 defineStaticTable("railroadStops", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadStations(g));
 const RAILROAD_ARCHIVES = { LIRR: "railroad_LIRR", MNR: "railroad_MNR" };
 

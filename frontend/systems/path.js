@@ -22,7 +22,12 @@ const pathRouteIndex = new Map();
 const PATH_SLICE_OPTS = { maxSlice: PATH_ROUTE_MAX_SLICE, acceptDist: PATH_ROUTE_ACCEPT_DIST };
 
 // PATH's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
-defineStaticTable("pathRoutes", ["path"], (g) => loadPathRoutes(g));
+defineStaticTable("pathRoutes", ["path"], (g) => loadPathRoutes(g), () => {
+  // The diamond's gate below is its route id and its rows' stamp, neither of which a table's landing
+  // moves, so it is opened as a reload opens it: by forgetting what the diamond was drawn from.
+  for (const record of pathTrainRecords.values()) record.routeId = null;
+  applyRowsAgain(pathTrainRecords, applyPath);
+});
 defineStaticTable("pathStops", ["path"], (g) => loadPathStops(g));
 
 // The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
@@ -346,8 +351,8 @@ function applyPath(data) {
       // ITEM 33: RE-ICONED WHEN THE ROWS' STAMP MOVES TOO, not on the route id alone: the colour
       // was resolved under the stamp of the rows that drew it, and rows of another stamp with an
       // unchanged route id string would keep it, where it can be another line's. A routes table's
-      // reload nulls record.routeId, which re-icons as well. (A table's first load after a
-      // fallback colour is the 2026-10-12 audit's A12, recorded as it stands, not this.) Here, with
+      // reload nulls record.routeId, which re-icons as well, and so does its first load, which finds
+      // the diamonds in the fallback colour (ruling 88; the 2026-10-12 audit's A12). Here, with
       // the row it is resolved for, so a throw later in this train's apply never leaves a row under an
       // icon of another's rows (the sweep).
       const stamp = rowsStamps.path ?? null;
@@ -357,8 +362,8 @@ function applyPath(data) {
         record.rowsStamp = stamp;
       }
       // THE LABEL TRACKS THE DATA, AND IS NOT GATED ON route_id CHANGING. The re-icon
-      // above is gated that way, and the step-1 inventory proved what that costs: when
-      // the route table loads late, a diamond keeps the fallback colour permanently
+      // above is gated that way, and the step-1 inventory proved what that cost until Step 4c:
+      // when the route table loaded late, a diamond kept the fallback colour permanently
       // because route_id never changed. A name gated the same way would strand
       // "PATH route 862" forever after the real route name arrived. Recomputed every
       // poll instead, which is what ferry.js already does for its colour.

@@ -6458,11 +6458,12 @@ function reloadedRowFocus(focusedKey, oldEntries, newEntries, rowKeys) {
    boards included, and those are driven in node without systems/shared.js loaded. No DOM, no
    Leaflet: the fetch, the swap and the reload are systems/shared.js's. */
 
-// loader name -> { name, archives, load, loaded, stamps, inFlight, askedFor, committing }: the
+// loader name -> { name, archives, load, redraw, loaded, stamps, inFlight, askedFor, committing }: the
 // stamps its own last answer named (ruling 24, never the stamps its URL asked for), whether it
 // has taken a first answer, rulings 25 and 26's bookkeeping, and, while a swap commits, whether
 // that swap replaces a table (item 35). `load(g)` runs the loader again for a refetch; a loader
-// with none (AirTrain, which no live answer names) keeps its stamp and is never refetched.
+// with none (AirTrain, which no live answer names) keeps its stamp and is never refetched. `redraw`,
+// where a loader has one, draws again the marks its first load finds on screen (ruling 88).
 const staticTables = new Map();
 // THE RELOAD TRIGGER (ruling 25): archive -> the stamp the latest live answer named, a vehicle
 // envelope, an arrivals envelope or a 409's header. It starts refetches and nothing else: no
@@ -6482,8 +6483,8 @@ const alertStamps = {};
 // so a board joins its rows within ITS stamp, not the vehicle poll's.
 let joinStampsOverride = null;
 
-function defineStaticTable(name, archives, load = null) {
-  const table = { name, archives, load, loaded: false, stamps: null, inFlight: false, askedFor: null, committing: null };
+function defineStaticTable(name, archives, load = null, redraw = null) {
+  const table = { name, archives, load, redraw, loaded: false, stamps: null, inFlight: false, askedFor: null, committing: null };
   staticTables.set(name, table);
   return table;
 }

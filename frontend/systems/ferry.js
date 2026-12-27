@@ -20,7 +20,7 @@ function ferryColorFor(routeId, joined = ferryRoutesJoined()) {
 }
 
 // The ferry's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
-defineStaticTable("ferryRoutes", ["ferry"], (g) => loadFerryRoutes(g));
+defineStaticTable("ferryRoutes", ["ferry"], (g) => loadFerryRoutes(g), () => applyRowsAgain(ferryBoatRecords, applyFerryBoats));
 defineStaticTable("ferryStops", ["ferry"], (g) => loadFerryStops(g));
 
 // The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
@@ -322,8 +322,9 @@ function applyFerryBoats(data) {
       // ferryRouteColors, which loadFerryRoutes fills ASYNCHRONOUSLY, so a boat first
       // seen before /api/ferry-routes resolves is created with the neutral fallback.
       // Keying on route_id would then never recolor it once the routes land (the id
-      // never changed), stranding it gray; keying on the color re-icons it on the
-      // first poll after the routes populate. setIcon recreates the marker element
+      // never changed), stranding it gray; keying on the color re-icons it when these
+      // rows are applied again at the table's first load (shared.js's
+      // redrawAtFirstLoad). setIcon recreates the marker element
       // (DOM churn), so it is still skipped on a poll where neither input changed.
       const iconState = ferryBoatIconState(boat.status);
       const color = ferryColorFor(boat.route_id);

@@ -2326,7 +2326,37 @@ function takeStaticTable(name, answer, build) {
   } finally {
     table.committing = null;
   }
+  if (!was.loaded) redrawAtFirstLoad(table);
   return true;
+}
+
+// RULING 88 (Step 4c): A ROUTES TABLE'S FIRST LOAD REDRAWS ITS SYSTEM'S MARKS. A page's rows and its
+// tables race, and a train or a boat drawn before its routes table landed wears the fallback: its
+// route's id where the name and the code go, on the neutral colour. Until Step 4c it wore it until
+// its system's next poll, and a PATH diamond's fill for good (the 2026-10-12 audit's A12), since
+// nothing told the marks that the table had come. So the rows on screen are applied again, by the
+// function every poll applies them by: name, tag and fill are resolved once more, now that they can
+// be, and an open popup with them. ONE WAY FOR THE FOUR SYSTEMS whose marks take something from the
+// table; the subway's take nothing and have no redraw.
+//
+// THE FIRST LOAD'S ALONE. A reload's marks are redrawn at that system's next poll, as they have been
+// since Step 3 (the records' slices and skins are dropped inside its swap). AFTER THE TRANSACTION
+// AND GUARDED, as every tail is (item 35): the table stands whatever a redraw does, and a mark that
+// could not follow is drawn again at the next poll, as before.
+function redrawAtFirstLoad(table) {
+  if (typeof table.redraw !== "function") return;
+  try {
+    table.redraw();
+  } catch {
+    /* the next poll draws them again */
+  }
+}
+
+// The rows a system's records hold on screen, applied again as they were served. No row is new, so
+// none leaves; and no envelope is named, so each is joined under the stamp it came with (item 33).
+function applyRowsAgain(records, apply) {
+  const rows = [...records.values()].map((record) => record.latest).filter(Boolean);
+  if (rows.length) apply(rows);
 }
 
 // One group's layers from one loader, replaced as a set inside the transaction: the old set's
@@ -2360,7 +2390,7 @@ function stagedLayers(draw) {
 
 // Whether a table is being replaced rather than filled for the first time: a reload drops the
 // vehicle records' cached slices and skins so the next poll remakes them from the new tables,
-// and a first load leaves them exactly as before Step 3. While a swap commits, the table holds
+// and a first load leaves them to redrawAtFirstLoad, above. While a swap commits, the table holds
 // its new stamp already (item 35), so this reads whether it was loaded before the swap.
 function staticReloading(name) {
   const table = staticTables.get(name);

@@ -61,7 +61,7 @@ const NJT_SLICE_OPTS = { maxSlice: RAILROAD_ROUTE_MAX_SLICE, acceptDist: RAILROA
 
 // THE TWO NJ TRANSIT TABLES' STAMPS (Release 2, Step 3), the archive their answers name.
 // `g` is the stamped URL a live answer named; the boot retry asks the bare one.
-defineStaticTable("njtRoutes", ["njt"], (g) => loadNjtRoutes(g));
+defineStaticTable("njtRoutes", ["njt"], (g) => loadNjtRoutes(g), () => applyRowsAgain(njtTrainRecords, applyNjt));
 defineStaticTable("njtStops", ["njt"], (g) => loadNjtStops(g));
 
 // The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
@@ -594,7 +594,8 @@ function applyNjt(data) {
     // both; without it the train glides in a straight line from stop to stop, as it does on
     // main wherever the routes table is not loaded. Gating the whole glide on both (as first
     // built) left every train unglided for the life of a publication with no shapes.txt, whose
-    // routes table never loads (the review round's F2).
+    // routes table never loaded (the review round's F2; since ruling 87 its empty answer is taken,
+    // and the slice finds no line in it).
     const glide = staticJoin(["njtStops"], "njt") ? njtGlideTrain(train, njtStopCoords) : null;
     if (glide) {
       glide._route = !staticJoin(["njtStops", "njtRoutes"], "njt")

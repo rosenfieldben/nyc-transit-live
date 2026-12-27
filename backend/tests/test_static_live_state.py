@@ -37,9 +37,17 @@ from test_static_builders import (
     caches,  # noqa: F401
 )
 from test_static_stability import REFRESHERS, URLS, under_way
+from test_static_stamp import (  # noqa: F401  (rows_world is a fixture)
+    STAMP_A,
+    STAMP_B,
+    TU_NOW,
+    _generation_b,
+    rows_world,
+)
 
 import feeds
 import main
+import njt_auth
 import pollers
 import static_generations
 import static_refresh
@@ -1136,3 +1144,99 @@ async def test_the_pair_at_a_new_ids_board_is_judged_by_the_live_generation(stag
     live = stage.live(archive)
     served(await asked(archive, new, pair(archive, stamp(live), beside)), archive, live)
     refused(await asked(archive, new, pair(archive, stamp(one), beside)), archive, live)
+
+
+# ---------------------------------------------------------------------------
+# NJ Transit's board beside them (item 83)
+# ---------------------------------------------------------------------------
+
+NJT_SENTENCE = (
+    "This board's stop id is from an NJ Transit schedule other than the one the server's "
+    "departures were decoded under."
+)
+# New York Penn's id in the committed publication, and the one a renumbering gives it here.
+PENN, NEW_PENN = "105", "905"
+
+
+async def njt_board(stop: str, g: str | None = None) -> httpx.Response:
+    return await get(f"/api/njt-arrivals/{stop}" + (f"?g={g}" if g is not None else ""))
+
+
+def njt_refused(answer: httpx.Response, stamped: str, sentence: str) -> None:
+    assert answer.status_code == 409
+    assert answer.headers["cache-control"] == "no-store"
+    assert answer.headers["x-static-generations"] == f"njt={stamped}"
+    assert answer.json() == {"detail": sentence}
+
+
+async def test_njts_board_for_a_stop_only_the_live_schedule_names_is_answered_from_it(
+    rows_world,  # noqa: F811
+):
+    """Items 70 and 76 for NJ Transit. Penn's trains decoded under A, and B, which gives it a new
+    id, promoted while the trains poll fails: the new id's board was a 404 for as long as that
+    lasted, on a page that draws B's table. It is B's now: its name, no departure (even one kept
+    at that id), B's stamp, which is what a `g` is judged by. What it reads off the feed and not
+    off the rows, fetched_at, feed_timestamp and systems, is every board's. Mutants: the 404
+    kept; the rows held served."""
+    a = rows_world
+    await pollers._refresh_njt(main.app, None)
+    b = _generation_b(a)
+    b = replace(b, stops={(NEW_PENN if k == PENN else k): v for k, v in b.stops.items()})
+    assert (await njt_board(NEW_PENN)).status_code == 404
+    b = static_refresh.assign_njt(main.app, b, now=TU_NOW)
+    main.app.state.njt_arrivals[NEW_PENN] = main.app.state.njt_arrivals[PENN]
+    assert main.app.state.njt_rows_generation is a
+
+    async def fails(*_args, **_kwargs):
+        raise njt_auth.NjtUpstreamError("upstream 502")
+
+    for failing in (False, True):
+        if failing:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(njt_auth, "njt_post", fails)
+                await pollers._refresh_njt(main.app, None)
+            assert main.app.state.njt_rows_generation is a
+        beside = (await njt_board(PENN)).json()
+        assert beside["stop_name"] == a.stops[PENN]["name"] and beside["arrivals"]
+        assert beside["static_generations"] == {"njt": STAMP_A}
+        for g in (None, STAMP_B):
+            answer = await njt_board(NEW_PENN, g)
+            assert answer.status_code == 200, answer.text
+            assert answer.json() == {
+                **beside,
+                "stop_id": NEW_PENN,
+                "stop_name": b.stops[NEW_PENN]["name"],
+                "arrivals": [],
+                "static_generations": {"njt": STAMP_B},
+            }
+        for g in (STAMP_A, NOBODYS, "", f"{STAMP_B}-{STAMP_B}", f"{STAMP_B}&g={STAMP_B}"):
+            njt_refused(await njt_board(NEW_PENN, g), STAMP_B, SENTENCE)
+        # The old id, which B does not name, and one both name are the rows', judged by A's.
+        for stop in (PENN, "38"):
+            assert (await njt_board(stop, STAMP_A)).json()["stop_name"] == a.stops[stop]["name"]
+            for g in (STAMP_B, f"{STAMP_A}-{STAMP_A}", f"{STAMP_A}-{STAMP_B}"):
+                njt_refused(await njt_board(stop, g), STAMP_A, NJT_SENTENCE)
+        # One neither names is judged by the rows', then is no stop.
+        njt_refused(await njt_board("99999", STAMP_B), STAMP_A, NJT_SENTENCE)
+        assert (await njt_board("99999", STAMP_A)).status_code == 404
+
+    # The next poll decodes under B, and both ids are B's to answer for.
+    del main.app.state.njt_arrivals[NEW_PENN]
+    await pollers._refresh_njt(main.app, None)
+    assert main.app.state.njt_rows_generation is b
+    answer = await njt_board(NEW_PENN, STAMP_B)
+    assert answer.status_code == 200 and answer.json()["static_generations"] == {"njt": STAMP_B}
+    njt_refused(await njt_board(PENN, STAMP_A), STAMP_B, NJT_SENTENCE)
+    assert (await njt_board(PENN)).status_code == 404
+
+
+async def test_njts_board_with_no_rows_generation_is_the_live_ones_as_before(
+    rows_world,  # noqa: F811
+):
+    """Item 23's case, unchanged by the rule: nothing says which schedule the rows are of, so no
+    `g` is refused and no stamp is named."""
+    await pollers._refresh_njt(main.app, None)
+    main.app.state.njt_rows_generation = None
+    answer = await njt_board(PENN, NOBODYS)
+    assert answer.status_code == 200 and answer.json()["arrivals"]
+    assert "static_generations" not in answer.json()

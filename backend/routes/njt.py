@@ -21,9 +21,10 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import static_generations
 import static_refresh
+from cache import STALE_BOARD_DETAIL as STALE_BOARD_DETAIL_OF_ANY
 from cache import (
-    STATIC_GENERATIONS_HEADER,
     RowsGeneration,
     _require_filled_cache,
     _serve_cached,
@@ -31,7 +32,7 @@ from cache import (
     _system_content_at,
     _system_freshness_block,
     generation_stamp,
-    generations_header,
+    refuse_a_stale_board,
     serve_stamped_static,
 )
 from models import NjtFeed, NjtRoute, NjtStationArrivals, NjtStop
@@ -268,41 +269,46 @@ async def get_njt_arrivals(request: Request, stop_id: str) -> dict:
     from this endpoint rather than merely unlikely.
 
     503 while the NJT cache has never filled (consistent with the other arrivals
-    endpoints); 404 for a malformed or unknown stop id (regex plus membership in
-    the served NJT stops, so a parsed stop no trip calls at is unknown here too).
+    endpoints); then 409 where the request names the stamp of a schedule other than
+    the one this board is answered from; then 404 for a malformed or unknown stop id
+    (regex plus membership in the served NJT stops, so a parsed stop no trip calls at
+    is unknown here too).
     """
     app = request.app
     entry = app.state.feed_cache["njt"]
     _require_filled_cache(entry)
-    rows_generation = getattr(app.state, "njt_rows_generation", None)
-    generations = _rows_generations(app.state, "/api/njt-arrivals")
-    # THE STALE ANSWER (Release 2, Step 3; the design's 3.7 and 5.1 item 33, "Open at the
-    # build" item 23). A board's URL carries the stamp of the table its id came from, and a
-    # `g` other than the rows' generation's is answered 409, never joined: under 2026-11-03's
-    # renumbering 101 of 172 ids named another station, so an id carried across tables would
-    # open that station's departures. The order is the never-filled 503 above, then this, then
-    # the 404 below. A request with no `g` is answered exactly as before this step, so a tab
-    # still running the page from before the deploy behaves as it did. Where no decoded rows
-    # are held there is no generation for a `g` to be stale against, and the board answers as
-    # before this step too.
-    asked = request.query_params.getlist("g")
-    if asked and generations is not None and asked != [generations[_NJT_SYSTEM]]:
-        raise HTTPException(
-            status_code=409,
-            detail=STALE_BOARD_DETAIL,
-            headers={
-                "Cache-Control": "no-store",
-                STATIC_GENERATIONS_HEADER: generations_header(
-                    ((_NJT_SYSTEM, generations[_NJT_SYSTEM]),)
-                ),
-            },
-        )
     # THE ROWS' OWN GENERATION NAMES THEM (the design's live-state rule, 3.1): the one the
     # poll that wrote njt_arrivals decoded under, which until the first poll under a new
     # generation lands is the old one. Naming them from the newest would put another
     # station's name on a board keyed by the old ids, as on 100 of 144 boards when a swap
-    # landed during the poll's await (verify_m4a.py part E).
-    generation = rows_generation or static_refresh.njt_generation(app.state)
+    # landed during the poll's await (verify_m4a.py part E). A STOP ONLY THE NEWEST NAMES IS
+    # ANSWERED FROM THAT ONE, with none of those rows (items 70, 76 and 83), as the other four
+    # systems' boards are: a 404 here lasted as long as an outage of the trains feed did.
+    rows_generation = getattr(app.state, "njt_rows_generation", None)
+    board = static_generations.answered_from(
+        rows_generation, static_refresh.njt_generation(app.state), stop_id
+    )
+    # THE STALE ANSWER (Release 2, Step 3; the design's 3.7 and 5.1 item 33, "Open at the
+    # build" item 23). A board's URL carries the stamp of the table its id came from, and a
+    # `g` other than that of the generation this board is answered from is answered 409, never
+    # joined: under 2026-11-03's renumbering 101 of 172 ids named another station, so an id
+    # carried across tables would open that station's departures. The order is the never-filled
+    # 503 above, then this, then the 404 below. A request with no `g` is answered exactly as
+    # before Step 3, so a tab still running the page from before that deploy behaves as it did.
+    # Where no decoded rows are held there is no generation for a `g` to be stale against, and
+    # the board answers as before that step too.
+    named = None
+    if rows_generation is not None:
+        value = generation_stamp("/api/njt-arrivals", board.generation)
+        named = {_NJT_SYSTEM: value} if value is not None else None
+    refuse_a_stale_board(
+        request,
+        named,
+        # NJ Transit's own sentence says what the departures were decoded under, which is what
+        # this board is answered from but in the last case, where the others' says it truly.
+        detail=STALE_BOARD_DETAIL if board.serves_the_rows else STALE_BOARD_DETAIL_OF_ANY,
+    )
+    generation = board.generation
     stops = generation.stops if generation is not None else {}
     if not _NJT_STOP_ID_RE.match(stop_id) or stop_id not in stops:
         raise HTTPException(status_code=404, detail=f"Unknown NJ Transit stop {stop_id}.")
@@ -313,9 +319,12 @@ async def get_njt_arrivals(request: Request, stop_id: str) -> dict:
         "feed_timestamp": _system_content_at(entry, _NJT_SYSTEM),
         "stop_id": stop_id,
         "stop_name": stops[stop_id]["name"],
-        "arrivals": (getattr(app.state, "njt_arrivals", None) or {}).get(stop_id, []),
+        # The one field read off the rows: none of them for a stop their generation does not
+        # name. The clocks above and the block below are the feed's, the same on every board.
+        "arrivals": board.of(getattr(app.state, "njt_arrivals", None)).get(stop_id, []),
         "served_at": time.time(),
         "systems": _system_freshness_block(entry, _NJT_SYSTEM),
-        # The rows' generation's stamp (item 22), the same one the `g` above was judged by.
-        "static_generations": generations,
+        # The stamp of the one generation this board is answered from, which the `g` above was
+        # judged by (items 22 and 83).
+        "static_generations": named,
     }

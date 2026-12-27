@@ -838,8 +838,10 @@ class NjtStationArrivals(_NamesItsGenerations):
     feed_timestamp: float | None = None
     served_at: float | None = None
     systems: dict[str, SystemFreshness] | None = None
-    # Release 2, Step 3 ("Open at the build" items 22 and 23): the stamp of the generation the
-    # board's rows were decoded under, as on NjtFeed, and the one a `g` is judged by.
+    # Release 2, Step 3 ("Open at the build" items 22 and 23): the stamp of the generation this
+    # board is answered from, and the one a `g` is judged by: the one its rows were decoded
+    # under, as on NjtFeed, or, since Step 4c, for a stop only the newest schedule names, the
+    # newest (item 83).
     static_generations: dict[str, str] | None = None
 
 

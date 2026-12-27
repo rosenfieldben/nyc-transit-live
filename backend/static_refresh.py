@@ -81,8 +81,8 @@ THE CODE ABOVE IS ONE FOR ALL SIX: static-refresh-failing is raised where any ar
 holds, the five's own being the failures and the age at THEIR period, three hours
 (public_failing_arms). /api/status static_archives.<archive>.refresh_failing says whose.
 
-WHAT IS NOT HERE YET. The bus index is Step 4d's, and the page following a swap of one of the
-five is Step 4c's.
+WHAT IS NOT HERE YET. The bus index is Step 4d's. An open page follows a swap of any of the six
+since Step 4c, by the stamp each answer names (static_generations, and the page's own reload).
 """
 
 from __future__ import annotations

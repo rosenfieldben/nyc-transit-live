@@ -19,7 +19,7 @@ function ferryColorFor(routeId, joined = ferryRoutesJoined()) {
   return ferryColorsJoined(joined).get(routeId) ?? FERRY_FALLBACK_COLOR;
 }
 
-// The ferry's two tables' stamps (Release 2, Step 3). No server names the ferry's until Step 4.
+// The ferry's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
 defineStaticTable("ferryRoutes", ["ferry"], (g) => loadFerryRoutes(g));
 defineStaticTable("ferryStops", ["ferry"], (g) => loadFerryStops(g));
 

@@ -876,11 +876,14 @@ class FerryBoat(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class FerryFeed(BaseModel):
+class FerryFeed(_NamesItsGenerations):
     fetched_at: float | None  # this server's poll time
     feed_timestamp: float | None  # the VehiclePositions feed header time
     served_at: float  # this response's build time (see cache.py)
     boats: list[FerryBoat]
+    # Release 2, Step 4c (item 81): "ferry" to the stamp of the generation these rows were decoded
+    # under, as SubwayFeed's.
+    static_generations: dict[str, str] | None = None
 
 
 class FerryArrival(BaseModel):
@@ -901,7 +904,7 @@ class FerryArrival(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class FerryStationArrivals(BaseModel):
+class FerryStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     stop_id: str
     stop_name: str | None
@@ -933,6 +936,9 @@ class FerryStationArrivals(BaseModel):
     # false meaning the pair has never decoded in this process, the 200 a failed first
     # poll now answers in place of a 502 carrying the upstream's error text.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, and what a
+    # request's `g` is judged by, as on StationArrivals.
+    static_generations: dict[str, str] | None = None
 
 
 class FerryFeedHealth(BaseModel):

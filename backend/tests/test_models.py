@@ -315,7 +315,8 @@ ARRIVALS_ENVELOPES = {
     # Release 2, Step 3: the stamp of the generation the board's rows were decoded under.
     NjtStationArrivals: {"stop_id", "stop_name", "arrivals", "static_generations"}
     | _ARRIVALS_CLOCKS,
-    FerryStationArrivals: {"stop_id", "stop_name", "routes"} | _ARRIVALS_CLOCKS,
+    FerryStationArrivals: {"stop_id", "stop_name", "routes", "static_generations"}
+    | _ARRIVALS_CLOCKS,
 }
 
 
@@ -369,6 +370,7 @@ STAMPED_ENVELOPES = {
     models_module.SubwayFeed: ["fetched_at", "feed_timestamp", "served_at", "data", "systems"],
     models_module.RailroadFeed: ["fetched_at", "feed_timestamp", "served_at", "data", "systems"],
     models_module.PathFeed: ["fetched_at", "feed_timestamp", "served_at", "trains"],
+    models_module.FerryFeed: ["fetched_at", "feed_timestamp", "served_at", "boats"],
 }
 
 
@@ -377,7 +379,12 @@ def test_an_envelope_that_names_its_generations_gains_that_field_last(model):
     assert list(model.model_fields) == [*STAMPED_ENVELOPES[model], "static_generations"]
 
 
-STAMPED_BOARDS = [StationArrivals, RailroadStationArrivals, PathStationArrivals]
+STAMPED_BOARDS = [
+    StationArrivals,
+    RailroadStationArrivals,
+    PathStationArrivals,
+    FerryStationArrivals,
+]
 
 
 @pytest.mark.parametrize("model", STAMPED_BOARDS, ids=lambda m: m.__name__)

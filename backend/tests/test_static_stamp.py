@@ -8,7 +8,8 @@ under test:
   - the twelve static-derived endpoints' headers, all listed in one test, each body byte for
     byte as at fa45da7 (Step 3's fork point), captured there by the same world this file builds:
     NJ Transit's two and AirTrain's, which have named a stamp since Step 3, the subway's, the
-    railroads' and PATH's since Step 4c, and the rest, which answer fa45da7's headers too;
+    railroads', PATH's and the ferry's two each since Step 4c, and the bus route's, which answers
+    fa45da7's headers too;
   - the three stamped endpoints' bodies, byte for byte the fork point's for the committed
     publication and the committed AirTrain file;
   - the bare URL's 200 and a conditional request's bodiless 304, through the real ASGI app and
@@ -209,6 +210,7 @@ def seed_twelve(setattr_) -> None:
             "railroad_LIRR": "d1" * 32,
             "railroad_MNR": "d2" * 32,
             "path": "e4" * 32,
+            "ferry": "f5" * 32,
         },
     )
     payload = airtrain_static.load_airtrain()
@@ -243,9 +245,9 @@ def _seen(response: httpx.Response) -> dict:
 # THE TWELVE, as each answers its bare URL in the world above. EVERY sha256 AND LENGTH IS
 # fa45da7's, read there with this file's seed_twelve and _seen on 2026-12-13, when the nine but
 # NJ Transit's and AirTrain's answered public, max-age=3600 (the bus route, no Cache-Control at
-# all) with no validator and no stamp. One that names a stamp answers those bytes under no-cache,
-# with an ETag of the stamp and the body's hash, and the stamp header; the others still answer
-# as they did there.
+# all) with no validator and no stamp. Eleven name a stamp now and answer those bytes under
+# no-cache, with an ETag of the stamp and the body's hash, and the stamp header; the bus route
+# still answers as it did there (Step 4d's).
 TWELVE = {
     "/api/subway-routes": {
         "status": 200,
@@ -303,18 +305,18 @@ TWELVE = {
     },
     "/api/ferry-stops": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"f5f5f5f5f5f5f5f5.0b123976ef05bced"',
+        "x-static-generations": "ferry=f5f5f5f5f5f5f5f5",
         "content-type": "application/json",
         "sha256": "0b123976ef05bcedcb1dc0de1c6d57d6a655a874aab56e485c3e74b5c2840f26",
         "length": 98,
     },
     "/api/ferry-routes": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"f5f5f5f5f5f5f5f5.3d03e937c2d1422d"',
+        "x-static-generations": "ferry=f5f5f5f5f5f5f5f5",
         "content-type": "application/json",
         "sha256": "3d03e937c2d1422d9ef4bc54fdf52bdd72472c02bc67f64e3cb1e082024f0f5b",
         "length": 97,
@@ -359,9 +361,10 @@ TWELVE = {
 
 
 async def test_the_twelve_static_endpoints_answer_as_listed(twelve):
-    """ONE TEST THAT LISTS ALL TWELVE (the brief's 5.1): those that name a stamp answer fa45da7's
-    bytes under the new headers, and the rest answer header for header as at fa45da7 too.
-    Mutation 12 (_static_endpoint_ready changed for all ten of its callers) moves those here."""
+    """ONE TEST THAT LISTS ALL TWELVE (the brief's 5.1): the eleven that name a stamp answer
+    fa45da7's bytes under the new headers, and the bus route header for header as there too.
+    Step 3's mutation 12 (_static_endpoint_ready changed for its ten callers) moved the eight
+    this listed under max-age; since Step 4c none of them is served through its ready arm."""
     seen = {url: _seen(await get(url)) for url in TWELVE}
     assert seen == TWELVE
 
@@ -733,6 +736,8 @@ PUBLIC = {
     "/api/railroad-routes": (LIRR, MNR),
     "/api/path-stops": ("path",),
     "/api/path-routes": ("path",),
+    "/api/ferry-stops": ("ferry",),
+    "/api/ferry-routes": ("ferry",),
 }
 SINGLE = [path for path, archives in PUBLIC.items() if len(archives) == 1]
 PUBLIC_GROUPS = {
@@ -1677,7 +1682,7 @@ async def test_a_cold_starts_alerts_name_no_stamp_through_retention_and_a_promot
 
 # The other alert systems whose stations a stamped archive supplies (Step 4c, item 84), each with
 # that archive.
-ALERTED = {"subway": "subway", "LIRR": LIRR, "MNR": MNR}
+ALERTED = {"subway": "subway", "LIRR": LIRR, "MNR": MNR, "ferry": "ferry"}
 
 
 @pytest.mark.parametrize("system", ALERTED)

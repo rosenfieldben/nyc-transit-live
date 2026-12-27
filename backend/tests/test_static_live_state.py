@@ -866,14 +866,14 @@ def test_no_rows_held_is_not_another_generation():
 # What an envelope and a board name (Release 2, Step 4c; items 81, 82 and 94)
 # ---------------------------------------------------------------------------
 
-# The systems whose answers name a stamp, each with its envelope.
+# Each archive's envelope.
 ENVELOPES = {
     "subway": "/api/subways",
     LIRR: "/api/railroads",
     MNR: "/api/railroads",
     "path": "/api/path",
+    "ferry": "/api/ferry",
 }
-STAMPED = {archive: family for archive, family in FAMILY.items() if archive in ENVELOPES}
 OTHER = {LIRR: MNR, MNR: LIRR}
 SENTENCE = (
     "This board's station id is from a schedule other than the one this board is answered from."
@@ -912,32 +912,32 @@ def served(answer: httpx.Response, archive: str, generation) -> dict:
     return body
 
 
-@pytest.mark.parametrize("archive", STAMPED)
+@pytest.mark.parametrize("archive", FAMILY)
 async def test_an_envelope_names_the_generation_its_rows_were_decoded_under(stage, archive):
     """Item 81. A swap held at the poll's fetch: the poll finishes under the generation it took,
     and the envelope names that one, before the swap, after it and once the poll has landed; the
     next poll's rows and stamp are the new one's together. Mutant: the live one's named."""
     stage.assign("one")
-    await stage.poll(STAMPED[archive], **two_calls(300, 600))
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
     one = stage.live(archive)
     others = {k: v for k, v in (await named_by(archive)).items() if k != archive}
     assert await named_by(archive) == {**others, archive: stamp(one)}
-    await stage.poll(STAMPED[archive], during=lambda: stage.assign("two", archive))
+    await stage.poll(FAMILY[archive], during=lambda: stage.assign("two", archive))
     two = stage.live(archive)
     assert two is not one and stage.rows(archive) is one
     assert await named_by(archive) == {**others, archive: stamp(one)}
-    await stage.poll(STAMPED[archive], 20, failing=WHOLE)
+    await stage.poll(FAMILY[archive], 20, failing=WHOLE)
     assert await named_by(archive) == {**others, archive: stamp(one)}, "kept with the rows"
-    await stage.poll(STAMPED[archive], 40)
+    await stage.poll(FAMILY[archive], 40)
     assert await named_by(archive) == {**others, archive: stamp(two)}
 
 
-@pytest.mark.parametrize("archive", STAMPED)
+@pytest.mark.parametrize("archive", FAMILY)
 async def test_an_envelope_with_no_rows_generation_names_none(stage, archive):
     """The field is off the wire, not null; and so where the stamp cannot be made, which costs
     the envelope nothing else (item 30)."""
     stage.assign("one")
-    await stage.poll(STAMPED[archive], **two_calls(300, 600))
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
     body = (await get(ENVELOPES[archive])).json()
     held = dict(stage.state.rows_generations)
     stage.state.rows_generations = {}
@@ -950,7 +950,7 @@ async def test_an_envelope_with_no_rows_generation_names_none(stage, archive):
     assert faulted == body
 
 
-@pytest.mark.parametrize("archive", STAMPED)
+@pytest.mark.parametrize("archive", FAMILY)
 async def test_a_board_names_what_it_is_answered_from_and_refuses_any_other_g(stage, archive):
     """Item 82, in both directions across a swap. While the rows are one's the board is one's and
     two's `g` is refused; once a poll decodes under two it is two's and one's is. So is a `g`
@@ -959,13 +959,13 @@ async def test_a_board_names_what_it_is_answered_from_and_refuses_any_other_g(st
     the live generation; one asked with no `g` refused."""
     station = FIRST_STATION[archive]
     stage.assign("one")
-    await stage.poll(STAMPED[archive], **two_calls(300, 600))
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
     one = stage.live(archive)
     stage.assign("two", archive)
     two = stage.live(archive)
     for at, now, other in ((None, one, two), (40, two, one)):
         if at is not None:
-            await stage.poll(STAMPED[archive], at)
+            await stage.poll(FAMILY[archive], at)
         own = stamp(now)
         body = served(await asked(archive, station, own), archive, now)
         bare = served(await asked(archive, station), archive, now)
@@ -989,14 +989,14 @@ async def test_a_board_names_what_it_is_answered_from_and_refuses_any_other_g(st
         assert "REFLECTED" not in reflected.text + str(dict(reflected.headers))
 
 
-@pytest.mark.parametrize("archive", STAMPED)
+@pytest.mark.parametrize("archive", FAMILY)
 async def test_a_new_ids_board_names_the_live_generation_and_is_judged_by_it(stage, archive):
     """Item 82 in item 76's case: the station only the live generation names is answered from it
     with none of the rows, so it names THAT one, and the rows' `g` is the one refused. The board
     beside it, for a station both name, goes on naming the rows'. Mutant: the rows' stamp named."""
     _, new = RENUMBERED[archive]
     stage.assign("one")
-    await stage.poll(STAMPED[archive], **two_calls(300, 600))
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
     one = stage.live(archive)
     # Under one's schedule the id is no station: the 409 comes first, then the 404.
     refused(await asked(archive, new, NOBODYS), archive, one)
@@ -1014,7 +1014,7 @@ async def test_a_new_ids_board_names_the_live_generation_and_is_judged_by_it(sta
     assert (await asked(archive, "99", stamp(one))).status_code == 404
 
 
-@pytest.mark.parametrize("archive", STAMPED)
+@pytest.mark.parametrize("archive", FAMILY)
 async def test_what_answers_before_a_filled_cache_is_known_comes_before_the_g(stage, archive):
     """The never-filled 503 first, whatever is asked; and with no rows' generation recorded there
     is nothing for a `g` to be stale against: no 409, and no stamp named."""
@@ -1022,7 +1022,7 @@ async def test_what_answers_before_a_filled_cache_is_known_comes_before_the_g(st
     station = FIRST_STATION[archive]
     never = await asked(archive, station, NOBODYS)
     assert never.status_code == 503 and "x-static-generations" not in never.headers
-    await stage.poll(STAMPED[archive], **two_calls(300, 600))
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
     refused(await asked(archive, station, NOBODYS), archive, stage.live(archive))
     stage.state.rows_generations = {}
     answer = await asked(archive, station, NOBODYS)

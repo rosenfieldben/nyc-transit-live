@@ -360,7 +360,9 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
     """Shared warming behavior for the static-derived (decorative) endpoints.
 
     - loading: raise a 503 (the data is coming; do not cache anything).
-    - ready: set the long cache header and return True so the caller serves data.
+    - ready: set the long cache header and return True so the caller serves data. NO CALLER
+      ASKS IT SINCE STEP 4c: a ready answer names what it was built from, and is served under
+      its own headers by serve_stamped_static, below.
     - failed (retrying): set no-cache and return False so the caller serves [] that
       a browser will NOT cache, so a later retry success is not masked for an hour.
     Returning [] under a max-age here (the old behavior) was the cold-start bug:
@@ -387,9 +389,9 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
 # ---------------------------------------------------------------------------
 #
 # WHICH, AND WHY NOT _static_endpoint_ready. The static-derived endpoints a generation or a
-# committed file stands behind name a stamp: NJ Transit's two and AirTrain's since Step 3, the
-# subway's, the railroads' and PATH's since Step 4c. _static_endpoint_ready keeps its rule for
-# its ten callers, and the stamped ones among them call it only for the states other than ready
+# committed file stands behind name a stamp: NJ Transit's two and AirTrain's since Step 3, and
+# the subway's, the railroads', PATH's and the ferry's two each since Step 4c. The ten a
+# generation stands behind call _static_endpoint_ready only for the states other than ready
 # (item 21: loading is still a 503, a failed or not-configured load still [] under no-cache with
 # no stamp and no validator). /api/bus-route names none until Step 4d gives the bus index a
 # generation.

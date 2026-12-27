@@ -63,7 +63,7 @@ ARCHIVES = (SUBWAY, *RAILROADS.values(), PATH, FERRY)
 # and this module imports no poller. IN STEP WITH THE TABLES: under item 38 a stamped table joins
 # no alerts whose feed names none, and a feed that names a stamp is joined by no table that names
 # none, so a system is here exactly when its two static endpoints name a stamp.
-STAMPED_ALERT_ARCHIVES = {"subway": SUBWAY, **RAILROADS, "njt": "njt"}
+STAMPED_ALERT_ARCHIVES = {"subway": SUBWAY, **RAILROADS, "ferry": FERRY, "njt": "njt"}
 
 # Each warmup group: its stored string's name on app.state, and the archives whose
 # generations make it ready. The railroads are one group of two archives, ready when either

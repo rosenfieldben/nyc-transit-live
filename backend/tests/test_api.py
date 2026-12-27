@@ -1950,7 +1950,7 @@ async def test_ferry_stops_served_with_max_age_when_ready(client):
         {**FERRY_STOPS["18"], "routes": ["ER", "SB"]},
         {**FERRY_STOPS["2"], "routes": ["ER"]},
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/ferry-stops", res)
 
 
 async def test_ferry_stops_routes_default_empty_when_index_absent(client):
@@ -1987,7 +1987,7 @@ async def test_ferry_routes_served_with_branding_when_ready(client):
     res = await client.get("/api/ferry-routes")
     assert res.status_code == 200
     assert res.json() == FERRY_ROUTES
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/ferry-routes", res)
 
 
 async def test_ferry_routes_no_cache_empty_when_failed(client):

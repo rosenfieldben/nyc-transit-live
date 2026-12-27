@@ -374,6 +374,16 @@ async def test_acceptance_no_old_fix_is_served_as_live_and_every_one_is_accounte
 
     # THE HANDOFF. Last, so a regeneration can only ever write a body that passed every
     # assertion above. Compared as parsed JSON: the browser half reads values.
+    #
+    # WITHOUT THE SCHEDULES THE BODY NAMES, the one member Release 2's Step 4c adds to it (ruling
+    # 81 of docs/design/static-refresh.md, "Open at the build"), checked here for what it is: the
+    # stamps of the generations this world's poll decoded under. The browser half draws the body
+    # in a page whose mock names no schedule, and the rest of it is what it was, value for value.
+    held_under = app_module.app.state.static
+    assert body.pop("static_generations") == {
+        archive: held_under[archive].identity.content[:16]
+        for archive in ("railroad_LIRR", "railroad_MNR")
+    }
     if os.environ.get(REGENERATE_VAR) == "1":
         GOLDEN.write_text(json.dumps(body, indent=2) + "\n")
     assert body == json.loads(GOLDEN.read_text()), (

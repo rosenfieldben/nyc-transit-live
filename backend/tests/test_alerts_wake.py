@@ -51,7 +51,7 @@ pytestmark = pytest.mark.anyio
 
 # The archives whose assignment wakes the alerts poll, written out: each alert system's whose
 # stations a stamped archive supplies.
-WAKES = {"subway", "njt"}
+WAKES = {"subway", "railroad_LIRR", "railroad_MNR", "njt"}
 ARCHIVES = ("subway", "railroad_LIRR", "railroad_MNR", "path", "ferry", "njt")
 
 

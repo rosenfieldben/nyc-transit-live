@@ -537,7 +537,10 @@ def section_c(body: dict, status: dict) -> None:
     print("  from the goldens. f02_canceled_railroad_gps.py measures 157 to 137 at its own clock,")
     print("  which is 51915 s before the header and not this one.")
 
-    check("the served body IS the committed handoff fixture", body == golden, True)
+    # Less the one member Release 2's Step 4c adds, the stamps of the schedules the rows were
+    # decoded under (backend/tests/test_f01_positions.py checks it for what it is).
+    handed = {key: value for key, value in body.items() if key != "static_generations"}
+    check("the served body IS the committed handoff fixture", handed == golden, True)
     check("records served", len(body["data"]), EXPECT["api_records"])
     check("LIRR rows drawn at their own position", by_provenance["LIRR"]["reported"],
           EXPECT["api_lirr_reported"])
@@ -562,8 +565,9 @@ def section_c(body: dict, status: dict) -> None:
           len(row_keys), EXPECT["api_row_keys"])
     check("the pair the map reads is on every served row",
           {"observed_at", "provenance"} <= set(row_keys), True)
-    check("the envelope keys are unchanged",
-          sorted(body), ["data", "feed_timestamp", "fetched_at", "served_at", "systems"])
+    check("the envelope keys are unchanged, but for the schedules it names (Release 2, Step 4c)",
+          sorted(body), ["data", "feed_timestamp", "fetched_at", "served_at",
+                         "static_generations", "systems"])
     check("no failed system: the trap is that nothing operational looks wrong",
           status["railroad_feeds"], {"total": 2, "ok": 2, "failed": []})
     check("the oldest served LIRR fix (was 53676 s)", int(gps_ages[-1]),

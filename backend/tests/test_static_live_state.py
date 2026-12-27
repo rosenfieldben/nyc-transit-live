@@ -867,7 +867,7 @@ def test_no_rows_held_is_not_another_generation():
 # ---------------------------------------------------------------------------
 
 # The systems whose answers name a stamp, each with its envelope.
-ENVELOPES = {"subway": "/api/subways"}
+ENVELOPES = {"subway": "/api/subways", LIRR: "/api/railroads", MNR: "/api/railroads"}
 STAMPED = {archive: family for archive, family in FAMILY.items() if archive in ENVELOPES}
 OTHER = {LIRR: MNR, MNR: LIRR}
 SENTENCE = (
@@ -1028,3 +1028,106 @@ async def test_what_answers_before_a_filled_cache_is_known_comes_before_the_g(st
     stage.state.rows_generations = {archive: broken}
     answer = await asked(archive, station, NOBODYS)
     assert answer.status_code == 200 and "static_generations" not in answer.json()
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_an_unknown_railroad_is_no_system_whatever_is_asked(stage, archive):
+    """The railroads' 404 for a system that is not one, before the 503 and before the `g`."""
+    assert (await get(f"/api/railroad-arrivals/NJT/8?g={NOBODYS}")).status_code == 404
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    assert (await get(f"/api/railroad-arrivals/NJT/8?g={NOBODYS}")).status_code == 404
+
+
+async def test_the_railroads_envelope_names_each_system_by_itself(stage):
+    """Item 81: one system on a new schedule beside the other's old rows, and a system whose
+    trains were decoded under no schedule left out."""
+    stage.assign("one", *(archive for archive in FAMILY if archive != MNR))
+    await stage.poll("railroads", **two_calls(300, 600))
+    lirr = stage.live(LIRR)
+    assert await named_by(LIRR) == {LIRR: stamp(lirr)}
+    stage.assign("one", MNR)
+    assert await named_by(LIRR) == {LIRR: stamp(lirr)}, "assigned, and no row decoded under it"
+    await stage.poll("railroads", 20)
+    mnr = stage.live(MNR)
+    assert await named_by(LIRR) == {LIRR: stamp(lirr), MNR: stamp(mnr)}
+    stage.assign("two", LIRR, MNR)
+    await stage.poll("railroads", 40, failing=("MNR",))
+    assert await named_by(LIRR) == {LIRR: stamp(stage.live(LIRR)), MNR: stamp(mnr)}
+
+
+def pair(archive: str, own: str, other: str) -> str:
+    """The pair the page before Step 4c asks a railroad board by, the LIRR's stamp first."""
+    return f"{own}-{other}" if archive == LIRR else f"{other}-{own}"
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_a_railroad_board_takes_the_pair_an_open_tab_from_before_the_deploy_asks_by(
+    stage, archive
+):
+    """Item 94. That page puts both systems' stamps on every railroad board, and a tab goes on
+    running it until it is reloaded, so the pair passes where the half in the board's own
+    system's place is the stamp it is answered from: across a swap of its own archive, in both
+    directions, and whatever well-formed stamp the other half is. Everything else is 409.
+    Mutants: the pair refused; accepted whatever its halves; judged by the other's half."""
+    other, station = OTHER[archive], FIRST_STATION[archive]
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    one, beside = stage.live(archive), stamp(stage.live(other))
+    stage.assign("two", archive)
+    two = stage.live(archive)
+    assert len({stamp(one), stamp(two), beside}) == 3
+    for at, now, was in ((None, one, two), (40, two, one)):
+        if at is not None:
+            await stage.poll("railroads", at)
+        own = stamp(now)
+        alone = served(await asked(archive, station, own), archive, now)
+        for half in (beside, NOBODYS, own, stamp(was)):
+            answer = await asked(archive, station, pair(archive, own, half))
+            assert served(answer, archive, now) == alone
+        for g in (
+            pair(archive, stamp(was), beside),  # its own half another's, the other's right
+            pair(archive, NOBODYS, own),
+            pair(archive, beside, own),  # exchanged
+            beside,  # the other system's alone
+            f"{pair(archive, own, beside)}-{beside}",
+            f"{pair(archive, own, beside)}-",
+            pair(archive, own, ""),
+            pair(archive, own, beside.upper()),
+            pair(archive, own, beside[:-1]),
+            pair(archive, own, "g" * 16),
+            pair(archive, own.upper(), beside),
+            f"{pair(archive, own, beside)}&g={pair(archive, own, beside)}",
+        ):
+            refused(await asked(archive, station, g), archive, now)
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_the_pair_is_unmoved_by_the_other_systems_swap(stage, archive):
+    """Its other half names a table the board's id did not come from: a tab whose tables trail
+    the OTHER railroad's swap keeps this one's boards."""
+    other, station = OTHER[archive], FIRST_STATION[archive]
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    own, before = stage.live(archive), stamp(stage.live(other))
+    stage.assign("two", other)
+    for at in (None, 40):
+        if at is not None:
+            await stage.poll("railroads", at)
+        for half in (before, stamp(stage.live(other))):
+            served(await asked(archive, station, pair(archive, stamp(own), half)), archive, own)
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_the_pair_at_a_new_ids_board_is_judged_by_the_live_generation(stage, archive):
+    """Item 76's case asked with the pair: the live generation's stamp in its own place passes,
+    and the rows' does not."""
+    other = OTHER[archive]
+    _, new = RENUMBERED[archive]
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    one, beside = stage.live(archive), stamp(stage.live(other))
+    stage.assign("renumbered", archive)
+    live = stage.live(archive)
+    served(await asked(archive, new, pair(archive, stamp(live), beside)), archive, live)
+    refused(await asked(archive, new, pair(archive, stamp(one), beside)), archive, live)

@@ -261,7 +261,7 @@ async def test_one_railroads_first_assignment_beside_the_other_ends_no_sleep(tmp
 # ---------------------------------------------------------------------------
 
 
-STAMPED_GROUPS = {"subway_static_status"}
+STAMPED_GROUPS = {"subway_static_status", "railroad_static_status"}
 
 
 @pytest.mark.parametrize("group", GROUPS)

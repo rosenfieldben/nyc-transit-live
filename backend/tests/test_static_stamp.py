@@ -8,7 +8,7 @@ under test:
   - the twelve static-derived endpoints' headers, all listed in one test, each body byte for
     byte as at fa45da7 (Step 3's fork point), captured there by the same world this file builds:
     NJ Transit's two and AirTrain's, which have named a stamp since Step 3, the subway's two
-    since Step 4c, and the rest, which answer fa45da7's headers too;
+    and the railroads' two since Step 4c, and the rest, which answer fa45da7's headers too;
   - the three stamped endpoints' bodies, byte for byte the fork point's for the committed
     publication and the committed AirTrain file;
   - the bare URL's 200 and a conditional request's bodiless 304, through the real ASGI app and
@@ -204,7 +204,7 @@ def seed_twelve(setattr_) -> None:
         ferry_stops=FERRY_STOPS,
         ferry_station_routes={"4": ["ER"]},
         ferry_routes=FERRY_ROUTES,
-        contents={"subway": "c3" * 32},
+        contents={"subway": "c3" * 32, "railroad_LIRR": "d1" * 32, "railroad_MNR": "d2" * 32},
     )
     payload = airtrain_static.load_airtrain()
     setattr_(state, "airtrain", payload, raising=False)
@@ -262,18 +262,18 @@ TWELVE = {
     },
     "/api/railroad-routes": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"d1d1d1d1d1d1d1d1-d2d2d2d2d2d2d2d2.94cda9e7449c6281"',
+        "x-static-generations": "railroad_LIRR=d1d1d1d1d1d1d1d1, railroad_MNR=d2d2d2d2d2d2d2d2",
         "content-type": "application/json",
         "sha256": "94cda9e7449c628129b1e5594cfa7751d7d0717b951fb58512f1e217ea98431f",
         "length": 137,
     },
     "/api/railroad-stops": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"d1d1d1d1d1d1d1d1-d2d2d2d2d2d2d2d2.72464eb47d0a726e"',
+        "x-static-generations": "railroad_LIRR=d1d1d1d1d1d1d1d1, railroad_MNR=d2d2d2d2d2d2d2d2",
         "content-type": "application/json",
         "sha256": "72464eb47d0a726e81db296ce776996eafafd9bfb9a3270421015563a1a33f64",
         "length": 92,
@@ -724,6 +724,8 @@ LIRR, MNR = "railroad_LIRR", "railroad_MNR"
 PUBLIC = {
     "/api/subway-stops": ("subway",),
     "/api/subway-routes": ("subway",),
+    "/api/railroad-stops": (LIRR, MNR),
+    "/api/railroad-routes": (LIRR, MNR),
 }
 SINGLE = [path for path, archives in PUBLIC.items() if len(archives) == 1]
 PUBLIC_GROUPS = {
@@ -934,6 +936,109 @@ async def test_a_public_rows_g_is_the_rows_generations_tables_while_they_trail(p
     assert moved_on.headers["x-static-generations"] == f"{archive}={two}"
     assert moved_on.headers["cache-control"] == "no-cache"
     assert public.bodies(path) == 1 and makes == [path] * 2
+
+
+RAILROADS = [path for path, archives in PUBLIC.items() if archives == (LIRR, MNR)]
+
+
+@pytest.mark.parametrize("path", RAILROADS)
+@pytest.mark.parametrize("alone", [LIRR, MNR])
+async def test_a_railroad_answer_names_the_systems_it_was_built_from(public, makes, path, alone):
+    """Item 79. With one system held the header names that one and the `g` is its one stamp;
+    with the other assigned beside it, both, in the header's order whichever came first, joined
+    by a hyphen: a new URL, and the one-system `g` is then any other `g`. Each answer is made
+    once for the generations it was built from. Mutant: one named where two are held."""
+    system = alone.removeprefix("railroad_")
+    public.hold(alone)
+    first = await get(path)
+    assert {row["system"] for row in first.json()} == {system}
+    assert first.headers["x-static-generations"] == f"{alone}={known(alone)}"
+    assert first.headers["etag"] == _etag(known(alone), first.content)
+    kept = await get(f"{path}?g={known(alone)}")
+    assert kept.headers["cache-control"] == "public, max-age=3600"
+
+    other = {LIRR: MNR, MNR: LIRR}[alone]
+    public.hold(other)
+    pair = f"{known(LIRR)}-{known(MNR)}"
+    both = await get(path)
+    assert [row["system"] for row in both.json()] == sorted(
+        (row["system"] for row in both.json()), key=["LIRR", "MNR"].index
+    )
+    assert {row["system"] for row in both.json()} == {"LIRR", "MNR"}
+    assert both.headers["x-static-generations"] == named_header(
+        (LIRR, known(LIRR)), (MNR, known(MNR))
+    )
+    assert both.headers["etag"] == _etag(pair, both.content)
+    for g, cache_control in (
+        (pair, "public, max-age=3600"),
+        (known(alone), "no-cache"),
+        (f"{known(MNR)}-{known(LIRR)}", "no-cache"),
+    ):
+        answer = await get(f"{path}?g={g}")
+        assert answer.content == both.content
+        assert answer.headers["cache-control"] == cache_control
+    assert makes == [path] * 2 and public.bodies(path) == 1
+
+
+@pytest.mark.parametrize("path", RAILROADS)
+@pytest.mark.parametrize("swapped", [LIRR, MNR])
+async def test_a_railroad_g_does_not_outlive_either_systems_swap(public, path, swapped):
+    """Item 79: the `g` names both, so a swap of either makes it another generation's, answered
+    with the live tables under no-cache. Mutant: a `g` that survives the other system's swap."""
+    public.hold(LIRR, MNR)
+    was = await get(path)
+    old = f"{known(LIRR)}-{known(MNR)}"
+    public.hold(swapped, edition="two")
+    now = {LIRR: known(LIRR), MNR: known(MNR), swapped: public.stamp(swapped, "two")}
+    g = f"{now[LIRR]}-{now[MNR]}"
+    for asked, cache_control in ((old, "no-cache"), (g, "public, max-age=3600"), ("", "no-cache")):
+        answer = await get(path + (f"?g={asked}" if asked else ""))
+        assert answer.headers["cache-control"] == cache_control, asked
+        assert answer.headers["x-static-generations"] == named_header(*now.items())
+        assert answer.headers["etag"] == _etag(g, answer.content) != was.headers["etag"]
+        assert answer.content != was.content
+
+
+@pytest.mark.parametrize("path", RAILROADS)
+@pytest.mark.parametrize("trailing", [LIRR, MNR])
+async def test_a_railroad_rows_g_is_made_system_by_system(public, makes, path, trailing):
+    """Item 80. One system's rows trail its swap; the other's are recorded under the live one, or
+    not recorded at all (its feed has decoded nothing): the rows' `g` names the first's old
+    generation and the second's live one, and is answered with exactly those tables, under
+    no-cache. Mutant: the rows' `g` refused where one system's rows are recorded nowhere."""
+    beside = {LIRR: MNR, MNR: LIRR}[trailing]
+    public.hold(LIRR, MNR)
+    was = await get(path)
+    public.rows_under(trailing)
+    public.hold(trailing, edition="two")
+    live = await get(path)
+    old = f"{known(LIRR)}-{known(MNR)}"
+    for recorded in (False, True):
+        if recorded:
+            public.rows_under(beside)
+        for _ in range(2):
+            rows = await get(f"{path}?g={old}")
+            assert rows.content == was.content != live.content
+            assert rows.headers["x-static-generations"] == was.headers["x-static-generations"]
+            assert rows.headers["etag"] == was.headers["etag"]
+            assert rows.headers["cache-control"] == "no-cache"
+            assert (await get(path)).content == live.content
+    assert makes == [path] * 2 and public.bodies(path) == 2
+    # The other system is swapped too, and has no rows of its own schedule to trail by: the
+    # rows' `g` moves with it.
+    public.hold(beside, edition="two")
+    public.rows_under(beside)
+    assert (await get(f"{path}?g={old}")).content == (await get(path)).content
+    mixed = {trailing: known(trailing), beside: public.stamp(beside, "two")}
+    answer = await get(f"{path}?g={mixed[LIRR]}-{mixed[MNR]}")
+    assert answer.headers["x-static-generations"] == named_header(
+        (LIRR, mixed[LIRR]), (MNR, mixed[MNR])
+    )
+    assert answer.headers["cache-control"] == "no-cache"
+    assert public.bodies(path) == 2
+    public.rows_under(trailing)
+    assert (await get(f"{path}?g={old}")).headers["cache-control"] == "no-cache"
+    assert public.bodies(path) == 1
 
 
 @pytest.mark.parametrize("path", PUBLIC)
@@ -1547,7 +1652,7 @@ async def test_a_cold_starts_alerts_name_no_stamp_through_retention_and_a_promot
 
 # The other alert systems whose stations a stamped archive supplies (Step 4c, item 84), each with
 # that archive.
-ALERTED = {"subway": "subway"}
+ALERTED = {"subway": "subway", "LIRR": LIRR, "MNR": MNR}
 
 
 @pytest.mark.parametrize("system", ALERTED)

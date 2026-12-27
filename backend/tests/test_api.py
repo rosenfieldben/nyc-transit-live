@@ -836,7 +836,7 @@ async def test_railroad_stops_lists_stations_per_system(client, railroad_state):
             "routes": ["1"],
         },
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/railroad-stops", res)
 
 
 async def test_railroad_stops_skips_systems_without_static(client, cache):
@@ -1668,7 +1668,7 @@ async def test_railroad_routes_endpoint_flattens_and_caches(client):
             "polylines": [[[41.0, -73.0], [41.1, -73.1]]],
         },
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/railroad-routes", res)
 
 
 async def test_railroad_routes_endpoint_serves_both_colours_per_system_and_route(client):

@@ -294,7 +294,7 @@ class SubwayFeed(_NamesItsGenerations):
     static_generations: dict[str, str] | None = None
 
 
-class RailroadFeed(BaseModel):
+class RailroadFeed(_NamesItsGenerations):
     fetched_at: float | None
     # LIRR's feed-generation time; MNR's header is a lagging shared clock that
     # does not track publish time, so it is not used as a freshness signal (see
@@ -303,6 +303,10 @@ class RailroadFeed(BaseModel):
     served_at: float  # this response's build time (see cache.py)
     data: list[RailroadTrain]
     systems: dict[str, SystemFreshness] | None = None  # keyed "LIRR" / "MNR"
+    # Release 2, Step 4c (item 81): archive to stamp, as SubwayFeed's, EACH SYSTEM BY ITSELF:
+    # "railroad_LIRR" and "railroad_MNR" are two archives, swapped apart. A system whose rows were
+    # decoded under no schedule (GPS alone, its own not loaded) is left out.
+    static_generations: dict[str, str] | None = None
 
 
 class RouteGeometry(BaseModel):
@@ -436,7 +440,7 @@ class StationArrivals(_NamesItsGenerations):
     static_generations: dict[str, str] | None = None
 
 
-class RailroadStationArrivals(BaseModel):
+class RailroadStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     system: str
     stop_id: str
@@ -465,6 +469,11 @@ class RailroadStationArrivals(BaseModel):
     feed_timestamp: float | None = None
     served_at: float | None = None
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, its own
+    # system's, as on StationArrivals, and what a request's `g` is judged by: that one stamp, or
+    # the pair of both systems' the page asked by before Step 4c, by its own system's half
+    # (item 94).
+    static_generations: dict[str, str] | None = None
 
 
 # PATH realtime (13b placement + 13d identity): trains placed at their next

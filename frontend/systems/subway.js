@@ -220,14 +220,15 @@ const railroadLineRenderer = L.canvas({ padding: 0.3, pane: "railroadLinePane" }
 const routeIndex = new Map(); // route_id -> [{ points, cum }] for interpolation
 
 // Every system's static loader (this one and its siblings in the other system
-// scripts) returns true only once it has populated its layer from a NON-EMPTY
-// payload, and false otherwise, so retryUntil can keep asking. WHY an empty 200 is not success: while a static group's warmup has
+// scripts) returns true only once it has taken an answer into its layer, and
+// false otherwise, so retryUntil can keep asking. WHY an empty 200 is not success: while a static group's warmup has
 // FAILED (and is retrying server-side), its endpoints serve [] under Cache-Control
 // no-cache, precisely so a browser will come back and see the healed state; and
-// while it is still LOADING they 503. Emptiness is treated as "ask again later"
-// everywhere; NJ Transit's routes are the one endpoint where [] can also be a
-// ready steady state (a publication with no shapes.txt), and njt.js says why it
-// retries all the same. Each attempt stays all-or-nothing (populate only after the
+// while it is still LOADING they 503. An empty list is "ask again later" only
+// where it names no stamp, though (Release 2, Step 4c; ruling 87, helpers.js's
+// staticListTaken): one that names the publication it was built from is that
+// publication's answer, a schedule that draws no line, and settles the loader as
+// any other does. Each attempt stays all-or-nothing (populate only after the
 // full payload parsed), so a retry can never double-add markers or polylines.
 // SINCE RELEASE 2, STEP 3 A LOADER THAT RETURNED TRUE CAN RUN AGAIN: a reload
 // (shared.js's reloadStaticIfBehind) calls it with the stamp a live answer named,
@@ -251,9 +252,8 @@ async function loadRouteLines(g = null) {
   // and comes back null, so a wedged static fetch just reports "not populated yet"
   // and retryUntil reschedules it, exactly like a warming 503 or a network error.
   const answer = await fetchStaticAnswer("/api/subway-routes", { g });
-  const routes = answer ? answer.body : null;
-  if (!Array.isArray(routes)) return false;
-  if (!routes.length) return false; // failed-warmup []: retry until the backend heals
+  const routes = staticListTaken(answer);
+  if (!routes) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   return takeStaticTable("subwayRoutes", answer, () => buildRouteLines(routes));
 }
 
@@ -546,9 +546,8 @@ function subwayArrivalsHtml(station, body, complex = null) {
 
 async function loadStations(g = null) {
   const answer = await fetchStaticAnswer("/api/subway-stops", { g });
-  const stations = answer ? answer.body : null;
-  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
-  if (!stations.length) return false; // failed-warmup []: retry until the backend heals
+  const stations = staticListTaken(answer);
+  if (!stations) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   const tableStamps = tableG(["subway"], answer.stamps);
   return takeStaticTable("subwayStops", answer, () => buildStationSet("subwayStops", () => buildSubwayStations(stations, tableStamps), {
     after: () => paintZoomBand(),

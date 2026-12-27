@@ -45,11 +45,9 @@ function ferryNamesJoined(joined = ferryRoutesJoined()) {
 
 async function loadFerryRoutes(g = null) {
   const answer = await fetchStaticAnswer("/api/ferry-routes", { g });
-  const routes = answer ? answer.body : null;
-  if (!Array.isArray(routes)) return false; // warming 503 (or transient error): retry
-  // Same contract as the PATH/subway loaders: ferry is a single-system warmup
-  // group, so a failed-warmup [] (served no-cache) always means "ask again later".
-  if (!routes.length) return false;
+  // A warming 503, a transient error, or a failed warmup's unnamed []: retry (staticListTaken).
+  const routes = staticListTaken(answer);
+  if (!routes) return false;
   return takeStaticTable("ferryRoutes", answer, () => buildFerryRoutes(routes));
 }
 
@@ -96,9 +94,8 @@ function buildFerryRoutes(routes) {
 
 async function loadFerryStops(g = null) {
   const answer = await fetchStaticAnswer("/api/ferry-stops", { g });
-  const stops = answer ? answer.body : null;
-  if (!Array.isArray(stops)) return false; // warming 503 (or transient error): retry
-  if (!stops.length) return false; // failed-warmup []: retry until the backend heals
+  const stops = staticListTaken(answer);
+  if (!stops) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   const tableStamps = tableG(["ferry"], answer.stamps);
   return takeStaticTable("ferryStops", answer, () => buildStationSet("ferryStops", () => {
     for (const stop of stops) buildFerryDock(stop, tableStamps);

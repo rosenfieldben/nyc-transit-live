@@ -94,19 +94,18 @@ async function loadNjtRoutes(g = null) {
      which is what railBranchCode falls back to for a route it cannot name. Since Release 2,
      Step 3 through fetchStaticAnswer, the same read with the stamps its answer named. */
   const answer = await fetchStaticAnswer("/api/njt-routes", { g, field: "short_name" });
-  const routes = answer ? answer.body : null;
-  if (routes == null) return false; // warming 503, or a network error: retry
-  // AN EMPTY PAYLOAD IS AMBIGUOUS HERE IN A WAY IT IS NOT ELSEWHERE, and the
-  // resolution is to retry. /api/njt-routes serves [] for three states: a failed
-  // (and retrying) load, a deployment with no NJT credentials, and a READY load
-  // whose publication carried no shapes.txt, which is a legitimate steady state
-  // rather than a warming one. Retrying costs one cheap cached request per backoff
-  // step against a static endpoint and stops for good the moment a line arrives;
-  // accepting [] as final would leave the map permanently lineless the first time
-  // a cold start served it. The stations and the trains do not wait on this: they
-  // are separate loaders and a separate poll, so an NJT with no geometry still
-  // draws its whole railroad minus the lines, which is decision (a) of this phase.
-  if (!Array.isArray(routes) || !routes.length) return false;
+  // AN EMPTY PAYLOAD WAS AMBIGUOUS HERE, and the stamp settles it (ruling 87,
+  // staticListTaken). /api/njt-routes serves [] for three states: a failed (and
+  // retrying) load and a deployment with no NJT credentials, which name no stamp and
+  // are asked again; and a READY load whose publication carried no shapes.txt, a
+  // legitimate steady state, which names its publication and is taken, so a map that
+  // drew another publication's lines lets them go. Until Step 4c all three were
+  // retried, for the life of a publication with no shapes. The stations and the
+  // trains do not wait on this: they are separate loaders and a separate poll, so an
+  // NJT with no geometry still draws its whole railroad minus the lines, which is
+  // decision (a) of this phase.
+  const routes = staticListTaken(answer);
+  if (!routes) return false; // warming 503, a network error, or an unnamed []: retry
   return takeStaticTable("njtRoutes", answer, () => buildNjtRoutes(routes));
 }
 
@@ -220,9 +219,8 @@ function njtStationIcon() {
 
 async function loadNjtStops(g = null) {
   const answer = await fetchStaticAnswer("/api/njt-stops", { g });
-  const stations = answer ? answer.body : null;
-  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
-  if (!stations.length) return false; // failed-warmup []: retry until the backend heals
+  const stations = staticListTaken(answer);
+  if (!stations) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   return takeStaticTable("njtStops", answer, () => buildNjtStops(stations, tableG(["njt"], answer.stamps)));
 }
 

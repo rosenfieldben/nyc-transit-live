@@ -48,11 +48,9 @@ function pathNamesJoined(joined = pathRoutesJoined()) {
 
 async function loadPathRoutes(g = null) {
   const answer = await fetchStaticAnswer("/api/path-routes", { g });
-  const routes = answer ? answer.body : null;
-  if (!Array.isArray(routes)) return false; // warming 503 (or transient error): retry
-  // Same contract as the subway loaders: PATH is a single-system warmup group,
-  // so a failed-warmup [] (served no-cache) always means "ask again later".
-  if (!routes.length) return false;
+  // A warming 503, a transient error, or a failed warmup's unnamed []: retry (staticListTaken).
+  const routes = staticListTaken(answer);
+  if (!routes) return false;
   return takeStaticTable("pathRoutes", answer, () => buildPathRoutes(routes));
 }
 
@@ -120,9 +118,8 @@ function buildPathRoutes(routes) {
 
 async function loadPathStops(g = null) {
   const answer = await fetchStaticAnswer("/api/path-stops", { g });
-  const stations = answer ? answer.body : null;
-  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
-  if (!stations.length) return false; // failed-warmup []: retry until the backend heals
+  const stations = staticListTaken(answer);
+  if (!stations) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   const tableStamps = tableG(["path"], answer.stamps);
   return takeStaticTable("pathStops", answer, () => buildStationSet("pathStops", () => {
     for (const station of stations) buildPathStation(station, tableStamps);

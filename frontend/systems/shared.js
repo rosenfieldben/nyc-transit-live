@@ -2164,8 +2164,8 @@ async function fetchRoutesPayload(url, field) {
 
 // ONE STATIC ANSWER: the parsed body and the stamps its own response named (Release 2, Step 3;
 // ruling 24: a table takes the stamps its answer named, never the ones its URL asked for), or
-// null for a state the caller retries (a warming 503, a network error; an empty payload is
-// the caller's own judgement). `g` asks for the stamped URL a live envelope named; with none
+// null for a state the caller retries (a warming 503, a network error; what an empty payload is
+// to its loader is helpers.js's staticListTaken). `g` asks for the stamped URL a live envelope named; with none
 // the bare URL is asked, which the server revalidates. `field` is fetchRoutesPayload's R-d
 // re-read, unchanged: once past the HTTP cache, only when the field is absent from every entry.
 async function fetchStaticAnswer(url, { g = null, field = null } = {}) {
@@ -2184,6 +2184,9 @@ async function fetchStaticAnswer(url, { g = null, field = null } = {}) {
   }
   if (answer == null) return null;
   if (!field || staticPayloadHasField(answer.body, field)) return answer;
+  // An empty list a stamp stands behind has no entry for the field to be absent from (ruling 87):
+  // a second read would only be handed the same publication's nothing.
+  if (answer.stamps && Array.isArray(answer.body) && !answer.body.length) return answer;
   /* THE ONE RE-READ. A failure here keeps the payload we already have rather than discarding it:
      a cached response missing one field still draws every line, every colour and every station,
      and throwing it away to retry the whole loader would trade a fallback code for no map. */

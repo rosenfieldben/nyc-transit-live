@@ -6370,6 +6370,18 @@ function staticAnswerReplaces(loaded, tableStamps, answerStamps) {
   return false;
 }
 
+// RULING 87 (Step 4c): WHAT AN ANSWER'S LIST IS TO ITS LOADER, the list where the table takes it
+// and null where the loader asks again. An answer that names a stamp is the server's word for
+// every archive it names (ruling 26), an empty list included: that publication has none of these
+// (a schedule that draws no line), and the table that held another's lets them go. An empty list
+// that names no stamp is a load that failed and is being retried, or a server before the stamps,
+// and always means "ask again later"; anything that is not a list is a warming answer.
+function staticListTaken(answer) {
+  const rows = answer ? answer.body : null;
+  if (!Array.isArray(rows)) return null;
+  return rows.length || answer.stamps ? rows : null;
+}
+
 // A station URL that carries the stamp of the table its id came from (3.7, 4.7): `?g=` with
 // the table's stamps in its header's order, or the bare URL where the table named none, which
 // the server answers exactly as before Step 3.
@@ -6745,7 +6757,7 @@ if (typeof module !== "undefined" && module.exports) {
     // Release 2, Step 3: the static tables' stamps.
     STATIC_GENERATIONS_HEADER, STAMP_PATTERN, ALERT_SYSTEM_ARCHIVES, parseStaticGenerations,
     envelopeStamps, stampJoins, tablesJoin, staticLoaderKey, staticLoaderDecision,
-    staticAnswerReplaces, stampedUrl, tableG, stationSystemOf, sameStationEntry, reloadedRowFocus,
+    staticAnswerReplaces, staticListTaken, stampedUrl, tableG, stationSystemOf, sameStationEntry, reloadedRowFocus,
     STATION_TABLES, stationTableOf,
     staticTables, liveStamps, rowsStamps, alertStamps, defineStaticTable, noteRowsStamps, staticTableStamps,
     joinStamps, withJoinStamps, staticJoin, stationLinkStamp, stationLinkOpens, ALERT_SYSTEM_STATIONS,

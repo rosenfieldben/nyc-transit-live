@@ -487,8 +487,9 @@ test("R2i. while the tables trail the rows, a train is drawn where the server pl
 test("R2j. an empty answer replaces nothing: the old table stands until a usable one lands", async ({ page }) => {
   const ctx = await boot(page);
   const before = await drawn(page, "NJT");
-  // The server names B, and its stations endpoint answers B's stamp over an empty list.
-  ctx.overrides.njtStops = (route) => json(route, [], 200, { "X-Static-Generations": `njt=${B}` });
+  // The live answers name B, and the stations endpoint answers an empty list that names no stamp: a load that
+  // failed and is being retried. (One that names B's is B's answer, and is taken: ruling 87, R3i.)
+  ctx.overrides.njtStops = (route) => json(route, []);
   ctx.stamps.njt = B;
   ctx.rows.njt = B;
   await advance(page, POLL_MS);
@@ -562,13 +563,15 @@ test("R2n. a 409 on a board opened fresh is never printed either, on either surf
 });
 
 test("R2o. a publication with no shapes: NJ Transit's trains glide on the stops table alone, as on main", async ({ page }) => {
-  // The review round's F2. /api/njt-routes answers a ready [] for a publication with no shapes.txt,
-  // which its loader never takes, so the routes table never loads. The glide's target is a stop:
-  // it joins the stops table alone, and only its slice along the track needs the routes table.
+  // The review round's F2: a routes table that never loads, which a publication with no shapes.txt's
+  // did until its answer, naming its stamp, was taken for what it is (ruling 87; R3i reads its trains).
+  // Here the table is out for the other reason, a load that failed, answered [] with no stamp and retried.
+  // The glide's target is a stop: it joins the stops table alone, and only its slice along the track needs
+  // the routes table.
   const ctx = await installMocks(page);
   Object.assign(ctx.stamps, STAMPED_A);
   Object.assign(ctx.rows, STAMPED_A);
-  ctx.overrides.njtRoutes = (route) => json(route, [], 200, { "X-Static-Generations": `njt=${A}` });
+  ctx.overrides.njtRoutes = (route) => json(route, []);
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await expect
@@ -1505,6 +1508,66 @@ test("R3h. item 86: a first railroad answer naming one system stamps that system
   await registryOpen(page, "MNR|1");
   await settle(page);
   expect(await popupText(page)).not.toMatch(LOADING);
+});
+
+/* ---------------- ruling 87: an answer that names a stamp is taken, whatever it carries ---------------- */
+
+for (const sys of SYSTEMS) {
+  test(`R3i ${sys.name}. ruling 87: a swap to a publication that draws no line lets the replaced one's lines go, and the loader settles`, async ({ page }) => {
+    // The design's owed case (6.3, Known gaps: "a swap from shapes to none, reading the lines drawn"). As first
+    // built the empty answer replaced nothing: the old publication's lines stayed drawn, and the loader asked
+    // again for as long as the publication lasted.
+    const ctx = await boot(page);
+    const before = await drawn(page, sys.name);
+    expect(before.lines.length, "lines are drawn before the swap").toBeGreaterThan(0);
+    const other = { LIRR: "MNR", MNR: "LIRR" }[sys.name];
+    const beside = other && (await drawn(page, other));
+    ctx.tables[sys.routes] = () => fx[sys.routes]().filter((r) => !sys.line(r));
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    const asked = ctx.urls[sys.routes].length;
+    await advance(page, POLL_MS);
+    await settle(page);
+
+    const after = await drawn(page, sys.name);
+    expect(after.lines, "no line of the replaced publication").toEqual([]);
+    expect(after.stamps.every((s) => s.includes(B)), "both tables are the new publication's").toBe(true);
+    expect(after.keys, "its stations are drawn as they were").toEqual(before.keys);
+    if (other) expect((await drawn(page, other)).lines, `${other}'s lines stand`).toEqual(beside.lines);
+    if (sys.name === "NJT") {
+      // Its trains go on gliding from stop to stop, in a straight line where there is no track to follow (F2).
+      await advance(page, POLL_MS);
+      expect(await page.evaluate(() => {
+        const { glide } = njtTrainRecords.get("NJ_3800");
+        return { glides: !!glide, slice: !!(glide && glide._route) };
+      })).toEqual({ glides: true, slice: false });
+    }
+    // Settled: one request, whose answer was taken, and none after it however many polls name B.
+    await advance(page, 4 * POLL_MS);
+    expect(ctx.urls[sys.routes].length).toBe(asked + 1);
+  });
+}
+
+test("R3j. ruling 87: a first load of publications that draw no line settles on its first answer, and an unnamed empty one is asked for again", async ({ page }) => {
+  const NAMES = ["subwayRoutes", "railroadRoutes", "pathRoutes", "njtRoutes"];
+  let empties = 0;
+  const ctx = await installMocks(page);
+  Object.assign(ctx.stamps, STAMPED_A);
+  Object.assign(ctx.rows, STAMPED_A);
+  for (const name of NAMES) ctx.tables[name] = () => [];
+  // The ferry's load failed and is being retried: [] with no stamp twice, then its table.
+  ctx.overrides.ferryRoutes = (route, fixtures) =>
+    empties++ < 2 ? json(route, []) : json(route, fixtures.ferryRoutes(), 200, { "X-Static-Generations": `ferry=${A}` });
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await settle(page);
+  const loaded = () => page.evaluate(() => [...staticTables.values()].filter((t) => !t.loaded).map((t) => t.name));
+  expect(await loaded(), "all but the ferry's have settled").toEqual(["ferryRoutes"]);
+  await advance(page, 4 * POLL_MS);
+  expect(await loaded()).toEqual([]);
+  for (const name of NAMES) expect(ctx.urls[name].length, `${name} was asked once`).toBe(1);
+  expect(ctx.urls.ferryRoutes.length, "the ferry's was asked again until it named a schedule").toBe(3);
+  expect((await drawn(page, "ferry")).lines.length).toBeGreaterThan(0);
 });
 
 test("R3b. item 39: a subway routes reload tags its new ribbons from its own answer, never the old table's route ids", async ({ page }) => {

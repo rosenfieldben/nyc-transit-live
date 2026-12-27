@@ -4914,6 +4914,16 @@ test("Step 3: an answer replaces the tables only where its stamps differ from th
   assert.equal(stamps.staticAnswerReplaces(true, null, null), false);
 });
 
+test("Step 4c: RULING 87: a list that names a stamp is taken whatever it carries, and an unnamed empty one is asked for again", () => {
+  const rows = [{ id: "1" }];
+  assert.equal(stamps.staticListTaken({ body: rows, stamps: { path: A } }), rows);
+  assert.deepEqual(stamps.staticListTaken({ body: [], stamps: { path: A } }), [], "that publication's answer: it has none");
+  assert.equal(stamps.staticListTaken({ body: rows, stamps: null }), rows, "a server before the stamps");
+  assert.equal(stamps.staticListTaken({ body: [], stamps: null }), null, "a load that failed and is retried");
+  assert.equal(stamps.staticListTaken(null), null, "no answer");
+  assert.equal(stamps.staticListTaken({ body: { detail: "warming" }, stamps: { path: A } }), null, "not a list");
+});
+
 test("Step 3: RULING 28: the same station is the system and the id and name, or a name one station carries in each", () => {
   const e = (key, name) => ({ key, id: key.split("|")[1], name });
   // 2026-11-03's shape: Penn 109 -> 105, Newark Penn 112 -> 107, and 109 handed to North Elizabeth.

@@ -21,7 +21,7 @@ const pathRouteIndex = new Map();
 // glide uses PATH's own tolerances from helpers.js.
 const PATH_SLICE_OPTS = { maxSlice: PATH_ROUTE_MAX_SLICE, acceptDist: PATH_ROUTE_ACCEPT_DIST };
 
-// PATH's two tables' stamps (Release 2, Step 3). No server names PATH's until Step 4.
+// PATH's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
 defineStaticTable("pathRoutes", ["path"], (g) => loadPathRoutes(g));
 defineStaticTable("pathStops", ["path"], (g) => loadPathStops(g));
 

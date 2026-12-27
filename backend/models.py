@@ -509,7 +509,7 @@ class PathTrain(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class PathFeed(BaseModel):
+class PathFeed(_NamesItsGenerations):
     fetched_at: float | None
     # The bridge's WRITE time: it advances every regeneration (~15s) even when
     # the entity content is unchanged, so it signals "bridge alive", not
@@ -517,6 +517,9 @@ class PathFeed(BaseModel):
     feed_timestamp: float | None
     served_at: float  # this response's build time (see cache.py)
     trains: list[PathTrain]
+    # Release 2, Step 4c (item 81): "path" to the stamp of the generation these rows were decoded
+    # under, as SubwayFeed's.
+    static_generations: dict[str, str] | None = None
 
 
 class PathArrival(BaseModel):
@@ -530,7 +533,7 @@ class PathArrival(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class PathStationArrivals(BaseModel):
+class PathStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     stop_id: str
     stop_name: str | None
@@ -563,6 +566,9 @@ class PathStationArrivals(BaseModel):
     # false meaning the feed has never decoded in this process, the 200 a failed first
     # poll now answers in place of a 502 carrying the upstream's error text.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, and what a
+    # request's `g` is judged by, as on StationArrivals.
+    static_generations: dict[str, str] | None = None
 
 
 class PathFeedHealth(BaseModel):

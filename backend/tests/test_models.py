@@ -310,7 +310,8 @@ ARRIVALS_ENVELOPES = {
     | _ARRIVALS_CLOCKS,
     RailroadStationArrivals: {"system", "stop_id", "stop_name", "directions", "static_generations"}
     | _ARRIVALS_CLOCKS,
-    PathStationArrivals: {"stop_id", "stop_name", "directions"} | _ARRIVALS_CLOCKS,
+    PathStationArrivals: {"stop_id", "stop_name", "directions", "static_generations"}
+    | _ARRIVALS_CLOCKS,
     # Release 2, Step 3: the stamp of the generation the board's rows were decoded under.
     NjtStationArrivals: {"stop_id", "stop_name", "arrivals", "static_generations"}
     | _ARRIVALS_CLOCKS,
@@ -367,6 +368,7 @@ def test_the_stamped_envelopes_field_sets_are_locked():
 STAMPED_ENVELOPES = {
     models_module.SubwayFeed: ["fetched_at", "feed_timestamp", "served_at", "data", "systems"],
     models_module.RailroadFeed: ["fetched_at", "feed_timestamp", "served_at", "data", "systems"],
+    models_module.PathFeed: ["fetched_at", "feed_timestamp", "served_at", "trains"],
 }
 
 
@@ -375,7 +377,7 @@ def test_an_envelope_that_names_its_generations_gains_that_field_last(model):
     assert list(model.model_fields) == [*STAMPED_ENVELOPES[model], "static_generations"]
 
 
-STAMPED_BOARDS = [StationArrivals, RailroadStationArrivals]
+STAMPED_BOARDS = [StationArrivals, RailroadStationArrivals, PathStationArrivals]
 
 
 @pytest.mark.parametrize("model", STAMPED_BOARDS, ids=lambda m: m.__name__)

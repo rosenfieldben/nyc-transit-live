@@ -1792,7 +1792,7 @@ async def test_path_stops_served_with_max_age_when_ready(client):
         {**PATH_STOPS["26733"], "routes": ["74320", "862"]},
         {**PATH_STOPS["26734"], "routes": ["862"]},
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/path-stops", res)
 
 
 async def test_path_stops_routes_default_empty_when_index_absent(client):
@@ -1839,7 +1839,7 @@ async def test_path_routes_served_with_branding_when_ready(client):
     res = await client.get("/api/path-routes")
     assert res.status_code == 200
     assert res.json() == PATH_ROUTES  # id/name/color/text_color/shape verbatim
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/path-routes", res)
 
 
 async def test_path_routes_no_cache_empty_when_failed(client):

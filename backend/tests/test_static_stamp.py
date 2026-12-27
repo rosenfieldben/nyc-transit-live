@@ -7,8 +7,8 @@ under test:
   - the stamp: the first 16 hexadecimal digits of a digest, lowercase, made in one place;
   - the twelve static-derived endpoints' headers, all listed in one test, each body byte for
     byte as at fa45da7 (Step 3's fork point), captured there by the same world this file builds:
-    NJ Transit's two and AirTrain's, which have named a stamp since Step 3, the subway's two
-    and the railroads' two since Step 4c, and the rest, which answer fa45da7's headers too;
+    NJ Transit's two and AirTrain's, which have named a stamp since Step 3, the subway's, the
+    railroads' and PATH's since Step 4c, and the rest, which answer fa45da7's headers too;
   - the three stamped endpoints' bodies, byte for byte the fork point's for the committed
     publication and the committed AirTrain file;
   - the bare URL's 200 and a conditional request's bodiless 304, through the real ASGI app and
@@ -204,7 +204,12 @@ def seed_twelve(setattr_) -> None:
         ferry_stops=FERRY_STOPS,
         ferry_station_routes={"4": ["ER"]},
         ferry_routes=FERRY_ROUTES,
-        contents={"subway": "c3" * 32, "railroad_LIRR": "d1" * 32, "railroad_MNR": "d2" * 32},
+        contents={
+            "subway": "c3" * 32,
+            "railroad_LIRR": "d1" * 32,
+            "railroad_MNR": "d2" * 32,
+            "path": "e4" * 32,
+        },
     )
     payload = airtrain_static.load_airtrain()
     setattr_(state, "airtrain", payload, raising=False)
@@ -280,18 +285,18 @@ TWELVE = {
     },
     "/api/path-stops": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"e4e4e4e4e4e4e4e4.ebdce68e96dc25da"',
+        "x-static-generations": "path=e4e4e4e4e4e4e4e4",
         "content-type": "application/json",
         "sha256": "ebdce68e96dc25dad21ac057296144304c2a50352ce5b850b55c1f794daf9dde",
         "length": 77,
     },
     "/api/path-routes": {
         "status": 200,
-        "cache-control": "public, max-age=3600",
-        "etag": None,
-        "x-static-generations": None,
+        "cache-control": "no-cache",
+        "etag": '"e4e4e4e4e4e4e4e4.3faf447f82acd3af"',
+        "x-static-generations": "path=e4e4e4e4e4e4e4e4",
         "content-type": "application/json",
         "sha256": "3faf447f82acd3af9981bfa56e0133dd1e651a68fef9dc159af9930a0d36bbc4",
         "length": 94,
@@ -726,6 +731,8 @@ PUBLIC = {
     "/api/subway-routes": ("subway",),
     "/api/railroad-stops": (LIRR, MNR),
     "/api/railroad-routes": (LIRR, MNR),
+    "/api/path-stops": ("path",),
+    "/api/path-routes": ("path",),
 }
 SINGLE = [path for path, archives in PUBLIC.items() if len(archives) == 1]
 PUBLIC_GROUPS = {
@@ -936,6 +943,24 @@ async def test_a_public_rows_g_is_the_rows_generations_tables_while_they_trail(p
     assert moved_on.headers["x-static-generations"] == f"{archive}={two}"
     assert moved_on.headers["cache-control"] == "no-cache"
     assert public.bodies(path) == 1 and makes == [path] * 2
+
+
+@pytest.mark.parametrize("path", [path for path in SINGLE if path.endswith("-routes")])
+async def test_a_publication_that_draws_no_line_is_named_like_any_other(public, path):
+    """A generation held with no route, which its stops alone make ready: [] with its stamp and
+    its validator, revalidated at the bare URL and kept at the one that names it, where before
+    Step 4c PATH's and the ferry's were an unnamed [] under no-cache. The page takes an answer
+    that names a stamp though it is empty, and asks again after one that names none."""
+    (archive,) = PUBLIC[path]
+    public.hold(archive)
+    held = public.state.static[archive]
+    static_generations.assign(app_module.app, dataclasses.replace(held, routes=[]), now=TU_NOW)
+    bare, kept = await get(path), await get(f"{path}?g={known(archive)}")
+    assert bare.json() == kept.json() == []
+    assert bare.headers["x-static-generations"] == f"{archive}={known(archive)}"
+    assert bare.headers["etag"] == kept.headers["etag"] == _etag(known(archive), b"[]")
+    assert bare.headers["cache-control"] == "no-cache"
+    assert kept.headers["cache-control"] == "public, max-age=3600"
 
 
 RAILROADS = [path for path, archives in PUBLIC.items() if archives == (LIRR, MNR)]

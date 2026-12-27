@@ -1049,7 +1049,9 @@ def test_a_republication_that_draws_no_line_is_refused_and_paths_lines_stay(harn
     with harness.launch(PUBLIC_REFRESH_PERIOD_S="2") as app:
         held = _await_all_held(app)
         before = lines(app)
-        assert before[0] == 200 and before[1]["cache-control"] == "public, max-age=3600"
+        # The bare URL, revalidated by what it was built from (Step 4c, item 78).
+        assert before[0] == 200 and before[1]["cache-control"] == "no-cache"
+        assert before[1]["x-static-generations"] == f"path={held['path']['content'][:16]}"
         assert all(route["shape"] for route in json.loads(before[2])) and len(before[2]) > 1000
 
         shapes = harness.sim.archives["path"].members["shapes.txt"]

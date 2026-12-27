@@ -388,10 +388,11 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
 #
 # WHICH, AND WHY NOT _static_endpoint_ready. The static-derived endpoints a generation or a
 # committed file stands behind name a stamp: NJ Transit's two and AirTrain's since Step 3, the
-# subway's and the railroads' since Step 4c. _static_endpoint_ready keeps its rule for its ten
-# callers, and the stamped ones among them call it only for the states other than ready (item 21:
-# loading is still a 503, a failed or not-configured load still [] under no-cache with no stamp
-# and no validator). /api/bus-route names none until Step 4d gives the bus index a generation.
+# subway's, the railroads' and PATH's since Step 4c. _static_endpoint_ready keeps its rule for
+# its ten callers, and the stamped ones among them call it only for the states other than ready
+# (item 21: loading is still a 503, a failed or not-configured load still [] under no-cache with
+# no stamp and no validator). /api/bus-route names none until Step 4d gives the bus index a
+# generation.
 #
 # TWO URLS (items 19 and 32). The bare URL is answered under no-cache with a validator, so a
 # reload revalidates for a bodiless 304 rather than reusing an hour-old table; the stamped URL,

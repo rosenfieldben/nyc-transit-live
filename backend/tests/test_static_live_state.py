@@ -867,7 +867,12 @@ def test_no_rows_held_is_not_another_generation():
 # ---------------------------------------------------------------------------
 
 # The systems whose answers name a stamp, each with its envelope.
-ENVELOPES = {"subway": "/api/subways", LIRR: "/api/railroads", MNR: "/api/railroads"}
+ENVELOPES = {
+    "subway": "/api/subways",
+    LIRR: "/api/railroads",
+    MNR: "/api/railroads",
+    "path": "/api/path",
+}
 STAMPED = {archive: family for archive, family in FAMILY.items() if archive in ENVELOPES}
 OTHER = {LIRR: MNR, MNR: LIRR}
 SENTENCE = (

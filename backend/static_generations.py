@@ -29,7 +29,7 @@ refresh (static_refresh.check_public) do, and each assigns through `assign`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any, Generic, NamedTuple, TypeVar
 
@@ -48,6 +48,16 @@ FERRY = "ferry"
 # Each railroad system's archive, in the order the two are served in.
 RAILROADS = {"LIRR": "railroad_LIRR", "MNR": "railroad_MNR"}
 ARCHIVES = (SUBWAY, *RAILROADS.values(), PATH, FERRY)
+
+# THE ALERT SYSTEMS WHOSE STATIONS COME FROM A STAMPED ARCHIVE, each with that archive (the
+# design's "Open at the build" items 36 and 37). /api/alerts names, for each, the generation held
+# where that system's own response arrived, and an assignment of any of them ends the alerts
+# poll's sleep (wake_the_alerts). NJ Transit's is static_refresh's NJT and feeds' NJT_ALERT_SYSTEM,
+# which are one word. HERE, not beside the poller's readers, because the assignment below reads it
+# and this module imports no poller. IN STEP WITH THE TABLES: under item 38 a stamped table joins
+# no alerts whose feed names none, and a feed that names a stamp is joined by no table that names
+# none, so a system is here exactly when its two static endpoints name a stamp.
+STAMPED_ALERT_ARCHIVES = {"njt": "njt"}
 
 # Each warmup group: its stored string's name on app.state, and the archives whose
 # generations make it ready. The railroads are one group of two archives, ready when either
@@ -217,7 +227,9 @@ def assign(app: FastAPI, *generations: Generation, now: float) -> tuple[Generati
 
     A REPLACEMENT ENDS THE POLL LOOP'S SLEEP (3.1), so the next cycle decodes under the new
     generation at once. A FIRST ASSIGNMENT DOES NOT: these systems' first rows arrive on the
-    next cycle, as they always have (NJ Transit's first ends it, static_refresh.assign_njt)."""
+    next cycle, as they always have (NJ Transit's first ends it, static_refresh.assign_njt).
+    THE ALERTS POLL'S SLEEP ENDS AT EITHER (wake_the_alerts), where the archive is one whose
+    alerts wait for the new stamp."""
     static = getattr(app.state, "static", None)
     if static is None:
         static = {}
@@ -233,7 +245,25 @@ def assign(app: FastAPI, *generations: Generation, now: float) -> tuple[Generati
     wake = getattr(app.state, "poll_wake", None)
     if replaces and wake is not None:
         wake.set()
+    wake_the_alerts(app.state, promoted)
     return tuple(promoted.values())
+
+
+def wake_the_alerts(state: object, assigned: Iterable[str]) -> None:
+    """End the alerts poll's sleep where one of the `assigned` archives is an alert system's
+    (STAMPED_ALERT_ARCHIVES), its first assignment as well as a replacement (the design's "Open at
+    the build" item 85). From a system's swap or cold start until /api/alerts names the generation
+    its tables are on, the page leaves its alerts off its stations (Q24), and /api/alerts names it
+    at the next alerts response, which the poll's own cadence can put a minute away. PATH has no
+    alerts feed, so its assignment wakes nothing.
+
+    IT SETS A FLAG AND STARTS NOTHING: the poll's one loop reads it where it sleeps
+    (pollers._poll_alerts), so no fetch runs beside another. NOR DOES IT MINT: the fetch it brings
+    forward takes NJ Transit's token through the one door, as the one it replaces would have
+    (njt_auth.TokenCache.get)."""
+    wake = getattr(state, "alerts_wake", None)
+    if wake is not None and not set(STAMPED_ALERT_ARCHIVES.values()).isdisjoint(assigned):
+        wake.set()
 
 
 # ---------------------------------------------------------------------------

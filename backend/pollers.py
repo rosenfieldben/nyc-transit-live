@@ -44,7 +44,6 @@ from cache import (
 from feeds import (
     ALERT_RETENTION_MAX_S,
     FERRY_SYSTEM,
-    NJT_ALERT_SYSTEM,
     NJT_ALERTS_SERVED_EMPTY_DETAIL,
     PATH_SYSTEM,
     RAILROAD_FEED_URLS,
@@ -64,6 +63,7 @@ from feeds import (
     routes_outside_the_table,
 )
 from feeds import njt as njt_feed
+from static_generations import STAMPED_ALERT_ARCHIVES
 
 # Log through the "main" logger (not __name__) so records and main.py's logging
 # config are unchanged by the split.
@@ -1488,14 +1488,20 @@ async def _sleep_between_cycles(app: FastAPI) -> None:
 
     asyncio.sleep(POLL_INTERVAL_S) STAYS THE TIMING PRIMITIVE, raced against the wake,
     so the tests that clock this loop by patching that sleep still see one call a cycle."""
-    wake = getattr(app.state, "poll_wake", None)
+    await _sleep_unless_woken(getattr(app.state, "poll_wake", None), POLL_INTERVAL_S)
+
+
+async def _sleep_unless_woken(wake: asyncio.Event | None, seconds: float) -> None:
+    """One poll loop's sleep of `seconds`, or less where `wake` is set, before it or during it.
+    The wake is taken with the sleep it ended, so one set ends one sleep, however many
+    assignments set it while the loop was busy."""
     if wake is None:
-        await asyncio.sleep(POLL_INTERVAL_S)
+        await asyncio.sleep(seconds)
         return
     if wake.is_set():
         wake.clear()
         return
-    sleeper = asyncio.ensure_future(asyncio.sleep(POLL_INTERVAL_S))
+    sleeper = asyncio.ensure_future(asyncio.sleep(seconds))
     waker = asyncio.ensure_future(wake.wait())
     try:
         await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
@@ -1889,21 +1895,18 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
     _note_alert_generations(entry, fetched.stamps)
 
 
-# The alert systems whose stations come from a stamped archive, each with that archive
-# (Release 2, Step 3; the design's "Open at the build" items 36 and 37): NJ Transit's alone
-# until Step 4 names the others' generations.
-STAMPED_ALERT_ARCHIVES = {NJT_ALERT_SYSTEM: static_refresh.NJT}
-
-
 def _alert_stamp_readers(state: object) -> dict[str, Callable[[], str | None]]:
     """Each stamped alert system's reader of the stamp of the generation the server holds,
     handed to fetch_service_alerts, which calls it where that system's own response arrives
-    (item 37): feeds/alerts.py never reads the app's state."""
+    (item 37): feeds/alerts.py never reads the app's state. None where none is held. A fault is
+    logged once for each archive's generation, so each is named apart."""
 
-    def njt() -> str | None:
-        return generation_stamp("/api/alerts", static_refresh.njt_generation(state))
+    def reader(archive: str) -> Callable[[], str | None]:
+        return lambda: generation_stamp(
+            f"/api/alerts ({archive})", static_generations.generation(state, archive)
+        )
 
-    return {NJT_ALERT_SYSTEM: njt}
+    return {system: reader(archive) for system, archive in STAMPED_ALERT_ARCHIVES.items()}
 
 
 def _note_alert_generations(entry: dict, stamps: Mapping[str, str | None]) -> None:
@@ -1930,7 +1933,15 @@ def _note_alert_generations(entry: dict, stamps: Mapping[str, str | None]) -> No
 
 
 async def _poll_alerts(app: FastAPI) -> None:
-    """Refresh the alerts index every ALERT_POLL_INTERVAL_S for the app's lifetime.
+    """Refresh the alerts index every ALERT_POLL_INTERVAL_S for the app's lifetime, and at once
+    after an assignment that an alert system's stamp waits on.
+
+    THE WAKE (the design's "Open at the build" item 85). An assignment of an archive in
+    STAMPED_ALERT_ARCHIVES, a first one or a replacement, ends this loop's sleep as poll_wake
+    ends the trains poll's: set during a fetch, the next starts when that one ends; set during
+    the sleep, the sleep ends then. This loop awaits one fetch at a time, so none is ever started
+    beside another. A cold start's four assignments are at most four more fetches in its first
+    minute, and none is a mint a scheduled fetch would not have made.
 
     A separate task from _poll_feeds (own client, slower cadence): alerts change
     slowly and the feeds are large, and keeping it independent means an alert-feed
@@ -1987,4 +1998,6 @@ async def _poll_alerts(app: FastAPI) -> None:
                 # Shutdown passes through untouched (CancelledError is a
                 # BaseException, and _total_refresh re-raises it).
                 logger.exception("alert poll cycle failed unexpectedly")
-            await asyncio.sleep(ALERT_POLL_INTERVAL_S)
+            await _sleep_unless_woken(
+                getattr(app.state, "alerts_wake", None), ALERT_POLL_INTERVAL_S
+            )

@@ -397,12 +397,21 @@ def test_an_alert_expires_during_a_total_outage(contract_app):
     backend/tests/test_feeds_alerts.py's merge_alert_generations tests.
     """
     app = contract_app
-    # Publish alerts that expire a few seconds out, then let the app ingest them.
+    # Publish alerts that expire a few seconds out, then let the app ingest them, EVERY SYSTEM'S.
+    # A cycle asks the six at once, and this window can be set while one is under way: the feeds
+    # it had already asked hold alerts that end in an hour, which no outage outlives. So the wait
+    # is for a fetch of each since the window was set, not for the subway's alone. (Until Release
+    # 2's Step 4c it was the subway's, and the scenario could time out on any commit; since then
+    # an assignment starts a cycle at once, so a cold start holds more of them.)
     app.sim.alerts_end_in_s = 8.0
-    app.sim.await_polls("alerts:subway", 1)
+    every_feed = [key for key in app.sim.feeds if key.startswith("alerts:")] + ["njt:alerts"]
+    served = {key: app.sim.fetches(key) for key in every_feed}
     app.await_status(
-        lambda _s: len(app.get("/api/alerts")["alerts"]) > 0,
-        "the app to ingest at least one active alert",
+        lambda _s: (
+            all(app.sim.fetches(key) > served[key] for key in every_feed)
+            and len(app.get("/api/alerts")["alerts"]) > 0
+        ),
+        "every alert feed to be fetched with the short window, and an active alert ingested",
     )
 
     # Now take EVERY alert feed down. Nothing new can arrive; the only thing that

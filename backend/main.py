@@ -268,6 +268,9 @@ async def lifespan(app: FastAPI):
     app.state.njt_trip_update_body = None
     # Set by a swap so the poll loop's sleep ends early (3.1); see pollers._poll_feeds.
     app.state.poll_wake = asyncio.Event()
+    # The alerts loop's own, set by an assignment of an archive whose alerts wait for its stamp
+    # (static_generations.wake_the_alerts); see pollers._poll_alerts.
+    app.state.alerts_wake = asyncio.Event()
     # AirTrain JFK is a committed static fixture (data/airtrain_jfk.json), not a
     # network download, so it loads SYNCHRONOUSLY here and is ready the instant the
     # server accepts requests (no warmup task, no "loading" state, no 503). Loading

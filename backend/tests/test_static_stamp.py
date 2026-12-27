@@ -811,6 +811,27 @@ def public(tmp_path, monkeypatch):
     return Public(tmp_path)
 
 
+class _NeverCompared:
+    """A generation nothing may compare: its tables are every station and line of an archive."""
+
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("a request compared two generations' tables")
+
+    __hash__ = object.__hash__
+
+
+def test_an_answers_generations_are_told_apart_by_identity_and_never_by_their_tables():
+    """Every request to a stamped endpoint asks whether the answer it holds is still of the
+    generations held now, so the question reads which objects they are and nothing inside them.
+    Mutant: the tuples compared with ==."""
+    lirr, mnr, again = _NeverCompared(), _NeverCompared(), _NeverCompared()
+    assert cache._made_from_the_same((lirr, mnr), (lirr, mnr))
+    assert not cache._made_from_the_same((lirr, mnr), (lirr, again))
+    assert not cache._made_from_the_same((lirr, mnr), (mnr, lirr))
+    assert not cache._made_from_the_same((lirr, mnr), (lirr,)), "one system's, and then both"
+    assert not cache._made_from_the_same((lirr,), lirr)
+
+
 @pytest.fixture
 def makes(monkeypatch):
     """The path of every stamped answer made, in order."""

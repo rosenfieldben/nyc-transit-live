@@ -1349,12 +1349,18 @@ test("R2x. item 38, the board's half: a kept board's route ids join no alert of 
   await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
   await expect.poll(() => njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
   await settleHolding(page, { fetches: 2 }); // the moved popup's board and the moved panel's
+  await watchRegions(page);
   await rawClock(page, "R2x").runFor(3_000);
   await settleHolding(page, { fetches: 2 });
   gate.release();
   gate = null;
   await settle(page);
   await advance(page, 1_000);
+  // The announcer takes the board's half too (owed to Step 4 by 6.3, a mutant of Claude's): with the kept
+  // board's route folded into its identities it would say a new alert for Hoboken, at the first render that may
+  // speak, though no surface ever showed one.
+  await advance(page, POLL_MS);
+  expect((await regionTexts(page))["stations-announce"].filter((text) => /alert/i.test(text)), "and none was said").toEqual([]);
   const seen = await watched(page);
   expect(seen.judged).toBeGreaterThan(5);
   expect(seen.violations, "the Northeast Corridor's suspension was never on Hoboken, at any write").toEqual([]);
@@ -1378,6 +1384,18 @@ test("R2y. items 33 and 38: a train's route id joins AlertFeed's route alerts on
   await advance(page, POLL_MS);
   expect(await page.evaluate(() => rowsStamps.railroad_LIRR)).toBe(A);
   expect(await popupText(page), "an A train's popup carries no B route alert").not.toContain(header);
+  // Nor when the tables alone move to B, as a board's 409 moves them, ahead of the rows (owed to Step 4 by 6.3, a
+  // mutant of Claude's): the tables and AlertFeed then agree, and the train's route id is still A's.
+  ctx.stamps.railroad_LIRR = B;
+  await page.evaluate((stamp) => noteLiveStamps({ railroad_LIRR: stamp }), B);
+  await expect.poll(() => page.evaluate(() => staticTableStamps("railroadRoutes").railroad_LIRR)).toBe(B);
+  await settle(page);
+  const ahead = await page.evaluate(() => {
+    const record = [...railroads.values()].find((r) => r.latest.system === "LIRR");
+    return { rows: rowsStamps.railroad_LIRR, popup: railroadPopup(record) };
+  });
+  expect(ahead.rows, "the rows have not moved").toBe(A);
+  expect(ahead.popup, "tables and alerts of B's, a row of A's").not.toContain("Hempstead Branch: buses");
   // The trains follow to B: their route 1 is B's, and the alert is theirs.
   ctx.stamps.railroad_LIRR = B;
   ctx.rows.railroad_LIRR = B;
@@ -1815,6 +1833,102 @@ test("R3d. item 33: rows of two envelopes, left by an apply that threw part way,
   const back = await page.evaluate(() => [rowsStamps.njt, njtTrainPopup(njtTrainRecords.get("NJ_6633"))]);
   expect(back[0]).toBe(B);
   expect(back[1]).toContain("Also here: Newark Penn Station");
+});
+
+test("R3n. item 33: an empty poll that keeps the last rows keeps the stamp they came with", async ({ page }) => {
+  // Owed to Step 4 (6.3). A railroads poll answers no train under B's stamp: the reload starts, the last trains
+  // stay on screen for the grace, and they are still A's. B gives the LIRR's route 1 to another branch.
+  const ctx = await bootInto(page, (c) => {
+    c.tables.railroadRoutes = () => [...fx.railroadRoutes(), { ...fx.railroadRoutes().find((r) => r.system === "LIRR"), route: "2", name: "Hempstead Branch" }];
+  });
+  const name = () => page.evaluate(() => railroads.get("LIRR|lirr-placed-1").marker.getElement().getAttribute("aria-label"));
+  expect(await name()).toContain("Babylon Branch");
+  const both = ctx.tables.railroadRoutes;
+  ctx.tables.railroadRoutes = () => both().map((r) => (r.system === "LIRR" ? { ...r, route: exchange(["1", "2"])(r.route) } : r));
+  ctx.stamps.railroad_LIRR = B;
+  ctx.overrides.railroads = (route, fixtures) =>
+    json(route, { ...fixtures.railroads(), data: [], static_generations: { railroad_LIRR: B, railroad_MNR: A } });
+  await advance(page, POLL_MS);
+  await advance(page, 1_000);
+  expect(await page.evaluate(() => [staticTableStamps("railroadRoutes").railroad_LIRR, rowsStamps.railroad_LIRR])).toEqual([B, A]);
+  expect(await page.evaluate(() => railroads.size), "the last trains are kept").toBe(2);
+  // Drawn as it was, and whatever words it anew (its popup, a second's render) joins A's route 1 to no table of B's.
+  expect(await name()).toContain("Babylon Branch");
+  const popup = await page.evaluate(() => railroadPopup(railroads.get("LIRR|lirr-placed-1")));
+  expect(popup, "A's route 1 is not B's").not.toContain("Hempstead Branch");
+  // The control: rows of B's, and its route 1 is the Hempstead Branch.
+  delete ctx.overrides.railroads;
+  ctx.rows.railroad_LIRR = B;
+  await advance(page, POLL_MS);
+  expect(await name()).toContain("Hempstead Branch");
+});
+
+test("R3o. item 35: a first load whose commit throws is a first load still: nothing of it stands, and its retry draws the table", async ({ page }) => {
+  // Owed to Step 4 (6.3). The transaction undoes the steps made; `loaded` goes back with the stamp.
+  const gate = latch();
+  const ctx = await installMocks(page);
+  // PATH's routes are held at boot on purpose, until the page can be made to throw at them.
+  ctx.bootOrder = false;
+  Object.assign(ctx.stamps, STAMPED_A);
+  Object.assign(ctx.rows, STAMPED_A);
+  ctx.overrides.pathRoutes = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures.pathRoutes(), 200, { "X-Static-Generations": `path=${A}` });
+  };
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await settleHolding(page, { fetches: 1 });
+  await page.evaluate(() => {
+    const real = swapLayerSet;
+    window.__threw = 0;
+    window.swapLayerSet = (...args) => {
+      const out = real(...args);
+      if (window.__threw++ === 0) throw new Error("the first load's commit failed");
+      return out;
+    };
+  });
+  gate.release();
+  await expect.poll(() => page.evaluate(() => window.__threw)).toBe(1);
+  await settle(page);
+  const now = () =>
+    page.evaluate(() => {
+      const table = staticTables.get("pathRoutes");
+      const diamond = pathTrainRecords.get("p-1").marker.getElement();
+      return { loaded: table.loaded, stamps: table.stamps, names: pathRouteNames.size, lines: pathRouteLines.getLayers().length > 0, red: diamond.innerHTML.includes("#d93a30") };
+    });
+  expect(await now()).toEqual({ loaded: false, stamps: null, names: 0, lines: false, red: false });
+  await advance(page, 5_000);
+  expect(ctx.urls.pathRoutes.length, "asked once more").toBe(2);
+  const after = await now();
+  expect(after).toMatchObject({ loaded: true, stamps: { path: A }, lines: true, red: true });
+  expect(after.names).toBeGreaterThan(0);
+});
+
+test("R3p. item 33: an apply that throws under an envelope naming no stamp leaves the kept rows joined to nothing", async ({ page }) => {
+  // Owed to Step 4 (6.3, choice 32): the rows of two envelopes mark every archive either of them named, and here
+  // only the kept rows' did.
+  const ctx = await boot(page);
+  const crosslinks = () => page.evaluate(() => njtTrainPopup(njtTrainRecords.get("NJ_6633")).includes("Also here"));
+  expect(await crosslinks(), "a train at Hoboken links the station").toBe(true);
+  await page.evaluate(() => {
+    const real = njtMarkerName;
+    let thrown = false;
+    window.njtMarkerName = (train, ...rest) => {
+      if (!thrown && train.id === "NJ_3800") {
+        thrown = true;
+        throw new Error("the trains' apply failed part way");
+      }
+      return real(train, ...rest);
+    };
+  });
+  delete ctx.rows.njt;
+  await advance(page, POLL_MS);
+  expect(await page.evaluate(() => rowsStamps.njt), "marked, though the envelope that threw named nothing").toBe(await page.evaluate(() => ROWS_OF_TWO_ENVELOPES));
+  expect(await crosslinks()).toBe(false);
+  // An apply that succeeds under no stamp joins as before the stamps (item 19).
+  await advance(page, POLL_MS);
+  expect(await page.evaluate(() => rowsStamps.njt ?? null)).toBe(null);
+  expect(await crosslinks()).toBe(true);
 });
 
 test("R3e. item 39: the marker an open popup keeps across a swap takes the new entry's ring and label, never the old table's", async ({ page }) => {

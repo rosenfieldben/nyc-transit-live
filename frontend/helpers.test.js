@@ -2844,6 +2844,28 @@ test("Step 4c: RULING 89: the announcer tells rows apart by what it says of them
   assert.equal(announcementWorthy(board({ names: {} }), board({ names: {}, id: "19", stamp: B })), true);
 });
 
+test("Step 4c: item 38: a board is folded into AlertFeed's alerts only where both name one stamp, or neither names one", () => {
+  // Owed to Step 4 (6.3, choice 25's symmetry in alertsBoard): a board whose envelope names no stamp beside a feed
+  // that names one is of a generation nothing identifies, so its rows' route ids are lent to no alert.
+  const { alertsBoard, alertStamps } = stamps;
+  const was = { ...alertStamps };
+  const named = (stamp) => ({ arrivals: [], static_generations: { njt: stamp } });
+  const bare = { arrivals: [] };
+  try {
+    Object.assign(alertStamps, { njt: A });
+    assert.equal(alertsBoard("njt", bare), null, "the board names none and the feed names one");
+    assert.equal(alertsBoard("njt", named(B)), null, "they name two");
+    const own = named(A);
+    assert.equal(alertsBoard("njt", own), own);
+    delete alertStamps.njt;
+    assert.equal(alertsBoard("njt", bare), bare, "neither names one, as before the stamps");
+    assert.equal(alertsBoard("njt", own), null, "the feed names none and the board names one");
+  } finally {
+    for (const key of Object.keys(alertStamps)) delete alertStamps[key];
+    Object.assign(alertStamps, was);
+  }
+});
+
 test("Step 4c: RULING 89: a board's names are out while its routes table has not loaded, or is of another schedule than the board", () => {
   const { staticTables, defineStaticTable, withJoinStamps, boardNamesOut, boardStamp } = stamps;
   const was = new Map(staticTables);

@@ -2212,9 +2212,10 @@ function staticAnswerStamps(res) {
    (rulings 25 and 26), builds the new set from a usable payload, and swaps it in in one
    synchronous block (ruling 27). Saying nothing (Q7, ruling 29).
 
-   ONLY NJ TRANSIT'S CAN FIRE IN PRODUCTION UNTIL STEP 4: no server names the other archives'
-   stamps yet, and an archive no live answer names is unchanged. Each of the others is driven
-   through fixtures that name a stamp and change it (tests/e2e/reload.spec.js). */
+   THE SERVER NAMES EVERY ARCHIVE SINCE STEP 4c, where it named NJ Transit's alone: a swap of the
+   subway's, a railroad's, PATH's or the ferry's is followed as NJ Transit's is. An archive no live
+   answer names is unchanged, which is AirTrain's case, a stamp the server could not make, and a
+   system whose feed has decoded nothing under a schedule yet. */
 
 // A live answer named these stamps: note them, and start every refetch rulings 25 and 26 call
 // for. Called with a vehicle envelope's or an arrivals envelope's `static_generations`, and

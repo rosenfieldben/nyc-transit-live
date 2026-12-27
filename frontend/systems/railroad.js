@@ -287,17 +287,21 @@ async function loadRailroadStations(g = null) {
   // state the lenient backend warmup will not revisit, so non-empty is success.
   if (!stations.length) return false;
   const stamps = railroadTakenStamps("railroadStops", answer.stamps, new Set(stations.map((station) => station.system)));
-  const tableStamps = tableG(["railroad_LIRR", "railroad_MNR"], stamps);
-  return takeStaticTable("railroadStops", { ...answer, stamps }, () => buildRailroadStations(stations, tableStamps));
+  return takeStaticTable("railroadStops", { ...answer, stamps }, () => buildRailroadStations(stations, stamps));
 }
 
 // THE NEW SET (ruling 27), per system as the routes are: the systems this answer carries are
 // replaced, and a system it does not carry keeps its stations. Each arrivals URL carries the
-// stamp of the table its id came from (3.7).
-function buildRailroadStations(stations, g) {
+// stamp of the table its id came from (3.7), WHICH IS ITS OWN SYSTEM'S ALONE (Step 4c; the
+// design's "Open at the build" item 86): one answer serves the two systems and names two
+// archives, but a station's id is of one of them, and its board is that system's. So an answer
+// that names one system stamps that system's boards, and a swap of the other leaves a kept
+// station's URL true. (The pair, which this asked by before, still passes on the server for a tab
+// that runs this file as it was, item 94.)
+function buildRailroadStations(stations, stamps) {
   const systems = new Set(stations.map((station) => station.system));
   const entries = stageStations(() => {
-    for (const station of stations) buildRailroadStation(station, g);
+    for (const station of stations) buildRailroadStation(station, tableG([RAILROAD_ARCHIVES[station.system]], stamps));
   });
   return {
     commit() {

@@ -5,10 +5,10 @@
    a publication a loaded table does not hold, that loader alone refetches, at the stamped URL the
    answer named, and replaces its tables as a set, saying nothing.
 
-   ONLY NJ TRANSIT'S RELOAD CAN FIRE IN PRODUCTION UNTIL STEP 4: no server names the other archives'
-   stamps yet. A guard nobody has seen fire is indistinguishable from one that cannot, so each of the
-   others is driven here through fixtures that name a stamp and change it (mock.js's ctx.stamps,
-   ctx.rows and ctx.tables). */
+   EVERY ARCHIVE'S RELOAD CAN FIRE IN PRODUCTION SINCE STEP 4c, where the server names all six (NJ
+   Transit's alone until then). Each is driven here through fixtures that name a stamp and change it
+   (mock.js's ctx.stamps, ctx.rows and ctx.tables), and against the real server, one swap each, by
+   tests/contract/reload.contract.spec.js. */
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch, STATIC_ARCHIVES: STATIC_ARCHIVES_OF } = require("./mock");
 const fx = require("./fixtures/api");
@@ -116,7 +116,7 @@ for (const sys of SYSTEMS) {
     const before = await drawn(page, sys.name);
     expect(before.keys.length, "the fixture draws this system's stations").toBeGreaterThan(0);
     expect(before.stamps).toEqual(Array(2).fill(JSON.stringify(sys.name === "LIRR" || sys.name === "MNR" ? { railroad_LIRR: A, railroad_MNR: A } : { [sys.archive]: A })));
-    expect(before.urls.every((url) => url.endsWith(`?g=${sys.name === "LIRR" || sys.name === "MNR" ? `${A}-${A}` : A}`))).toBe(true);
+    expect(before.urls.every((url) => url.endsWith(`?g=${A}`)), "each board's URL carries its own archive's stamp, and no other's").toBe(true);
 
     // The server swaps this archive's publication, and its rows come with it.
     const stops = renumbered(fx[sys.stops](), sys.keep);
@@ -143,7 +143,7 @@ for (const sys of SYSTEMS) {
     expect(after.lines.filter((p) => oldLines.has(String(p))), "no line of the replaced payload drawn").toEqual([]);
     expect(new Set(after.lines.map(String))).toEqual(new Set(newLines.map(String)));
     const g = sys.name === "LIRR" ? `${B}-${A}` : sys.name === "MNR" ? `${A}-${B}` : B;
-    expect(after.urls.every((url) => url.endsWith(`?g=${g}`)), "every arrivals URL carries the new table's stamp").toBe(true);
+    expect(after.urls.every((url) => url.endsWith(`?g=${B}`)), "every arrivals URL carries the new table's stamp").toBe(true);
     expect(after.stamps.every((s) => s.includes(B))).toBe(true);
 
     // One request per loader of this archive, at the stamped URL; none for any other archive.
@@ -1468,13 +1468,43 @@ test("R3a. item 39: a one-system railroad answer keeps the other system's stamp 
   const want = { railroad_LIRR: B, railroad_MNR: A };
   expect(await page.evaluate(() => staticTableStamps("railroadStops"))).toEqual(want);
   expect(await page.evaluate(() => staticTableStamps("railroadRoutes"))).toEqual(want);
-  // Metro-North's stations and lines stay under A, and its A trains still join them. The LIRR's new boards
-  // carry both stamps (at 027a787 the table named the LIRR's alone, and every railroad board went bare);
-  // Metro-North's kept boards keep the stamp of the answer their ids came from.
+  // Metro-North's stations and lines stay under A, and its A trains still join them. Each board carries its
+  // own system's stamp alone (item 86): the LIRR's new boards the new one, Metro-North's kept boards the stamp
+  // of the answer their ids came from.
   expect((await drawn(page, "MNR")).keys).toEqual(["MNR|1"]);
   expect(await page.evaluate(() => staticJoin(["railroadRoutes", "railroadStops"], "railroad_MNR"))).toBe(true);
-  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${B}-${A}`]);
-  expect((await drawn(page, "MNR")).urls.every((url) => url.endsWith(`?g=${A}-${A}`))).toBe(true);
+  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${B}`]);
+  expect((await drawn(page, "MNR")).urls.every((url) => url.endsWith(`?g=${A}`))).toBe(true);
+});
+
+test("R3h. item 86: a first railroad answer naming one system stamps that system's boards, and each board carries its own archive's stamp alone", async ({ page }) => {
+  // Metro-North held no schedule when the page booted: both answers carry the LIRR alone and name it alone, and
+  // so does the envelope. Before Step 4c a table that named one archive made no `g`, and every board was bare.
+  const only = (rows) => rows.filter((row) => row.system === "LIRR");
+  const ctx = await bootInto(page, (c) => {
+    delete c.stamps.railroad_MNR;
+    delete c.rows.railroad_MNR;
+    c.overrides.railroadStops = (route) => json(route, only(fx.railroadStops()), 200, { "X-Static-Generations": `railroad_LIRR=${A}` });
+    c.overrides.railroadRoutes = (route) => json(route, only(fx.railroadRoutes()), 200, { "X-Static-Generations": `railroad_LIRR=${A}` });
+  });
+  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${A}`]);
+  await registryOpen(page, "LIRR|12");
+  await settle(page);
+  expect(await popupText(page), "the server answers it").not.toMatch(LOADING);
+  expect((ctx.urls.railroadArrivals ?? []).map((u) => new URL(u).search)).toEqual([`?g=${A}`]);
+
+  // Metro-North loads, under a stamp of its own: the LIRR's boards are unmoved, and Metro-North's carry its own.
+  delete ctx.overrides.railroadStops;
+  delete ctx.overrides.railroadRoutes;
+  ctx.stamps.railroad_MNR = B;
+  ctx.rows.railroad_MNR = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${A}`]);
+  expect((await drawn(page, "MNR")).urls).toEqual([`/api/railroad-arrivals/MNR/1?g=${B}`]);
+  await registryOpen(page, "MNR|1");
+  await settle(page);
+  expect(await popupText(page)).not.toMatch(LOADING);
 });
 
 test("R3b. item 39: a subway routes reload tags its new ribbons from its own answer, never the old table's route ids", async ({ page }) => {

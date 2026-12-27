@@ -6274,7 +6274,8 @@ const STATIC_GENERATIONS_HEADER = "X-Static-Generations";
 const STAMP_PATTERN = /^[0-9a-f]{16}$/;
 // Which archive a station-alert system's stations come from: static_archives' keys
 // (backend/static_shared.py), the one vocabulary AlertFeed's stamps use too (ruling 18).
-// The bus has none until Step 4 names the bus index's.
+// The server names all of these since Step 4c (static_generations.STAMPED_ALERT_ARCHIVES, the same
+// table there). The bus has none until Step 4d names the bus index's.
 const ALERT_SYSTEM_ARCHIVES = { subway: "subway", LIRR: "railroad_LIRR", MNR: "railroad_MNR", ferry: "ferry", njt: "njt" };
 
 // `X-Static-Generations: njt=0123456789abcdef, airtrain=...` as { archive: stamp }, or null
@@ -6601,7 +6602,7 @@ function stationAlertsJoin(system) {
 }
 
 // The archive a station-alert system's stations come from, or null (the bus, whose alerts no
-// archive's stamp names until Step 4).
+// archive's stamp names until Step 4d).
 function alertSystemArchive(system) {
   return Object.hasOwn(ALERT_SYSTEM_ARCHIVES, system) ? ALERT_SYSTEM_ARCHIVES[system] : null;
 }

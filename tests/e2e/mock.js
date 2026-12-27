@@ -90,9 +90,9 @@ const json = (route, obj, status = 200, headers = undefined) =>
 
 /* RELEASE 2, STEP 3: THE STAMPS. Which archives each endpoint's answer names, in the order the
    backend's header names them (static_archives' keys, plus airtrain). With no stamp set the mock
-   serves exactly what it served before Step 3: no header, no static_generations field, no 409.
-   reload.spec.js sets them to drive every archive's reload through fixtures, which is the only way
-   any but NJ Transit's can be seen to fire before Step 4. */
+   serves exactly what it served before Step 3: no header, no static_generations field, no 409, which is
+   what a page still meets where a stamp cannot be made. reload.spec.js sets them to drive every archive's
+   reload through fixtures; since Step 4c the server names all of them. */
 const STATIC_ARCHIVES = {
   subwayRoutes: ["subway"], subwayStops: ["subway"],
   railroadRoutes: ["railroad_LIRR", "railroad_MNR"], railroadStops: ["railroad_LIRR", "railroad_MNR"],
@@ -101,14 +101,15 @@ const STATIC_ARCHIVES = {
 };
 const LIVE_ARCHIVES = {
   subways: ["subway"], subwayArrivals: ["subway"],
-  railroads: ["railroad_LIRR", "railroad_MNR"], railroadArrivals: ["railroad_LIRR", "railroad_MNR"],
+  railroads: ["railroad_LIRR", "railroad_MNR"], railroadArrivals: ["railroad_LIRR", "railroad_MNR"], // a board: its own system's
   path: ["path"], pathArrivals: ["path"], ferry: ["ferry"], ferryArrivals: ["ferry"],
   njt: ["njt"], njtArrivals: ["njt"],
 };
 
-// The stamps a map names, as `X-Static-Generations` writes them, or null where any is missing.
+// The stamps of the archives a static answer was built from, as `X-Static-Generations` writes them, or null
+// where none is held: the railroads' name one system where the other holds nothing (Step 4c, item 79).
 const stampHeader = (archives, stamps) =>
-  archives.every((a) => stamps[a]) ? archives.map((a) => `${a}=${stamps[a]}`).join(", ") : null;
+  archives.filter((a) => stamps[a]).map((a) => `${a}=${stamps[a]}`).join(", ") || null;
 // A live body's static_generations: the archives it serves that the rows' map names.
 const rowStamps = (archives, stamps) => {
   const named = Object.fromEntries(archives.filter((a) => stamps[a]).map((a) => [a, stamps[a]]));
@@ -277,21 +278,37 @@ async function installMocks(page) {
     return { "X-Static-Generations": `${archive}=${rows}`, "Cache-Control": "no-cache" };
   };
 
-  // The answer a backend with Step 3 gives: a static table's stamp in its header, the rows' stamp
-  // in a live body, and NJ Transit's board answering a `g` other than its rows' stamp 409.
+  // The one archive a station's board is answered from (Step 4c, item 82), a railroad's by the system its
+  // URL names, or null for what is not a board.
+  const boardArchive = (route, key) =>
+    !/Arrivals$/.test(key) ? null
+      : key === "railroadArrivals" ? `railroad_${new URL(route.request().url()).pathname.split("/")[3]}`
+        : (LIVE_ARCHIVES[key] ?? [null])[0];
+  const STALE_BOARD = {
+    njt: "This board's stop id is from an NJ Transit schedule other than the one the server's departures were decoded under.",
+    any: "This board's station id is from a schedule other than the one this board is answered from.",
+  };
+
+  // The answer the backend gives: a static table's stamp in its header, the rows' stamp in a live
+  // body, and a board answering a `g` other than its rows' stamp 409.
   const answer = (route, key, body) => {
     if (STATIC_ARCHIVES[key]) {
       const header = stampHeader(STATIC_ARCHIVES[key], ctx.stamps);
       return json(route, body, 200, header ? { "X-Static-Generations": header } : undefined);
     }
-    if (key === "njtArrivals" && ctx.rows.njt) {
+    const board = boardArchive(route, key);
+    if (board && ctx.rows[board]) {
+      const own = ctx.rows[board];
       const g = new URL(route.request().url()).searchParams.getAll("g");
-      if (g.length && (g.length !== 1 || g[0] !== ctx.rows.njt)) {
-        return json(route, { detail: "This board's stop id is from an NJ Transit schedule other than the one the server's departures were decoded under." }, 409,
-          { "X-Static-Generations": `njt=${ctx.rows.njt}`, "Cache-Control": "no-store" });
+      // A railroad board also passes the pair the page before Step 4c asked by, on its own system's half.
+      const half = g.length === 1 && /^railroad_/.test(board) && /^[0-9a-f]{16}-[0-9a-f]{16}$/.test(g[0])
+        ? g[0].split("-")[board === "railroad_LIRR" ? 0 : 1] : null;
+      if (g.length && half !== own && (g.length !== 1 || g[0] !== own)) {
+        return json(route, { detail: STALE_BOARD[board] ?? STALE_BOARD.any }, 409,
+          { "X-Static-Generations": `${board}=${own}`, "Cache-Control": "no-store" });
       }
     }
-    const archives = LIVE_ARCHIVES[key] ?? (key === "alerts" ? Object.keys(ctx.alertStamps) : null);
+    const archives = board ? [board] : LIVE_ARCHIVES[key] ?? (key === "alerts" ? Object.keys(ctx.alertStamps) : null);
     const named = archives && rowStamps(archives, key === "alerts" ? ctx.alertStamps : ctx.rows);
     if (named && body && typeof body === "object" && !Array.isArray(body)) body = { ...body, static_generations: named };
     return json(route, body);

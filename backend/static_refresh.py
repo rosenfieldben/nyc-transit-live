@@ -876,8 +876,9 @@ def assign_njt(app: FastAPI, generation: NjtGeneration, *, now: float) -> NjtGen
 
     Nothing is assigned beside it. Then the poll loop's sleep is cut short (3.1), so the
     next cycle decodes under the new generation at once; a cycle in flight is neither cut
-    short nor joined by a second NJ Transit poll (pollers._poll_feeds). And so is the alerts
-    poll's, for the same reason and by the same rule (static_generations.wake_the_alerts)."""
+    short nor joined by a second NJ Transit poll (pollers._poll_feeds). The alerts poll is woken
+    as well (static_generations.wake_the_alerts), and fetches at once where that can end before
+    its next scheduled fetch is due (pollers._poll_alerts)."""
     promoted = replace(generation, identity=replace(generation.identity, promoted_at=now))
     static = getattr(app.state, "static", None)
     if static is None:

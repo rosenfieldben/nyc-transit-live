@@ -62,6 +62,7 @@ from feeds import (
     new_path_identity_state,
     routes_outside_the_table,
 )
+from feeds import alerts as alerts_feed
 from feeds import njt as njt_feed
 from static_generations import STAMPED_ALERT_ARCHIVES
 
@@ -84,6 +85,9 @@ POLL_INTERVAL_S = env_seams.seconds("POLL_INTERVAL_S", 20)
 # has to outlive a threshold finishes in seconds instead of minutes. Unset, this is
 # the prior literal.
 ALERT_POLL_INTERVAL_S = env_seams.seconds("ALERT_POLL_INTERVAL_S", 60)
+# What the alerts loop measures the rest of its minute by after a wake (item 111): monotonic, so a
+# step of the wall clock moves no fetch. A name of its own, so a test drives it beside the sleep.
+_alerts_clock = time.monotonic
 
 # THE INTERPRETER FLOOR IS 3.11, and C4 leans on it: asyncio.TaskGroup and
 # ExceptionGroup are 3.11 builtins, as is the asyncio.timeout below that R2 added.
@@ -1491,20 +1495,22 @@ async def _sleep_between_cycles(app: FastAPI) -> None:
     await _sleep_unless_woken(getattr(app.state, "poll_wake", None), POLL_INTERVAL_S)
 
 
-async def _sleep_unless_woken(wake: asyncio.Event | None, seconds: float) -> None:
+async def _sleep_unless_woken(wake: asyncio.Event | None, seconds: float) -> bool:
     """One poll loop's sleep of `seconds`, or less where `wake` is set, before it or during it.
     The wake is taken with the sleep it ended, so one set ends one sleep, however many
-    assignments set it while the loop was busy."""
+    assignments set it while the loop was busy. True where the wake ended it and False where the
+    sleep ran out, the two together included: what follows is then due by the schedule."""
     if wake is None:
         await asyncio.sleep(seconds)
-        return
+        return False
     if wake.is_set():
         wake.clear()
-        return
+        return True
     sleeper = asyncio.ensure_future(asyncio.sleep(seconds))
     waker = asyncio.ensure_future(wake.wait())
     try:
         await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+        return not sleeper.done()
     finally:
         sleeper.cancel()
         waker.cancel()
@@ -1627,6 +1633,7 @@ def _apply_alert_generation(
     served_empty: Iterable[str] = (),
     write_index: bool = True,
     headers: Mapping[str, float | None] | None = None,
+    left: Iterable[str] = (),
 ) -> None:
     """Merge this poll's fresh alerts into the served index and rewrite per-system
     health. Shared by the partial-failure and the total-outage paths so the expiry
@@ -1645,6 +1652,11 @@ def _apply_alert_generation(
     released, fresh_at advances and last_error stays null. The only thing this adds
     is a sentence on the health block, so an operator reading zero NJ Transit alerts
     can tell "upstream said there are none" from "upstream said nothing".
+
+    left NAMES THE SYSTEMS A WOKEN FETCH LEFT TO THE NEXT SCHEDULED ONE (item 105; NJ
+    Transit's alone). Neither fresh nor failed, so everything held of them stands as the last
+    fetch left it: their alerts, retained ones under the clock they were retained by, and
+    their health block whole. The next scheduled fetch settles all of it.
 
     Writes only the CONTENT fields (alerts, active) plus health. fetched_at, error
     and suppressed stay with the caller because they differ by path: fetched_at means
@@ -1669,6 +1681,7 @@ def _apply_alert_generation(
     """
     health = entry["health"]
     served_empty_systems = set(served_empty)
+    left_systems = set(left)
     feed_headers = headers
     # Thread the prior retention clock through the pure merge so the cap measures
     # total time down, not time-since-this-poll.
@@ -1677,15 +1690,18 @@ def _apply_alert_generation(
         for system, h in health.items()
         if h["retained_since"] is not None
     }
+    standing = [a for a in entry["alerts"] or () if a.get("system") in left_systems]
     merged, retained_since = merge_alert_generations(
         entry["alerts"],
-        fresh_alerts,
+        [*fresh_alerts, *standing],
         failed_systems,
         prev_retained_since,
         now,
         ALERT_RETENTION_MAX_S,
     )
     for system, h in health.items():
+        if system in left_systems:
+            continue
         if system in failed_systems:
             # THE FETCH'S OWN REASON, sanitized the way every other system's detail
             # is. It used to be one fixed marker for every alerts failure, because
@@ -1764,7 +1780,7 @@ def _reconcile_alert_health(entry: dict) -> None:
         del health[system]
 
 
-async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
+async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient, *, woken: bool = False) -> None:
     """Refresh the active-alerts index. Same cache contract as the feeds: a failed
     poll keeps the last-known index and its fetched_at (the error is recorded but
     only surfaces to clients while the index has never filled).
@@ -1792,12 +1808,16 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
 
     On the all-feeds-failed path the poll-level 502 is still recorded and fetched_at
     still holds the last poll that decoded, but per-system health is no longer left at
-    its last partial-poll value: every system is marked failed, so degraded_systems
+    its last partial-poll value: every system asked is marked failed, so degraded_systems
     tells the truth during a total outage. That closes the blind spot AT THE SOURCE
     which R4's monitor had to work around by consulting the poll age first, because
-    the frozen per-system map used to read fully healthy while every feed was down."""
+    the frozen per-system map used to read fully healthy while every feed was down.
+
+    `woken` is true of a refresh an assignment brought forward (_poll_alerts), which never mints
+    for NJ Transit (item 105): fetch_service_alerts says how, and names what it left."""
     entry = app.state.alerts_cache
     _reconcile_alert_health(entry)
+    left: tuple[str, ...] = ()
     try:
         # THIS REFRESHER OWNS ITS OWN DEADLINE rather than riding _bounded_refresh the
         # way the feed refreshers do (see _poll_alerts, which calls this directly).
@@ -1813,7 +1833,9 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
         # whole refresh.
         async with asyncio.timeout(REFRESH_DEADLINE_S):
             fetched = await main.fetch_service_alerts(
-                client, stamp_readers=_alert_stamp_readers(app.state)
+                client,
+                stamp_readers=_alert_stamp_readers(app.state),
+                **({"woken": True} if woken else {}),
             )
     except (RuntimeError, TimeoutError) as exc:
         # Every alert feed failed this poll, or the whole fetch outran the deadline.
@@ -1847,9 +1869,12 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
             # _apply_alert_generation rather than silently losing their entry.
             failed_details = _alert_failure_details(entry, ALERT_FEED_UNAVAILABLE_DETAIL)
             if isinstance(exc, AllAlertFeedsFailed):
-                failed_details.update(
-                    {k: v for k, v in exc.feed_errors.items() if k in failed_details}
-                )
+                left = exc.left
+                failed_details = {
+                    system: exc.feed_errors.get(system, detail)
+                    for system, detail in failed_details.items()
+                    if system not in left
+                }
         if entry["alerts"] is None:
             # NEVER FILLED: there is no index to re-filter, and writing the merge's
             # empty result would flip /api/alerts from its warming state to a 200
@@ -1857,9 +1882,11 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
             # exists to remove. But per-system health is still written, or a process
             # that started while every feed was down would report five perfectly
             # healthy systems for as long as the outage lasted.
-            _apply_alert_generation(entry, [], failed_details, time.time(), write_index=False)
+            _apply_alert_generation(
+                entry, [], failed_details, time.time(), write_index=False, left=left
+            )
             return
-        # Run the ordinary machinery with nothing fresh and every system failed.
+        # Run the ordinary machinery with nothing fresh and every system asked failed.
         # health is seeded from the ACTIVE feed set (cache._fresh_alerts_entry reads
         # feeds.active_alert_feeds), so its key set IS the list of systems this
         # process polls; taking it from the map we are about to rewrite keeps the
@@ -1869,7 +1896,7 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
         # than the full table on any deployment without NJ Transit credentials:
         # reading the table here would mark "njt" failed in a health map that never
         # had the key.
-        _apply_alert_generation(entry, [], failed_details, time.time())
+        _apply_alert_generation(entry, [], failed_details, time.time(), left=left)
         # suppressed is deliberately left alone: like fetched_at it describes the last
         # poll that DECODED, and this poll decoded nothing to recount. NOTE the
         # asymmetry this creates in /api/status, which the review flagged: `active` is
@@ -1890,8 +1917,12 @@ async def _refresh_alerts(app: FastAPI, client: httpx.AsyncClient) -> None:
         now,
         served_empty=fetched.served_empty,
         headers=fetched.headers,
+        left=fetched.left,
     )
-    entry.update(fetched_at=now, error=None, suppressed=fetched.suppressed)
+    # What a woken fetch left out it did not count either (item 105), so the count stands with the
+    # rest of what is held of that system, until the next scheduled fetch counts them all.
+    suppressed = entry["suppressed"] if fetched.left else fetched.suppressed
+    entry.update(fetched_at=now, error=None, suppressed=suppressed)
     _note_alert_generations(entry, fetched.stamps)
 
 
@@ -1918,9 +1949,10 @@ def _note_alert_generations(entry: dict, stamps: Mapping[str, str | None]) -> No
     label NJ Transit's alerts, fetched under the old generation, with the new one's stamp, and the
     page would join them to the new tables: one station's closure on another, where a swap
     renumbers stops. A system absent from `stamps` (it failed this poll, an undecodable body
-    included, or is not polled) keeps its stamp as it was, with the alerts kept with it; so do
-    a poll in which every feed failed and the retention cap. A reading of None (no generation
-    held when the response arrived, or a stamp that could not be made) leaves it off."""
+    included, was left to the next scheduled one, or is not polled) keeps its stamp as it was,
+    with the alerts kept with it; so do a poll in which every feed failed and the retention cap.
+    A reading of None (no generation held when the response arrived, or a stamp that could not be
+    made) leaves it off."""
     named = entry.setdefault("static_generations", {})
     for system, archive in STAMPED_ALERT_ARCHIVES.items():
         if system not in stamps:
@@ -1933,15 +1965,29 @@ def _note_alert_generations(entry: dict, stamps: Mapping[str, str | None]) -> No
 
 
 async def _poll_alerts(app: FastAPI) -> None:
-    """Refresh the alerts index every ALERT_POLL_INTERVAL_S for the app's lifetime, and at once
-    after an assignment that an alert system's stamp waits on.
+    """Refresh the alerts index every ALERT_POLL_INTERVAL_S for the app's lifetime, and sooner
+    after an assignment that an alert system's stamp waits on, where there is time for it.
 
     THE WAKE (the design's "Open at the build" item 85). An assignment of an archive in
     STAMPED_ALERT_ARCHIVES, a first one or a replacement, ends this loop's sleep as poll_wake
-    ends the trains poll's: set during a fetch, the next starts when that one ends; set during
-    the sleep, the sleep ends then. This loop awaits one fetch at a time, so none is ever started
-    beside another. A cold start's four assignments are at most four more fetches in its first
-    minute, and none is a mint a scheduled fetch would not have made.
+    ends the trains poll's, where enough of the minute is left (item 111, below): set during a
+    fetch, the next starts when that one ends; set during the sleep, the sleep ends then. This
+    loop awaits one fetch at a time, so none is ever started beside another. A cold start's four
+    assignments are at most four more fetches in its first minute.
+
+    A WAKE ADDS A FETCH AND MOVES NO SCHEDULED ONE (item 111). The minute runs from the end of the
+    last scheduled fetch, and a woken one does not start it again: after one the loop sleeps what is
+    left of it. A wake starts a fetch only where ALERT_FEED_DEADLINE_S of the minute is left, which
+    is as long as a fetch can take, so it has ended before the minute is up; one that comes later
+    is answered by the scheduled fetch, at its own second. (Out for 17 s, one feed's wait, a fetch
+    woken five seconds before the minute's end put the scheduled one off by twelve, and into an
+    outage of the issuer's that it would have missed.) A fetch that starts because the minute is up
+    is a scheduled one, whatever else is set.
+
+    A FETCH THE WAKE STARTS NEVER MINTS (item 105). It is told so, and asks NJ Transit with the
+    token the pollers are being served or not at all: brought forward, a fetch that could mint can
+    meet a refused token while the issuer is down for a moment the schedule would have missed. The
+    trains poll's own wake is another matter, and may mint (_sleep_between_cycles; item 112).
 
     A separate task from _poll_feeds (own client, slower cadence): alerts change
     slowly and the feeds are large, and keeping it independent means an alert-feed
@@ -1955,6 +2001,10 @@ async def _poll_alerts(app: FastAPI) -> None:
     rather than escaping into the cycle handler, which used to log it while leaving
     /api/status reporting the alerts feed as fine. Adding a group around a single
     child would be ceremony that implies a guarantee the await already provides."""
+    # Whether the wake started the fetch below. Handed on only where it did, so a stand-in for the
+    # refresh or the fetch that takes no such word still stands in for a scheduled one.
+    woken = False
+    due = 0.0
     async with httpx.AsyncClient(timeout=30) as client:
         while True:
             try:
@@ -1970,7 +2020,7 @@ async def _poll_alerts(app: FastAPI) -> None:
                 await _total_refresh(
                     "alerts",
                     entry,
-                    _refresh_alerts(app, client),
+                    _refresh_alerts(app, client, **({"woken": True} if woken else {})),
                     # An unclassified failure is a TOTAL outage as far as the health
                     # map is concerned, and running the shared generation applier is
                     # what keeps the expiry re-filter and the retention cap honest on
@@ -1998,6 +2048,23 @@ async def _poll_alerts(app: FastAPI) -> None:
                 # Shutdown passes through untouched (CancelledError is a
                 # BaseException, and _total_refresh re-raises it).
                 logger.exception("alert poll cycle failed unexpectedly")
-            await _sleep_unless_woken(
-                getattr(app.state, "alerts_wake", None), ALERT_POLL_INTERVAL_S
-            )
+            wake = getattr(app.state, "alerts_wake", None)
+            if woken:
+                left = due - _alerts_clock()
+            else:
+                left = ALERT_POLL_INTERVAL_S
+                due = _alerts_clock() + left
+            if woken and left <= 0:
+                woken = False  # it ran past the minute, which no fetch should
+            else:
+                # Slept whatever the interval is: a cycle no wake touches always gives way here, one
+                # set to nothing or less included (the 2026-10-12 audit's A13).
+                woken = await _sleep_unless_woken(wake, left)
+            if woken and (left := due - _alerts_clock()) < alerts_feed.ALERT_FEED_DEADLINE_S:
+                # Too late in the minute for a fetch that is sure to end inside it.
+                woken = False
+                if left > 0:
+                    await asyncio.sleep(left)
+            if not woken and wake is not None:
+                # The scheduled fetch starts now, and is the one any wake set by now asks for.
+                wake.clear()

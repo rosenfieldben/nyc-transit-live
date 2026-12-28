@@ -8,18 +8,21 @@ the poll's own minute is the window's first half. Its second half is the page's 
 not this file's.
 
 The loop driven here is the real one (pollers._poll_alerts). Its inter-cycle sleep is asyncio.sleep
-of ALERT_POLL_INTERVAL_S, held here until a test lets it end, so "the next fetch did not wait for
-the sleep" is read and not timed.
+of ALERT_POLL_INTERVAL_S, or of what is left of it after a wake (item 111), held here until a test
+lets it end, so "the next fetch did not wait for the sleep" is read and not timed.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import json
+import time
 import types
+from typing import NamedTuple
 
 import pytest
 from test_njt_auth import (
+    INVALID_TOKEN,
     NOON_EDT,
     TOKEN_URL,
     URL,
@@ -71,9 +74,11 @@ async def settle(turns: int = 30) -> None:
 
 
 class Loop:
-    """The real alerts loop with its fetch and its sleep in the test's hands. `fetches` is how
-    many have started, `flying` how many are out now and `most` the most at once; `sleeps` how
-    many times the loop reached its sleep, each of which ends when `end_sleep` is called."""
+    """The real alerts loop with its fetch, its sleep and its clock in the test's hands. `fetches`
+    is how many have started, `woken` whether each was told the wake started it, `flying` how many
+    are out now and `most` the most at once; `sleeps` how many times the loop reached its sleep,
+    each of which ends when `end_sleep` is called, and `asked` how long each was to be. `now` is
+    what the loop measures its minute by (pollers._alerts_clock), and moves when a test moves it."""
 
     def __init__(self, monkeypatch, app) -> None:
         self.app = app
@@ -81,10 +86,14 @@ class Loop:
         self.gates: list[asyncio.Event] = []
         self.held = False
         self.release = asyncio.Event()
+        self.now = 1_000.0
+        self.asked: list[float] = []
+        self.woken: list[bool] = []
         real_sleep = asyncio.sleep
 
-        async def refresh(_app, _client) -> None:
+        async def refresh(_app, _client, *, woken: bool = False) -> None:
             self.fetches += 1
+            self.woken.append(woken)
             self.flying += 1
             self.most = max(self.most, self.flying)
             try:
@@ -94,17 +103,20 @@ class Loop:
                 self.flying -= 1
 
         async def sleep(delay, *args, **kwargs):
-            if delay != pollers.ALERT_POLL_INTERVAL_S:
+            if delay <= 0:
                 return await real_sleep(delay, *args, **kwargs)
             self.sleeps += 1
+            self.asked.append(delay)
             gate = asyncio.Event()
             self.gates.append(gate)
             await gate.wait()
 
         monkeypatch.setattr(pollers, "_refresh_alerts", refresh)
         monkeypatch.setattr(pollers.asyncio, "sleep", sleep)
+        monkeypatch.setattr(pollers, "_alerts_clock", lambda: self.now)
 
     def end_sleep(self) -> None:
+        self.now += self.asked[-1]
         self.gates[-1].set()
 
     async def __aenter__(self) -> Loop:
@@ -200,7 +212,8 @@ async def test_set_during_the_sleep_it_ends_the_sleep_then(app, monkeypatch, row
         assert (loop.fetches, loop.sleeps) == (1, 1)
         assign(app, "njt", rows_world)
         await settle()
-        assert (loop.fetches, loop.sleeps) == (2, 2), "one more fetch, then the ordinary sleep"
+        assert (loop.fetches, loop.sleeps) == (2, 2), "one more fetch, then the rest of the sleep"
+        assert loop.woken == [False, True]
         assert not app.state.alerts_wake.is_set()
         # And one wake is one fetch: the next waits for its sleep's own end.
         await settle()
@@ -208,7 +221,146 @@ async def test_set_during_the_sleep_it_ends_the_sleep_then(app, monkeypatch, row
         loop.end_sleep()
         await settle()
         assert (loop.fetches, loop.sleeps) == (3, 3)
+        assert loop.woken == [False, True, False]
         assert loop.most == 1
+
+
+async def test_a_wake_adds_a_fetch_and_moves_no_scheduled_one(app, monkeypatch, rows_world):  # noqa: F811
+    """Item 111. The minute runs from the end of the last scheduled fetch: after a woken one the
+    loop sleeps what is left of it, however many wakes there are. In a cycle no wake touches it
+    calls asyncio.sleep(ALERT_POLL_INTERVAL_S), once. Mutant: the minute started again by a woken
+    fetch."""
+    minute = pollers.ALERT_POLL_INTERVAL_S
+    async with Loop(monkeypatch, app) as loop:
+        for seconds in (15, 20, 5):
+            loop.now += seconds
+            assign(app, "njt", rows_world)
+            await settle()
+        assert loop.asked == [minute, minute - 15, minute - 35, minute - 40]
+        assert loop.woken == [False, True, True, True]
+        loop.end_sleep()
+        await settle()
+        assert loop.woken[4:] == [False], "at the second it would have with no wake"
+        assert loop.now == 1_000.0 + minute
+        assert loop.asked[4:] == [minute]
+        loop.end_sleep()
+        await settle()
+        assert (loop.woken[5:], loop.asked[5:]) == ([False], [minute])
+
+
+@pytest.mark.parametrize("short", [1, 7, 20], ids=["just short of it", "well short", "at the end"])
+async def test_a_wake_with_less_than_a_feeds_deadline_left_waits_for_the_scheduled_fetch(
+    app,
+    monkeypatch,
+    rows_world,  # noqa: F811
+    short,
+):
+    """Item 111: a fetch can take ALERT_FEED_DEADLINE_S, so one woken with less of the minute left
+    could still be out as the minute ends, and would put the scheduled one off. It is not started:
+    the scheduled fetch answers the wake at its own second, and any other set by then. Mutant: a
+    wake there starts a fetch."""
+    minute, deadline = pollers.ALERT_POLL_INTERVAL_S, feeds.alerts.ALERT_FEED_DEADLINE_S
+    async with Loop(monkeypatch, app) as loop:
+        loop.now += minute - deadline + short
+        assign(app, "njt", rows_world)
+        await settle()
+        assert loop.woken == ([False] if short < deadline else [False, False])
+        if short < deadline:
+            assert loop.asked == [minute, deadline - short]
+            assign(app, "njt", rows_world)
+            await settle()
+            assert loop.woken == [False], "nor does another start one"
+            loop.end_sleep()
+            await settle()
+        assert loop.woken == [False, False]
+        assert loop.now == 1_000.0 + minute, "and at the second it was due"
+        assert loop.asked[-1] == minute
+        assert not app.state.alerts_wake.is_set()
+
+
+@pytest.mark.parametrize(
+    "left, starts",
+    [(45, True), (40, True), (39, False), (20, False)],
+    ids=["enough", "just enough", "not enough", "none"],
+)
+async def test_a_wake_set_during_a_woken_fetch_is_measured_when_that_fetch_ends(
+    app,
+    monkeypatch,
+    rows_world,  # noqa: F811
+    left,
+    starts,
+):
+    """Item 111: a woken fetch that takes a feed's whole deadline, and an assignment while it is
+    out. What is left of the minute as it ends decides, and none starts beside it."""
+    minute, deadline = pollers.ALERT_POLL_INTERVAL_S, feeds.alerts.ALERT_FEED_DEADLINE_S
+    async with Loop(monkeypatch, app) as loop:
+        loop.now += minute - left
+        loop.held = True
+        assign(app, "njt", rows_world)
+        await settle()
+        assert (loop.woken, loop.flying) == ([False, True], 1)
+        assign(app, "njt", rows_world)
+        loop.now += deadline
+        await settle()
+        assert (loop.fetches, loop.most) == (2, 1)
+        loop.held = False
+        loop.release.set()
+        await settle()
+        if starts:
+            assert loop.woken == [False, True, True]
+            assert loop.asked == [minute, left - deadline]
+        elif left > deadline:
+            assert loop.woken == [False, True]
+            assert loop.asked == [minute, left - deadline]
+        if loop.now < 1_000.0 + minute:
+            loop.end_sleep()
+            await settle()
+        assert loop.woken[-1] is False and loop.asked[-1] == minute
+        assert loop.now == 1_000.0 + minute, "the scheduled one at its own second"
+        assert loop.most == 1
+        assert not app.state.alerts_wake.is_set()
+
+
+@pytest.mark.parametrize("interval", [0.0, -1.0])
+async def test_a_minute_of_nothing_or_less_still_gives_way_once_a_cycle(app, monkeypatch, interval):
+    """env_seams takes such an interval (the 2026-10-12 audit's A13), and a loop that made no sleep
+    of it would hold the event loop for good. Mutant: no sleep where nothing is left of the
+    minute, a scheduled fetch's cycle included."""
+    cycles = 0
+
+    async def refresh(_app, _client) -> None:
+        nonlocal cycles
+        cycles += 1
+        if cycles > 1_000:
+            raise asyncio.CancelledError  # the loop never gave way: end it here
+
+    monkeypatch.setattr(pollers, "_refresh_alerts", refresh)
+    monkeypatch.setattr(pollers, "ALERT_POLL_INTERVAL_S", interval)
+    task = asyncio.create_task(pollers._poll_alerts(app))
+    await settle()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert 1 <= cycles <= 30, "one a turn of the event loop at the most"
+
+
+def test_the_minute_is_measured_by_a_clock_that_no_step_of_the_wall_clock_moves():
+    assert pollers._alerts_clock is time.monotonic
+
+
+async def test_a_sleep_that_ends_as_the_wake_is_set_is_followed_by_a_scheduled_fetch(
+    app,
+    monkeypatch,
+    rows_world,  # noqa: F811
+):
+    """Item 111: both at once, and the minute is up. A loop that read the wake first would find
+    none of the minute left, so it is so whichever is asked."""
+    async with Loop(monkeypatch, app) as loop:
+        loop.end_sleep()
+        assign(app, "njt", rows_world)
+        await settle()
+        assert loop.woken == [False, False]
+        assert not app.state.alerts_wake.is_set()
 
 
 async def test_set_during_a_fetch_the_next_starts_when_that_one_ends_and_never_beside_it(
@@ -229,8 +381,10 @@ async def test_set_during_a_fetch_the_next_starts_when_that_one_ends_and_never_b
         loop.held = False
         loop.release.set()
         await settle()
-        # One more fetch for the three, and no sleep between the two.
+        # One more fetch for the three, and no sleep between the two. The wake started it, so it is
+        # told so (item 105). Mutant: a wake set during a fetch not counted as one.
         assert (loop.fetches, loop.sleeps) == (3, 2)
+        assert loop.woken == [False, False, True]
         assert loop.most == 1
 
 
@@ -256,6 +410,13 @@ async def test_the_poll_after_a_swap_names_the_new_generation_without_the_minute
         "httpx",
         types.SimpleNamespace(AsyncClient=lambda **_kwargs: _Holding(alerts_world)),
     )
+    # A woken fetch asks NJ Transit with the token the pollers are being served (item 105).
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", await _cache_holding_a_token())
+
+    async def borrowed_post(url, _form, _borrowed):
+        return await alerts_world.njt_post(url)
+
+    monkeypatch.setattr(njt_auth, "njt_post_borrowed", borrowed_post)
     real_sleep, parked = asyncio.sleep, asyncio.Event()
 
     async def sleep(delay, *args, **kwargs):
@@ -276,6 +437,18 @@ async def test_the_poll_after_a_swap_names_the_new_generation_without_the_minute
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+async def _cache_holding_a_token(clock: _Clock | None = None) -> njt_auth.TokenCache:
+    """A token cache as the pollers leave it at a start: a token minted, and not yet accepted."""
+    clock = clock or _Clock()
+    cache = njt_auth.TokenCache(clock=clock, wall_clock=clock.wall_clock)
+
+    async def minted() -> str:
+        return "the pollers' token"
+
+    await cache.get(minted)
+    return cache
 
 
 class _Holding:
@@ -322,77 +495,160 @@ FAILING = [(503, "upstream down")]
 WAKES_AT = [8, 19, 26, 33, 599, 601, 1187, 1799, 1801, 2400, 3599]
 
 
+class Hour(NamedTuple):
+    """What one simulated hour cost: each getToken POST as (its second, its status), each alerts
+    fetch as (its second, whether the wake started it), and the seconds at which a trains poll was
+    refused."""
+
+    mints: list[tuple[int, int]]
+    fetches: list[tuple[int, bool]]
+    refused: list[int]
+
+    @property
+    def scheduled(self) -> list[int]:
+        """The seconds of the alerts loop's scheduled fetches."""
+        return [second for second, woken in self.fetches if not woken]
+
+
 async def _an_hour_of_the_alerts_loop(
-    monkeypatch, generation, *, answers, trains_poll: bool, wakes: list[int]
-) -> tuple[int, int]:
-    """One simulated hour of the real loop (pollers._poll_alerts), its real refresh, its real fetch
-    and the process's one token cache, with NJ Transit's POSTs recorded where httpx would send them
-    and an assignment of NJ Transit's schedule at each second in `wakes`. `trains_poll` puts the
-    trains poll's calls through the same door every 15 s; without it NJ Transit's schedule has not
-    loaded, and the trains poll asks nothing. The getToken POSTs, and the loop's fetches."""
+    monkeypatch,
+    generation,
+    *,
+    wakes: list[int],
+    trains_poll: bool = True,
+    trains_woken: bool = False,
+    answers=None,
+    refused_from: int | None = None,
+    issuer_down: tuple[int, int] = (0, 0),
+    slow: dict[tuple[int, bool], int] | None = None,
+    lasts: int = 3600,
+) -> Hour:
+    """One simulated hour, or its first `lasts` seconds, of the real loop (pollers._poll_alerts),
+    its real refresh, its real fetch and the process's one token cache, with NJ Transit's POSTs
+    recorded where httpx would send them and an assignment of NJ Transit's schedule at each second
+    in `wakes`. `trains_poll` puts the trains poll's calls through the same door every
+    POLL_INTERVAL_S; without it NJ Transit's schedule has not loaded, and the trains poll asks
+    nothing.
+
+    WHICH LOOPS AN ASSIGNMENT WAKES. The first of the subway's, a railroad's or the ferry's wakes
+    the alerts poll alone, and that is this hour's: the state has no poll_wake for the assignment to
+    set. A replacement of any archive, and NJ Transit's every one, wake the feeds loop too, on
+    `main` as here: with `trains_woken` the trains poll asks at that second, and its next is a whole
+    interval after it (pollers._sleep_between_cycles).
+
+    `answers` scripts getToken by the call, as RecordingTransport does. Or by the second: from
+    `refused_from` NJ Transit refuses every token minted before it, and getToken answers 503 from
+    the first second of `issuer_down` to the last. `slow` has the alerts fetch that starts at a
+    second, by a wake or by the schedule, take so many: NJ Transit is asked at its start, and
+    another feed answers at its end."""
     clock = _Clock()
     opened = clock.now
-    transport = RecordingTransport(mint_responses=answers, data_responses=[(200, NJT_ALERT_FEED)])
+    mints: list[tuple[int, int]] = []
+    second = lambda: int(clock.now - opened)  # noqa: E731
+
+    class Transport(RecordingTransport):
+        async def __call__(self, url, form, timeout_s):
+            status, body = await super().__call__(url, form, timeout_s)
+            if url == TOKEN_URL:
+                if issuer_down[0] <= second() < issuer_down[1]:
+                    status, body = 503, b"upstream down"
+                elif answers is None:
+                    body = json.dumps({"UserToken": f"minted at {second()}"}).encode()
+                mints.append((second(), status))
+            elif refused_from is not None and second() >= refused_from:
+                if int(form["token"].removeprefix("minted at ")) < refused_from:
+                    status, body = 500, INVALID_TOKEN
+            return status, body
+
+    transport = Transport(mint_responses=answers, data_responses=[(200, NJT_ALERT_FEED)])
     monkeypatch.setattr(njt_auth, "_httpx_post", transport)
     monkeypatch.setattr(njt_auth, "NJT_TOKEN_URL", TOKEN_URL)
     cache = njt_auth.TokenCache(clock=clock, wall_clock=clock.wall_clock)
     monkeypatch.setattr(njt_auth, "TOKEN_CACHE", cache)
-    monkeypatch.setattr(main.app.state, "alerts_wake", asyncio.Event(), raising=False)
+    state = main.app.state
+    monkeypatch.setattr(state, "alerts_wake", asyncio.Event(), raising=False)
+    # Set and not patched: rows_world patched it already, and a second patch of one app.state
+    # attribute breaks its teardown under pytest 9.2.
+    state.poll_wake = asyncio.Event() if trains_woken else None
+    monkeypatch.setattr(pollers, "_alerts_clock", clock)
     monkeypatch.setattr(
         pollers,
         "httpx",
         types.SimpleNamespace(AsyncClient=lambda **_kwargs: _Holding(AlertsWire())),
     )
     real_sleep, real_refresh = asyncio.sleep, pollers._refresh_alerts
+    # What is still to come, by its second; and, of the loop, the end of its sleep while it sleeps.
+    events: list[tuple[float, str]] = [(opened + at, "wake") for at in wakes]
+    every = int(pollers.POLL_INTERVAL_S)
+    if trains_poll:
+        events += [(opened + at, "trains") for at in range(0, lasts, every)]
     asleep: list[tuple[float, asyncio.Event]] = []
-    fetches = 0
+    answer = asyncio.Event()
+    fetches: list[tuple[int, bool]] = []
+    refused: list[int] = []
 
     async def sleep(delay, *args, **kwargs):
-        if delay != pollers.ALERT_POLL_INTERVAL_S:
+        if delay <= 0:
             return await real_sleep(delay, *args, **kwargs)
-        asleep[:] = [(clock.now + delay, asyncio.Event())]
-        await asleep[0][1].wait()
+        mine = (clock.now + delay, asyncio.Event())
+        asleep[:] = [mine]
+        try:
+            await mine[1].wait()
+        finally:
+            if mine in asleep:
+                asleep.remove(mine)
 
-    async def refresh(app, client):
-        nonlocal fetches
-        fetches += 1
-        await real_refresh(app, client)
+    async def refresh(app, client, *, woken=False):
+        fetches.append((second(), woken))
+        takes = (slow or {}).get((second(), woken))
+        await real_refresh(app, client, woken=woken)
+        if takes:
+            answer.clear()
+            events.append((clock.now + takes, "answered"))
+            await answer.wait()
 
     monkeypatch.setattr(pollers.asyncio, "sleep", sleep)
     monkeypatch.setattr(pollers, "_refresh_alerts", refresh)
-    events = [(opened + at, "wake") for at in wakes]
-    if trains_poll:
-        events += [(opened + at, "trains") for at in range(0, 3600, int(pollers.POLL_INTERVAL_S))]
-    events.sort()
     loop = asyncio.create_task(pollers._poll_alerts(main.app))
     try:
         while True:
             await settle(60)
             # The next thing to happen: an event of the hour's, or the end of the loop's own sleep.
-            due = asleep[0][0]
-            if min([due, *(at for at, _what in events[:1])]) >= opened + 3600:
+            events.sort()
+            at, what = min([*events[:1], *((due, "sleep over") for due, _gate in asleep)])
+            if at >= opened + lasts:
                 break
-            if events and events[0][0] <= due:
-                at, what = events.pop(0)
-            else:
-                at, what = due, "sleep over"
+            if what != "sleep over":
+                events.pop(0)
             clock.now, clock.wall = at, NOON_EDT + (at - opened)
-            if what == "wake":
-                before = fetches
+            if what == "sleep over":
+                asleep[0][1].set()
+            elif what == "answered":
+                answer.set()
+            elif what == "wake":
+                # A wake is a fetch then, where the loop sleeps and has a feed's deadline left of
+                # its minute; and otherwise none yet (item 111).
+                due = asleep[0][0] if asleep else clock.now
+                starts = due - clock.now >= feeds.alerts.ALERT_FEED_DEADLINE_S
+                before = len(fetches)
                 static_refresh.assign_njt(main.app, generation, now=TU_NOW)
                 await settle(60)
-                assert fetches == before + 1, "a wake is a fetch, then"
-            elif what == "trains":
-                with contextlib.suppress(njt_auth.NjtAuthError):
-                    await njt_auth.njt_post(URL)
+                assert len(fetches) == before + starts
+                if trains_poll and trains_woken and state.poll_wake.is_set():
+                    state.poll_wake.clear()
+                    events[:] = [event for event in events if event[1] != "trains"]
+                    events += [(at + d, "trains") for d in range(0, lasts, every)]
             else:
-                asleep[0][1].set()
+                try:
+                    await njt_auth.njt_post(URL)
+                except njt_auth.NjtAuthError:
+                    refused.append(second())
     finally:
         loop.cancel()
         with pytest.raises(asyncio.CancelledError):
             await loop
-    assert cache.mint_requests == transport.mints
-    return transport.mints, fetches
+    assert cache.mint_requests == transport.mints == len(mints)
+    return Hour(mints, fetches, refused)
 
 
 @pytest.mark.parametrize("trains_poll", [True, False], ids=["both polls", "alerts alone"])
@@ -407,18 +663,298 @@ async def test_a_woken_fetch_spends_no_mint_a_scheduled_one_would_not(
     expected,
     trains_poll,
 ):
-    """A mint is made where no live token is held and no hold runs, whoever asks, so a fetch
-    brought forward takes the next one's place: one token serves the hour, and where every mint
-    fails the ladder alone spaces them (a first, then one after each hold, 600 s and 1200 s).
-    Through the real loop, woken by real assignments. Mutant: the token dropped by a wake."""
+    """Where the issuer is up for the hour, or down for it, the hour costs what it costs with no
+    wake: one token serves it, or the ladder alone spaces the mints that fail (a first, then one
+    after each hold, 600 s and 1200 s). Through the real loop, woken by real assignments. NOT
+    BECAUSE A FETCH BROUGHT FORWARD TAKES THE NEXT ONE'S PLACE, as this first said: an issuer that
+    comes back in between tells the two apart, and that is the next test's (item 105). A woken fetch
+    mints nothing, and the scheduled ones stay where they were (item 111), so each mint is at its
+    own second. Mutant: the token dropped by a wake."""
     monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)  # alerts_world stands in for it
     hour = {"answers": answers, "trains_poll": trains_poll}
     with monkeypatch.context() as patched:
         scheduled = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[])
-    assert scheduled == (expected, 60)
+    assert (len(scheduled.mints), len(scheduled.fetches)) == (expected, 60)
     with monkeypatch.context() as patched:
-        mints, fetches = await _an_hour_of_the_alerts_loop(
-            patched, rows_world, **hour, wakes=WAKES_AT
-        )
-    assert mints == expected
-    assert fetches > 60
+        woken = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=WAKES_AT)
+    assert woken.mints == scheduled.mints
+    assert woken.scheduled == scheduled.scheduled
+    # The cold start's four and the three swaps with a feed's deadline left of their minute.
+    assert [at for at, by_a_wake in woken.fetches if by_a_wake] == [8, 19, 26, 33, 601, 1801, 2400]
+
+
+# NJ Transit refuses the held token from second 1205, and getToken answers 503 until 1210.
+DOWN_AT_1205 = {"refused_from": 1205, "issuer_down": (1205, 1210)}
+
+
+@pytest.mark.parametrize("wake", [1145, 1148, 1149, 1203, 1204, 1208, 1211, 1212])
+async def test_a_wake_of_the_alerts_poll_alone_changes_no_mint_and_no_second_of_one(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+    wake,
+):
+    """Items 105 and 111 together, on Claude's hour: with no wake the trains poll of 1220 meets the
+    refusal and mints. A wake at 1208 whose fetch could mint met the 503 (item 105), and so did a
+    scheduled fetch that a wake at 1148 had put off to 1208 (item 111): a failed mint of the day's
+    four, and a hold that refused every trains poll of the next ten minutes. Mutants: the woken
+    fetch through njt_post; the minute started again by a woken fetch."""
+    monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
+    with monkeypatch.context() as patched:
+        scheduled = await _an_hour_of_the_alerts_loop(patched, rows_world, **DOWN_AT_1205, wakes=[])
+    assert (scheduled.mints, scheduled.refused) == ([(0, 200), (1220, 200)], [])
+    assert scheduled.fetches == [(at, False) for at in range(0, 3600, 60)]
+    with monkeypatch.context() as patched:
+        woken = await _an_hour_of_the_alerts_loop(patched, rows_world, **DOWN_AT_1205, wakes=[wake])
+    assert (woken.mints, woken.refused) == (scheduled.mints, [])
+    assert woken.scheduled == scheduled.scheduled
+    assert (wake, True) in woken.fetches
+
+
+async def test_a_wake_that_lands_during_a_fetch_changes_no_mint_either(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+):
+    """The same hour, the fetch of 1200 waiting seven seconds for its slowest feed and the
+    assignment at 1203: the fetch that starts as it ends, in the outage, is a woken one."""
+    monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
+    hour = {**DOWN_AT_1205, "slow": {(1200, False): 7}}
+    with monkeypatch.context() as patched:
+        scheduled = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[])
+    with monkeypatch.context() as patched:
+        woken = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[1203])
+    assert (1207, True) in woken.fetches
+    assert woken.mints == scheduled.mints == [(0, 200), (1220, 200)]
+    assert woken.refused == scheduled.refused == []
+    assert woken.scheduled == scheduled.scheduled
+    assert scheduled.scheduled[20:23] == [1200, 1267, 1327], "the minute runs from a fetch's end"
+
+
+async def test_a_wake_at_1255_with_a_feed_out_for_17_s_costs_no_mint_and_no_trains(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+):
+    """Item 111, the build's second stop: the token refused from 1265 and the issuer down until
+    1275. A fetch woken at 1255 and out for one feed's 17 s held the scheduled one of 1260 to 1272,
+    which met the refusal first and minted into the outage: getToken at 0, 1272 (503) and 1872, and
+    30 trains polls refused. Nothing had failed but the token. Mutant: a wake with less than a
+    feed's deadline left starts a fetch."""
+    monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
+    hour = {"refused_from": 1265, "issuer_down": (1265, 1275), "slow": {(1255, True): 17}}
+    with monkeypatch.context() as patched:
+        still = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[])
+    with monkeypatch.context() as patched:
+        woken = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[1255])
+    assert woken == still == Hour([(0, 200), (1280, 200)], still.fetches, [])
+
+
+@pytest.mark.parametrize("trains_poll", [True, False], ids=["both polls", "alerts alone"])
+@pytest.mark.parametrize("takes", [0, 17, 20])
+async def test_no_second_a_wake_lands_on_and_no_length_of_its_fetch_changes_a_mint(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+    takes,
+    trains_poll,
+):
+    """Items 105 and 111, every second of a minute, the fetch a wake starts taking as long as it
+    can. The token is refused from 301 and the issuer down until 319, which is where a scheduled
+    fetch put off by a wake of that minute comes; with no wake the trains poll of 320 mints, or
+    without one the fetch of 360. 60 hours each, cut to their first eight minutes. Mutants: a wake
+    with less than a feed's deadline left starts a fetch; the minute started again by a woken
+    fetch."""
+    monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
+    hour = {"refused_from": 301, "issuer_down": (301, 319), "trains_poll": trains_poll}
+    with monkeypatch.context() as patched:
+        still = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[], lasts=480)
+    assert still.mints == [(0, 200), (320 if trains_poll else 360, 200)]
+    by_a_wake = 0
+    for wake in range(240, 300):
+        with monkeypatch.context() as patched:
+            woken = await _an_hour_of_the_alerts_loop(
+                patched, rows_world, **hour, wakes=[wake], slow={(wake, True): takes}, lasts=480
+            )
+        assert (woken.mints, woken.refused) == (still.mints, []), wake
+        assert woken.scheduled == still.scheduled, wake
+        by_a_wake += len(woken.fetches) - len(still.fetches)
+    assert by_a_wake == 41, "each with twenty seconds of its minute left, the wake at 280 the last"
+
+
+@pytest.mark.parametrize(
+    "issuer_down, wake, unwoken, as_woken",
+    [
+        pytest.param(
+            (1205, 1210),
+            1208,
+            ([(0, 200), (1220, 200)], []),
+            ([(0, 200), (1208, 503), (1808, 200)], list(range(1208, 1808, 20))),
+            id="an outage the wake meets",
+        ),
+        pytest.param(
+            (1218, 1222),
+            1195,
+            ([(0, 200), (1220, 503), (1820, 200)], list(range(1220, 1820, 20))),
+            ([(0, 200), (1215, 200)], []),
+            id="an outage the wake misses",
+        ),
+    ],
+)
+async def test_as_on_main_a_wake_of_the_trains_poll_moves_the_second_a_dead_token_is_met(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+    issuer_down,
+    wake,
+    unwoken,
+    as_woken,
+):
+    """Item 112, AS FOUND AND NO DEFECT OF THIS BRANCH'S: a replacement of an archive, and NJ
+    Transit's every assignment, end the feeds loop's sleep as well (poll_wake, `main`'s since Steps
+    1 and 4b), and the trains poll that starts mints where the token is dead. A wake adds no
+    getToken POST where the issuer answers. It moves the second at which a dead token is first met,
+    and the cycles after it, by less than one interval, and an outage it then meets is one it could
+    as well have missed: the first hour here has the one, and the second the other. The alerts poll
+    is woken beside it, as in the app, and mints nothing in either."""
+    monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
+    hour = {"refused_from": 1205, "issuer_down": issuer_down, "trains_woken": True}
+    with monkeypatch.context() as patched:
+        still = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[])
+    assert (still.mints, still.refused) == unwoken
+    with monkeypatch.context() as patched:
+        woken = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[wake])
+    assert (woken.mints, woken.refused) == as_woken
+    assert woken.scheduled == still.scheduled
+
+
+def _token_state(cache: njt_auth.TokenCache) -> dict:
+    """Everything the cache holds but its clocks and its lock, as it stands now: its spans are a
+    list, which it changes in place."""
+    held = {k: v for k, v in vars(cache).items() if not callable(v) and "lock" not in k}
+    return {k: list(v) if isinstance(v, list) else v for k, v in held.items()}
+
+
+# What NJ Transit answers a woken fetch, and what becomes of its alerts: taken, left to the next
+# scheduled fetch, or failed as a scheduled fetch's would have been.
+WOKEN_ANSWERS = {
+    "its alerts": ((200, NJT_ALERT_FEED), "taken"),
+    "nothing at all": ((200, b""), "taken"),
+    "the token refused": ((500, INVALID_TOKEN), "left"),
+    "no token to borrow": (None, "left"),
+    "a fault": ((502, b"bad gateway"), "failed"),
+    "a usage limit": ((500, b'{"errorMessage":"Daily usage limit reached."}'), "failed"),
+    "a dead socket": (OSError("reset"), "failed"),
+}
+
+
+@pytest.mark.parametrize("hold", [False, True], ids=["no hold", "in a hold"])
+@pytest.mark.parametrize("answer", WOKEN_ANSWERS)
+async def test_a_woken_fetch_leaves_the_token_as_the_pollers_left_it(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+    answer,
+    hold,
+):
+    """Item 105, whatever NJ Transit answers: no mint, no confirm, no invalidate, no refusal
+    counted. Where it had no token or a refused one its alerts, its stamp, its health and its
+    retention clock stand as the last fetch left them, since nothing failed that a scheduled fetch
+    would not have met; a fault is a fault, as a scheduled fetch's is."""
+    given, becomes = WOKEN_ANSWERS[answer]
+    clock = _Clock()
+    empty = njt_auth.TokenCache(clock=clock, wall_clock=clock.wall_clock)
+    cache = empty if given is None else await _cache_holding_a_token(clock)
+    if hold:
+        cache._cooldown_until = clock.now + 500
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", cache)
+    wire = alerts_world
+    before = await wire.poll(set())
+    assert before["static_generations"] == {"njt": STAMP_A}
+    assert [alert["id"] for alert in before["alerts"]] == ["njt-penn-platforms"]
+    entry = main.app.state.alerts_cache
+    health = dict(entry["health"]["njt"])
+    monkeypatch.setattr(main.time, "time", lambda: TU_NOW + 5)
+
+    async def transport(url, form, timeout_s):
+        assert url != TOKEN_URL and form["token"] == "the pollers' token"
+        if isinstance(given, Exception):
+            raise given
+        return given
+
+    monkeypatch.setattr(njt_auth, "_httpx_post", transport)
+    held = _token_state(cache)
+    entry["suppressed"] = 7
+    static_refresh.assign_njt(main.app, _generation_b(rows_world), now=TU_NOW)
+    wire.outcome({"ferry"})
+    await pollers._refresh_alerts(main.app, wire, woken=True)
+    assert _token_state(cache) == held
+
+    after = (await get("/api/alerts")).json()
+    ids = [alert["id"] for alert in after["alerts"]]
+    # The other systems' share of the fetch is what it always is.
+    assert entry["health"]["ferry"]["last_error"]["status"] == 502
+    assert entry["health"]["subway"]["fresh_at"] > health["fresh_at"]
+    if becomes == "left":
+        assert entry["health"]["njt"] == health
+        assert entry["suppressed"] == 7, "nor is its planned work uncounted"
+        assert after["alerts"] == before["alerts"]
+        assert after["static_generations"] == {"njt": STAMP_A}
+    elif becomes == "taken":
+        assert entry["suppressed"] == 0
+        assert entry["health"]["njt"]["last_error"] is None
+        assert ids == (["njt-penn-platforms"] if answer == "its alerts" else [])
+        assert after["static_generations"] == {"njt": STAMP_B}
+    else:
+        assert entry["health"]["njt"]["last_error"]["status"] == 502
+        assert "getGTFS" not in entry["health"]["njt"]["last_error"]["detail"]
+        assert after["static_generations"] == {"njt": STAMP_A}
+
+
+async def test_a_woken_fetch_that_left_njt_out_moves_no_retention_clock_of_its(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+):
+    """Its alerts retained already, by a scheduled fetch that failed: a woken fetch that leaves it
+    keeps them under the same clock and the same words, and one in which every feed that was asked
+    failed says so of those and of NJ Transit nothing."""
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    wire = alerts_world
+    await wire.poll(set())
+    retained = await wire.poll({"njt"})
+    entry = main.app.state.alerts_cache
+    health = dict(entry["health"]["njt"])
+    assert health["retained_since"] is not None and health["last_error"] is not None
+    for failed in (set(), "all"):
+        wire.outcome(failed)
+        await pollers._refresh_alerts(main.app, wire, woken=True)
+        assert entry["health"]["njt"] == health
+        assert (await get("/api/alerts")).json()["alerts"] == retained["alerts"]
+    assert entry["error"]["status"] == 502
+    assert all(
+        block["last_error"]["status"] == 502
+        for system, block in entry["health"].items()
+        if system != "njt"
+    )
+
+
+async def test_a_woken_fetch_that_left_njt_out_of_an_unfilled_index_says_nothing_of_it(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+):
+    """A process that starts in an outage: its first fetch, a scheduled one, failed for every feed,
+    and nothing has decoded when an assignment starts another with no token to borrow. NJ Transit's
+    block says of it what the first did, and not that it is up. Mutant: a left system passed as
+    neither to the health write."""
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", njt_auth.TokenCache())
+    wire = alerts_world
+    entry = main.app.state.alerts_cache
+    await wire.poll("all")
+    health = dict(entry["health"]["njt"])
+    assert health["last_error"]["status"] == 502 and entry["alerts"] is None
+    wire.outcome("all")
+    await pollers._refresh_alerts(main.app, wire, woken=True)
+    assert entry["health"]["njt"] == health
+    assert entry["alerts"] is None

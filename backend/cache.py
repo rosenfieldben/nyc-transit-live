@@ -221,8 +221,9 @@ def _fresh_alerts_entry() -> dict:
     # SUCCESS worth a sentence (NJ Transit's zero-byte 200, which means no active
     # alerts rather than no feed; see feeds.njt_alerts_served_empty). Keyed by the
     # same alert systems this process actually polls (feeds.active_alert_feeds).
-    # On a TOTAL outage every system is marked, so degraded_systems is truthful then
-    # too; it is not a partial-outage-only signal.
+    # On a TOTAL outage every system asked is marked, so degraded_systems is truthful
+    # then too; it is not a partial-outage-only signal. (A fetch an assignment brought
+    # forward can leave NJ Transit unasked, and its block then stands: item 105.)
     return {
         "alerts": None,
         "fetched_at": None,

@@ -506,7 +506,8 @@ class NjtUpstreamError(RuntimeError):
 
 
 class NjtUsageLimitError(NjtUpstreamError):
-    """getGTFS answered a static refresh's borrowed POST with a usage-limit refusal.
+    """A borrowed POST was answered with a usage-limit refusal: a static refresh's getGTFS, or the
+    alerts of a fetch an assignment brought forward, which words it for itself (item 105).
 
     A FAILURE, NOT A DEFERRAL (the design's Q2): the refresh records it as `failed` with
     GTFS_USAGE_LIMIT_MESSAGE, waits for its timer and climbs no rungs. Its message is that
@@ -515,12 +516,13 @@ class NjtUsageLimitError(NjtUpstreamError):
 
 
 class NjtTokenRefused(RuntimeError):
-    """getGTFS refused the token a static refresh borrowed: the refresh's `deferred`.
+    """NJ Transit refused a borrowed token: a static refresh's (its `deferred`), or a woken alerts
+    fetch's (left to the next scheduled one; the design's "Open at the build", item 105).
 
     NOT AN NjtAuthError, on purpose. Every poller arm that catches NjtAuthError reads it as
     the account's credentials or mint budget, and this is neither: the refresh borrowed a
     token the pollers are being served, posted it once, and does nothing more with it (no
-    invalidate, no re-mint). Only njt_post_borrowed raises it and only the refresh catches
+    invalidate, no re-mint). Only njt_post_borrowed raises it and only its two callers catch
     it, so no other arm can mistake it for a refusal of its own token.
     """
 
@@ -532,7 +534,7 @@ GTFS_USAGE_LIMIT_MESSAGE = "NJ Transit getGTFS usage limit reached"
 
 
 class BorrowedToken(NamedTuple):
-    """A token a static refresh borrowed, and which mint it came from.
+    """A token a static refresh or a woken alerts fetch borrowed, and which mint it came from.
 
     `mint` is the cache's count of successful mints when this token was stored, so two
     tokens of different mints differ here even if NJ Transit ever issued one string twice,
@@ -1112,7 +1114,8 @@ class TokenCache:
         return self._token
 
     def borrow(self) -> BorrowedToken | None:
-        """The token the pollers are being served, for a static refresh to post once, or
+        """The token the pollers are being served, for a static refresh, or an alerts fetch an
+        assignment brought forward (item 105), to post once, or
         None when there is none to borrow. NEVER MINTS (the design's 3.4).
 
         WHAT "BEING SERVED" MEANS, in the design's words (3.4): the token _live_token
@@ -1571,7 +1574,7 @@ async def njt_post_borrowed(
     timeout_s: float = REQUEST_TIMEOUT_S,
 ) -> bytes:
     """POST `form` to `url` ONCE with a borrowed token: the static refresh's door (the
-    design's 3.4 and 4.1).
+    design's 3.4 and 4.1), and the woken alerts fetch's (item 105), for the same reasons.
 
     What njt_post does and this does not, each for a reason:
       - NO get(_mint). The token is the one the pollers are being served (TokenCache.borrow);

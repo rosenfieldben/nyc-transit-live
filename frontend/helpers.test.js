@@ -4973,8 +4973,13 @@ test("Step 3: the railroad's two archives: g names both in the header's order, t
   const l = { archives: ["railroad_LIRR", "railroad_MNR"], loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B }, inFlight: false, askedFor: null };
   const d = stamps.staticLoaderDecision(l, { railroad_LIRR: C });
   assert.deepEqual(d, { refetch: true, reason: "behind", g: `${C}-${B}`, key: `${C}-`, forget: false });
-  // A table that names neither stamp is asked by the bare URL.
-  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: null }, { railroad_LIRR: C }).g, null);
+  // Step 4c, item 97: a loader asks with the stamps it has, so a page that knows one railroad's schedule alone
+  // can ask for the tables its rows were decoded under. Until then one silent archive made this null.
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: null }, { railroad_LIRR: C }).g, C, "the envelope's one stamp");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_LIRR: A } }, { railroad_LIRR: C }).g, C, "the LIRR's alone");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_MNR: A } }, { railroad_MNR: C }).g, C, "Metro-North's alone");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_MNR: B } }, { railroad_LIRR: C }).g, `${C}-${B}`, "one from each, in the header's order");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_LIRR: B } }, { railroad_MNR: C }).g, `${B}-${C}`);
   assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A, railroad_MNR: B }), `${A}-${B}`);
   assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A }), null);
   assert.equal(stamps.stampedUrl("/api/njt-arrivals/105", A), `/api/njt-arrivals/105?g=${A}`);

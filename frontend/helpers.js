@@ -6361,9 +6361,11 @@ function staticLoaderKey(archives, live) {
 // A loader that has not taken its first answer is not behind (its boot retry is the request
 // in flight). An archive no live answer names is unchanged. A loader is behind when a named
 // stamp differs from its table's, a table with no stamp included. It asks only once per
-// envelope stamp, and never while a refetch is in flight. `g` is the loader's stamps in the
-// header's order, the envelope's where it names one and the table's otherwise, or null where
-// either is unknown, which asks for the bare URL.
+// envelope stamp, and never while a refetch is in flight. `g` is the stamps the loader has for its
+// archives, in the header's order: the envelope's where it names one, the table's otherwise, and
+// nothing for an archive neither names; null only where it has none (item 97). Until then one
+// archive's silence made it null, so a page holding one railroad's schedule could ask only for the
+// newest tables, and its boards were refused for as long as the rows trailed them.
 // ITEM 34: `forget` is true where the tables and the live stamps agree, and the memory of
 // what was asked (askedFor) is then cleared: an envelope stamp is not asked for again while
 // the mismatch it was asked under lasts, and is asked for again once it returns after the two
@@ -6379,8 +6381,8 @@ function staticLoaderDecision(loader, live) {
   if (loader.inFlight) return none("in flight");
   const key = staticLoaderKey(loader.archives, live);
   if (loader.askedFor === key) return none("asked");
-  const parts = loader.archives.map((archive) => (live[archive] != null ? live[archive] : table[archive] ?? null));
-  return { refetch: true, reason: "behind", g: parts.every((part) => part != null) ? parts.join("-") : null, key, forget: false };
+  const parts = loader.archives.map((archive) => (live[archive] != null ? live[archive] : table[archive])).filter((part) => part != null);
+  return { refetch: true, reason: "behind", g: parts.length ? parts.join("-") : null, key, forget: false };
 }
 
 // Ruling 26: an answer is the server's word on what it holds. The tables take it where its

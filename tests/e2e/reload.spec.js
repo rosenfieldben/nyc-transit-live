@@ -1708,6 +1708,45 @@ test("R3x. item 96: an answer asked past an empty one before a swap never lands 
   expect(held).toBe(1);
 });
 
+/* ---------------- item 97: a loader asks with the stamps it has ---------------- */
+
+for (const lone of [
+  { system: "LIRR", archive: "railroad_LIRR", other: "railroad_MNR", station: "LIRR|12", board: fx.railroadArrivalsLirr, says: /8412|Babylon/ },
+  { system: "MNR", archive: "railroad_MNR", other: "railroad_LIRR", station: "MNR|1", board: fx.railroadArrivals, says: /795|Hudson/ },
+]) {
+  test(`R3t. ${lone.system}: item 97: with one railroad held and its rows trailing its swap, the page asks for the rows' tables by the one stamp it has, and a board shows its rows`, async ({ page }) => {
+    // The other railroad holds no schedule and is named by nothing. This one's archive was swapped to B while
+    // its feed was held, so its rows are A's, and the page opened then loads B's tables. It asked for the rows'
+    // by a `g` of both archives' stamps or by none, so it could only ask for B's again, and every board, asked
+    // under B, was refused and said it was loading for as long as the rows trailed.
+    const only = (rows) => rows.filter((row) => row.system === lone.system);
+    const ctx = await bootInto(page, (c) => {
+      delete c.stamps[lone.other];
+      delete c.rows[lone.other];
+      c.stamps[lone.archive] = B;
+      for (const key of ["railroadStops", "railroadRoutes"]) {
+        c.overrides[key] = (route) => {
+          // The server's rule (items 32 and 80), with one railroad held: its `g` is one stamp.
+          const rows = new URL(route.request().url()).searchParams.get("g") === A;
+          return json(route, only(fx[key]()), 200, { "X-Static-Generations": `${lone.archive}=${rows ? A : B}` });
+        };
+      }
+    });
+    await advance(page, POLL_MS);
+    await settle(page);
+    for (const key of ["railroadStops", "railroadRoutes"]) {
+      expect(ctx.urls[key].map((url) => new URL(url).search), `${key}: the newest, then the rows'`).toEqual(["", `?g=${A}`]);
+      expect(await page.evaluate((name) => staticTableStamps(name), key)).toEqual({ [lone.archive]: A });
+    }
+    await registryOpen(page, lone.station);
+    await settle(page);
+    const text = await popupText(page);
+    expect(text).not.toMatch(LOADING);
+    expect(text).toMatch(lone.says);
+    expect(ctx.urls.railroadArrivals.map((url) => new URL(url).search)).toEqual([`?g=${A}`]);
+  });
+}
+
 /* ---------------- ruling 89: a station with no served name, and a route the next schedule renumbers ---------------- */
 
 for (const sys of SYSTEMS) {

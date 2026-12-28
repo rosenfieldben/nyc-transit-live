@@ -1092,6 +1092,27 @@ async def test_a_railroad_rows_g_is_made_system_by_system(public, makes, path, t
     assert public.bodies(path) == 1
 
 
+@pytest.mark.parametrize("path", RAILROADS)
+@pytest.mark.parametrize("alone", [LIRR, MNR])
+async def test_a_lone_railroads_rows_g_is_its_one_stamp(public, makes, path, alone):
+    """Items 80 and 97. One railroad is held, its archive swapped while its rows trail: the rows'
+    `g` is its one stamp, and is answered with the rows' tables under no-cache. A page that knows
+    one railroad's schedule asks by exactly that."""
+    public.hold(alone)
+    was = await get(path)
+    public.rows_under(alone)
+    public.hold(alone, edition="two")
+    live = await get(path)
+    assert live.content != was.content
+    for _ in range(2):
+        rows = await get(f"{path}?g={known(alone)}")
+        assert rows.content == was.content
+        assert rows.headers["x-static-generations"] == f"{alone}={known(alone)}"
+        assert rows.headers["etag"] == was.headers["etag"]
+        assert rows.headers["cache-control"] == "no-cache"
+    assert makes == [path] * 2 and public.bodies(path) == 2
+
+
 @pytest.mark.parametrize("path", PUBLIC)
 async def test_two_builds_of_one_public_archive_are_two_answers_under_one_stamp(
     public, monkeypatch, path

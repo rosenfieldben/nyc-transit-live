@@ -352,8 +352,8 @@ function applyPath(data) {
       // ITEM 33: RE-ICONED WHEN THE ROWS' STAMP MOVES TOO, not on the route id alone: the colour
       // was resolved under the stamp of the rows that drew it, and rows of another stamp with an
       // unchanged route id string would keep it, where it can be another line's. A routes table's
-      // reload nulls record.routeId, which re-icons as well, and so does its first load, which finds
-      // the diamonds in the fallback colour (ruling 88; the 2026-10-12 audit's A12). Here, with
+      // landing nulls record.routeId, which re-icons as well: it finds the diamonds in the fallback
+      // colour, at a first load (the 2026-10-12 audit's A12) and at a swap (ruling 88). Here, with
       // the row it is resolved for, so a throw later in this train's apply never leaves a row under an
       // icon of another's rows (the sweep).
       const stamp = rowsStamps.path ?? null;

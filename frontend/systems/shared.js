@@ -2378,12 +2378,12 @@ function takeStaticTable(name, answer, build) {
     table.committing = null;
   }
   table.empty = empty;
-  if (!was.loaded) redrawAtFirstLoad(table);
+  redrawAtLanding(table, was.loaded);
   if (empty) askWhileEmpty(table);
   return true;
 }
 
-// RULING 88 (Step 4c): A ROUTES TABLE'S FIRST LOAD REDRAWS ITS SYSTEM'S MARKS. A page's rows and its
+// RULING 88 (Step 4c): A ROUTES TABLE'S LANDING REDRAWS ITS SYSTEM'S MARKS. A page's rows and its
 // tables race, and a train or a boat drawn before its routes table landed wears the fallback: its
 // route's id where the name and the code go, on the neutral colour. Until Step 4c it wore it until
 // its system's next poll, and a PATH diamond's fill for good (the 2026-10-12 audit's A12), since
@@ -2392,12 +2392,19 @@ function takeStaticTable(name, answer, build) {
 // be, and an open popup with them. ONE WAY FOR THE FOUR SYSTEMS whose marks take something from the
 // table; the subway's take nothing and have no redraw.
 //
-// THE FIRST LOAD'S ALONE. A reload's marks are redrawn at that system's next poll, as they have been
-// since Step 3 (the records' slices and skins are dropped inside its swap). AFTER THE TRANSACTION
-// AND GUARDED, as every tail is (item 35): the table stands whatever a redraw does, and a mark that
-// could not follow is drawn again at the next poll, as before.
-function redrawAtFirstLoad(table) {
+// AT A FIRST LOAD AND AT A RELOAD ALIKE (item 99). A swap has the same race: the poll that names the
+// new stamp draws its rows first, while the table is still the replaced one's and joins none of them,
+// and only then asks for the new. AFTER THE TRANSACTION AND GUARDED, as every tail is (item 35): the
+// table stands whatever a redraw does, and a mark that could not follow is drawn again at the next
+// poll, as before.
+//
+// NEVER OVER ROWS OF ANOTHER STAMP. The tables can move ahead of the rows on screen (a 409, a board's
+// envelope, an empty poll that keeps the last rows), and those rows join nothing they hold (item 33).
+// At a first load that costs their marks nothing, being the fallback already; at a reload it would take
+// off the names the replaced table gave them, so they are left as drawn until a poll applies rows.
+function redrawAtLanding(table, reloading) {
   if (typeof table.redraw !== "function") return;
+  if (reloading && !table.archives.every((archive) => staticJoin([table.name], archive))) return;
   try {
     table.redraw();
   } catch {
@@ -2442,9 +2449,9 @@ function stagedLayers(draw) {
 }
 
 // Whether a table is being replaced rather than filled for the first time: a reload drops the
-// vehicle records' cached slices and skins so the next poll remakes them from the new tables,
-// and a first load leaves them to redrawAtFirstLoad, above. While a swap commits, the table holds
-// its new stamp already (item 35), so this reads whether it was loaded before the swap.
+// vehicle records' cached slices and skins, made from the old tables, so whatever applies the rows
+// next (redrawAtLanding, or the next poll) remakes them from the new. While a swap commits, the table
+// holds its new stamp already (item 35), so this reads whether it was loaded before the swap.
 function staticReloading(name) {
   const table = staticTables.get(name);
   if (!table) return false;

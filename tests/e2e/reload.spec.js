@@ -1856,11 +1856,12 @@ const vehicleMarks = (page) =>
     );
   });
 
-test("R3k. AS FOUND (a known gap): from the poll that names a new stamp to the next one, a system's marks wear the fallback, though its tables have landed", async ({ page }) => {
+const MARK_TABLES = ["railroadRoutes", "pathRoutes", "ferryRoutes", "njtRoutes"];
+
+test("R3k. item 99: a reloaded routes table redraws its system's marks when it lands, not at that system's next poll", async ({ page }) => {
   // The rows come first: the poll that names B draws its rows while the tables are A's, so nothing joins, and
-  // the tables it then asks for land at once. A reload redraws no mark (ruling 88 is a first load's alone), so
-  // each wears its route's id on the neutral colour, a boat no route at all, for the one poll interval. As on
-  // main, where NJ Transit's was the only swap a page followed.
+  // only then are B's tables asked for. As found, and on main for NJ Transit, a reload redrew no mark: each wore
+  // its route's id on the neutral colour, a boat no route at all, for the whole of the next poll interval.
   const ctx = await boot(page);
   const NAMED = {
     LIRR: "LIRR Babylon Branch #00985F",
@@ -1870,18 +1871,90 @@ test("R3k. AS FOUND (a known gap): from the poll that names a new stamp to the n
   };
   const FALLBACK = { LIRR: "LIRR route 1 #6d6e71", PATH: "PATH route 862 #546e7a", ferry: "Unassigned route #78909c", NJT: "NJ Transit route 9 #6d6e71" };
   expect(await vehicleMarks(page)).toEqual(NAMED);
+  // The four tables' answers are held, so the moment between the rows and the tables can be read.
+  const gate = latch();
+  for (const key of MARK_TABLES) {
+    const header = STATIC_ARCHIVES_OF[key].map((archive) => `${archive}=${B}`).join(", ");
+    ctx.overrides[key] = async (route) => {
+      await gate.held;
+      return json(route, fx[key](), 200, { "X-Static-Generations": header });
+    };
+  }
   Object.assign(ctx.stamps, Object.fromEntries(Object.keys(STAMPED_A).map((archive) => [archive, B])));
   Object.assign(ctx.rows, ctx.stamps);
+  // The next poll, with no clock moved: a clock move waits for every fetch, and four are held.
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: MARK_TABLES.length });
+  const stamps = () => page.evaluate((names) => names.map((name) => Object.values(staticTableStamps(name))), MARK_TABLES);
+  expect(await stamps(), "the rows are B's and the tables are not yet").toEqual([[A, A], [A], [A], [A]]);
+  expect(await vehicleMarks(page), "nothing is joined across the two").toEqual(FALLBACK);
+  const polls = () => ["railroads", "path", "ferry", "njt"].map((key) => ctx.counts[key]);
+  const before = polls();
+  gate.release();
+  await settle(page);
+  expect(await stamps(), "every table has landed").toEqual([[B, B], [B], [B], [B]]);
+  expect(await vehicleMarks(page), "named by it, the clock not moved").toEqual(NAMED);
+  expect(polls(), "and no poll made").toEqual(before);
+});
+
+test("R3u. item 99: a reload's redraw is guarded as a first load's: one that throws leaves the new table standing, and the next poll draws the marks", async ({ page }) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const ctx = await boot(page);
+  await page.evaluate(() => {
+    const { redraw } = staticTables.get("njtRoutes");
+    staticTables.get("njtRoutes").redraw = () => {
+      window.__redraws = (window.__redraws ?? 0) + 1;
+      if (window.__redraws > 1) return redraw();
+      throw new Error("a redraw that throws");
+    };
+  });
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
   await advance(page, POLL_MS);
   await settle(page);
-  const stamps = () => page.evaluate(() => ["railroadRoutes", "pathRoutes", "ferryRoutes", "njtRoutes"].map((name) => Object.values(staticTableStamps(name))));
-  expect(await stamps(), "every table has landed").toEqual([[B, B], [B], [B], [B]]);
-  expect(await vehicleMarks(page)).toEqual(FALLBACK);
-  await advance(page, POLL_MS - 1_000);
-  expect(await vehicleMarks(page), "one second before the next poll").toEqual(FALLBACK);
-  await advance(page, 1_000);
+  expect(await page.evaluate(() => window.__redraws)).toBe(1);
+  expect((await njtStamps(page))[1], "the table stands, under its own stamp").toEqual({ njt: B });
+  expect((await vehicleMarks(page)).NJT, "the redraw could not run").toBe("NJ Transit route 9 #6d6e71");
+  const asked = ctx.urls.njtRoutes.length;
+  await advance(page, POLL_MS);
   await settle(page);
-  expect(await vehicleMarks(page), "and that poll names them").toEqual(NAMED);
+  expect((await vehicleMarks(page)).NJT).toBe("Northeast Corridor #DD3439");
+  expect(ctx.urls.njtRoutes.length, "a loader that took its answer asks no more").toBe(asked);
+  expect(errors).toEqual([]);
+});
+
+test("R3v. item 99: a popup open on a train across a swap is named by the new table when it lands, focus kept and nothing said", async ({ page }) => {
+  const ctx = await boot(page);
+  await page.evaluate(() => railroads.get("LIRR|lirr-placed-1").marker.openPopup());
+  await page.locator(".leaflet-popup-close-button").focus();
+  await settle(page);
+  expect(await popupText(page)).toContain("Babylon Branch");
+  await watchRegions(page);
+  ctx.tables.railroadRoutes = () => fx.railroadRoutes().map((r) => (r.name === "Babylon Branch" ? { ...r, name: "Babylon Line" } : r));
+  ctx.stamps.railroad_LIRR = B;
+  ctx.rows.railroad_LIRR = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await popupText(page)).toContain("Babylon Line");
+  expect(await page.evaluate(() => document.activeElement.className)).toBe("leaflet-popup-close-button");
+  expect(Object.values(await regionTexts(page)).flat(), "nothing said").toEqual([]);
+});
+
+test("R3w. item 99: rows of another stamp than the reloaded table's keep the marks they were drawn with: neither its names nor the fallback", async ({ page }) => {
+  // A 409's header moves the tables to B while the trains on screen are A's (item 33). Applied again they would
+  // join nothing and lose the names A's table gave them, so they are left as drawn until a poll brings B's.
+  const ctx = await boot(page);
+  ctx.tables.njtRoutes = () => fx.njtRoutes().map((r) => ({ ...r, name: `Another ${r.name}` }));
+  ctx.stamps.njt = B;
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
+  await settle(page);
+  expect((await njtStamps(page))[1]).toEqual({ njt: B });
+  expect((await vehicleMarks(page)).NJT).toBe("Northeast Corridor #DD3439");
+  ctx.rows.njt = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await vehicleMarks(page)).NJT).toBe("Another Northeast Corridor #DD3439");
 });
 
 test("R3b. item 39: a subway routes reload tags its new ribbons from its own answer, never the old table's route ids", async ({ page }) => {

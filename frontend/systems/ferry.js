@@ -324,8 +324,8 @@ function applyFerryBoats(data) {
       // seen before /api/ferry-routes resolves is created with the neutral fallback.
       // Keying on route_id would then never recolor it once the routes land (the id
       // never changed), stranding it gray; keying on the color re-icons it when these
-      // rows are applied again at the table's first load (shared.js's
-      // redrawAtFirstLoad). setIcon recreates the marker element
+      // rows are applied again at the table's landing (shared.js's
+      // redrawAtLanding). setIcon recreates the marker element
       // (DOM churn), so it is still skipped on a poll where neither input changed.
       const iconState = ferryBoatIconState(boat.status);
       const color = ferryColorFor(boat.route_id);

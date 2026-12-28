@@ -6513,7 +6513,7 @@ function reloadedRowFocus(focusedKey, oldEntries, newEntries, rowKeys) {
 // has taken a first answer, rulings 25 and 26's bookkeeping, and, while a swap commits, whether
 // that swap replaces a table (item 35). `load(g)` runs the loader again for a refetch; a loader
 // with none (AirTrain, which no live answer names) keeps its stamp and is never refetched. `redraw`,
-// where a loader has one, draws again the marks its first load finds on screen (ruling 88). `empty`,
+// where a loader has one, draws again the marks its landing finds on screen (ruling 88). `empty`,
 // `asking` and `wake` are for a table whose answer carried nothing, which goes on being asked for
 // (item 96).
 const staticTables = new Map();

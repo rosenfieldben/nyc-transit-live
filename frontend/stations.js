@@ -67,8 +67,8 @@ let panelAlertsAnnounced = null;
 // whether the panel's board was of another stamp. Means nothing while panelAlertsAnnounced is null.
 let panelAlertsUnder = null;
 // The board a swap has asked for and not yet had (item 106's eighth point), or null: an object of
-// that one fetch's own, set as the stations table lands and cleared as the fetch settles, however it
-// does. While it is there no render compares the station's alerts; see stationAlertSpeech.
+// that one fetch's own, set as the fetch starts and cleared as it settles, however it does. While it
+// is there no render compares the station's alerts; see stationAlertSpeech.
 let panelSwapBoard = null;
 
 /* ---------------- open, close, and where focus goes ---------------- */
@@ -504,10 +504,12 @@ function stationsReplaced(before, after) {
       // It asks its new URL now, as a background refresh: the last rows stay until the answer
       // lands, a failure or a 409 keeps them, and an unchanged board says nothing. THE STATION'S
       // ALERTS WAIT FOR IT (item 106's eighth point), from before this render: a sentence said
-      // here was written over by the whole board as it landed.
-      panelSwapBoard = same.arrivalsUrl && stationsPanelOpen() ? {} : null;
+      // here was written over by the whole board as it landed. THE ASK COMES FIRST (item 117),
+      // and is what sets the wait: a repaint that throws cannot leave one for a board that
+      // nothing asked for, which no poll would then have asked for either.
+      panelSwapBoard = null;
+      if (same.arrivalsUrl && stationsPanelOpen()) fetchPanelArrivals({ refresh: true, swap: true });
       renderStationDetail({ tick: true });
-      if (panelSwapBoard) fetchPanelArrivals({ refresh: true, swap: panelSwapBoard });
     } else {
       panelSwapBoard = null;
       panelStation = null;
@@ -598,11 +600,13 @@ function stopPanelArrivals() {
 // guard, it sits between the last await and the first write to shared state, and any
 // await added inside the try is covered by it automatically.
 //
-// `swap` is panelSwapBoard where this fetch is the one a stations table's landing started.
-async function fetchPanelArrivals({ refresh = false, swap = null } = {}) {
+// `swap` is true of the fetch that a stations table's landing starts, which the station's alerts wait
+// for (panelSwapBoard) from here until it settles.
+async function fetchPanelArrivals({ refresh = false, swap = false } = {}) {
   const entry = panelStation;
   if (!entry || !entry.arrivalsUrl) return;
   const seq = ++panelSeq;
+  const awaited = swap ? (panelSwapBoard = {}) : null;
   if (!refresh) stopPanelTick();
   let body;
   let failure = null;
@@ -630,7 +634,7 @@ async function fetchPanelArrivals({ refresh = false, swap = null } = {}) {
   }
   // The swap's board has settled: it landed, failed, was refused or ran out of time. The first
   // render from here compares the station's alerts, this one's own where it makes one.
-  if (swap && panelSwapBoard === swap) panelSwapBoard = null;
+  if (awaited && panelSwapBoard === awaited) panelSwapBoard = null;
   // THE GUARD. Superseded by another selection or a close: this response describes a
   // station the rider is no longer looking at, so it may not touch the panel at all.
   if (seq !== panelSeq) return;

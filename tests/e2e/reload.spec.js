@@ -3051,6 +3051,7 @@ for (const sys of ALERTED) {
       }
       expect(await page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(B);
       expect(await alertWords(page), "a region nobody can hear is not written").toEqual([]);
+      expect(await page.evaluate(() => panelTimer), "and no board was asked for, whose landing would start the panel's seconds").toBe(null);
       await page.evaluate(() => openStationsPanel({ focusSearch: false }));
       await settle(page);
       expect(await alertWords(page)).toEqual(["New service alert for this station."]);
@@ -3390,7 +3391,19 @@ for (const sys of ROUTE_EXCHANGES.filter((s) => ["PATH", "NJT"].includes(s.name)
   });
 }
 
-/* ---------------- item 116: a station picked before AlertFeed has answered ---------------- */
+/* ---------------- items 116 and 117: before AlertFeed has answered, and after a repaint that throws ---------------- */
+
+const REPAINT_THROWS_ONCE = () => {
+  const real = renderStationDetail;
+  let thrown = false;
+  window.renderStationDetail = (...args) => {
+    if (!thrown) {
+      thrown = window.__repaintThrew = true;
+      throw new Error("the panel's repaint failed");
+    }
+    return real(...args);
+  };
+};
 
 for (const sys of [...ALERTED, ...STOP_ONLY]) {
   /* The page, its first /api/alerts answer `first`: held until `answer` is released, a failure, or in before the station
@@ -3472,6 +3485,32 @@ for (const sys of [...ALERTED, ...STOP_ONLY]) {
     expect((await panel(page)).detail).toContain("closed at this station");
     await advance(page, 61_000);
     expect(await alertWords(page)).toEqual([]);
+  });
+}
+
+for (const sys of ALERTED) {
+  test(`R5p. ${sys.name}: item 117: a repaint that throws at a swap leaves nothing waiting: the panel's board is the new schedule's, and what came with it is said`, async ({ page }) => {
+    const { ctx, world } = await openForSwaps(page, sys, []);
+    await page.evaluate(REPAINT_THROWS_ONCE);
+    world.alerts = [stopAlert(sys, "arrives")];
+    world.stamp(B);
+    await page.evaluate(() => void loadAlerts());
+    await settle(page);
+    const asked = ctx.urls[sys.board].length;
+    await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: B });
+    await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(B);
+    await settle(page);
+    expect(await page.evaluate(() => window.__repaintThrew), "the repaint threw").toBe(true);
+    expect(await page.evaluate(() => panelSwapBoard), "no wait outlives its fetch").toBe(null);
+    await advance(page, POLL_MS);
+    const rows = await page.evaluate((archive) => panelBody.static_generations[archive], sys.archive);
+    expect(rows, "the board's rows are B's").toBe(B);
+    // The panel and the popup each, at the swap and at the poll after it.
+    expect(ctx.urls[sys.board].slice(asked).map((url) => new URL(url).search)).toEqual(Array(4).fill(`?g=${B}`));
+    expect((await panel(page)).detail).toContain("arrives at this station");
+    await advance(page, 61_000);
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+    expect(ctx.leaks).toEqual([]);
   });
 }
 

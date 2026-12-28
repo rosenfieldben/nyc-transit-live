@@ -93,6 +93,8 @@ class Loop:
 
         async def refresh(_app, _client, *, woken: bool = False) -> None:
             self.fetches += 1
+            if self.fetches > 500:
+                raise asyncio.CancelledError  # a loop that never sleeps: end it here
             self.woken.append(woken)
             self.flying += 1
             self.most = max(self.most, self.flying)
@@ -232,11 +234,11 @@ async def test_a_wake_adds_a_fetch_and_moves_no_scheduled_one(app, monkeypatch, 
     fetch."""
     minute = pollers.ALERT_POLL_INTERVAL_S
     async with Loop(monkeypatch, app) as loop:
-        for seconds in (15, 20, 5):
+        for seconds in (10, 15, 10):
             loop.now += seconds
             assign(app, "njt", rows_world)
             await settle()
-        assert loop.asked == [minute, minute - 15, minute - 35, minute - 40]
+        assert loop.asked == [minute, minute - 10, minute - 25, minute - 35]
         assert loop.woken == [False, True, True, True]
         loop.end_sleep()
         await settle()
@@ -248,51 +250,59 @@ async def test_a_wake_adds_a_fetch_and_moves_no_scheduled_one(app, monkeypatch, 
         assert (loop.woken[5:], loop.asked[5:]) == ([False], [minute])
 
 
-@pytest.mark.parametrize("short", [1, 7, 20], ids=["just short of it", "well short", "at the end"])
-async def test_a_wake_with_less_than_a_feeds_deadline_left_waits_for_the_scheduled_fetch(
+# What a wake must leave of the minute for a fetch to start (item 119).
+ENOUGH = feeds.alerts.ALERT_FEED_DEADLINE_S + pollers.ALERT_FETCH_MARGIN_S
+
+
+@pytest.mark.parametrize("left", [ENOUGH, ENOUGH - 1, 20, 7, 0])
+async def test_a_wake_with_too_little_of_the_minute_left_waits_for_the_scheduled_fetch(
     app,
     monkeypatch,
     rows_world,  # noqa: F811
-    short,
+    left,
 ):
-    """Item 111: a fetch can take ALERT_FEED_DEADLINE_S, so one woken with less of the minute left
-    could still be out as the minute ends, and would put the scheduled one off. It is not started:
-    the scheduled fetch answers the wake at its own second, and any other set by then. Mutant: a
-    wake there starts a fetch."""
-    minute, deadline = pollers.ALERT_POLL_INTERVAL_S, feeds.alerts.ALERT_FEED_DEADLINE_S
+    """Items 111 and 119: a fetch can take ALERT_FEED_DEADLINE_S and then what it takes to end, so
+    one woken with less than that and the margin left could still be out as the minute ends, and
+    would put the scheduled one off. It is not started: the scheduled fetch answers the wake at its
+    own second, and any other set by then. Mutants: a wake there starts a fetch; the margin taken
+    out."""
+    minute = pollers.ALERT_POLL_INTERVAL_S
     async with Loop(monkeypatch, app) as loop:
-        loop.now += minute - deadline + short
+        loop.now += minute - left
         assign(app, "njt", rows_world)
         await settle()
-        assert loop.woken == ([False] if short < deadline else [False, False])
-        if short < deadline:
-            assert loop.asked == [minute, deadline - short]
+        if left == ENOUGH:
+            assert loop.woken == [False, True], "just enough"
+        elif left:
+            assert (loop.woken, loop.asked) == ([False], [minute, left])
             assign(app, "njt", rows_world)
             await settle()
             assert loop.woken == [False], "nor does another start one"
+        if left:
             loop.end_sleep()
             await settle()
-        assert loop.woken == [False, False]
+        assert loop.woken[1:] == ([True, False] if left == ENOUGH else [False])
         assert loop.now == 1_000.0 + minute, "and at the second it was due"
         assert loop.asked[-1] == minute
         assert not app.state.alerts_wake.is_set()
 
 
 @pytest.mark.parametrize(
-    "left, starts",
-    [(45, True), (40, True), (39, False), (20, False)],
-    ids=["enough", "just enough", "not enough", "none"],
+    "left, takes, starts",
+    [(50, 20, True), (45, 20, True), (44, 20, False), (25, 20, False), (25, 25, False)],
+    ids=["enough", "just enough", "not enough", "the margin's worth", "none"],
 )
 async def test_a_wake_set_during_a_woken_fetch_is_measured_when_that_fetch_ends(
     app,
     monkeypatch,
     rows_world,  # noqa: F811
     left,
+    takes,
     starts,
 ):
-    """Item 111: a woken fetch that takes a feed's whole deadline, and an assignment while it is
-    out. What is left of the minute as it ends decides, and none starts beside it."""
-    minute, deadline = pollers.ALERT_POLL_INTERVAL_S, feeds.alerts.ALERT_FEED_DEADLINE_S
+    """Items 111 and 119: a woken fetch that takes a feed's whole deadline, and an assignment while
+    it is out. What is left of the minute as it ends decides, and none starts beside it."""
+    minute = pollers.ALERT_POLL_INTERVAL_S
     async with Loop(monkeypatch, app) as loop:
         loop.now += minute - left
         loop.held = True
@@ -300,25 +310,55 @@ async def test_a_wake_set_during_a_woken_fetch_is_measured_when_that_fetch_ends(
         await settle()
         assert (loop.woken, loop.flying) == ([False, True], 1)
         assign(app, "njt", rows_world)
-        loop.now += deadline
+        loop.now += takes
         await settle()
         assert (loop.fetches, loop.most) == (2, 1)
         loop.held = False
         loop.release.set()
         await settle()
-        if starts:
-            assert loop.woken == [False, True, True]
-            assert loop.asked == [minute, left - deadline]
-        elif left > deadline:
-            assert loop.woken == [False, True]
-            assert loop.asked == [minute, left - deadline]
-        if loop.now < 1_000.0 + minute:
+        if takes < left:
+            assert loop.woken == [False, True, *([True] if starts else [])]
+            assert loop.asked == [minute, left - takes]
             loop.end_sleep()
             await settle()
         assert loop.woken[-1] is False and loop.asked[-1] == minute
         assert loop.now == 1_000.0 + minute, "the scheduled one at its own second"
         assert loop.most == 1
         assert not app.state.alerts_wake.is_set()
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["one wake", "another during the fetch"])
+async def test_as_built_a_woken_fetch_that_outlasts_the_margin_is_followed_at_once_by_one(
+    app,
+    monkeypatch,
+    rows_world,  # noqa: F811
+    again,
+):
+    """Item 119's third point, as built: a fetch woken with just enough left that takes three
+    seconds more than its feeds' deadline and the margin. None is started beside it, one starts as
+    it ends, and that is a scheduled one, whatever else is set. So the schedule is three seconds
+    late, and by no more than what it outlasted the two by. Mutant: the one that follows taken for
+    woken."""
+    minute = pollers.ALERT_POLL_INTERVAL_S
+    async with Loop(monkeypatch, app) as loop:
+        loop.now += minute - ENOUGH
+        loop.held = True
+        assign(app, "njt", rows_world)
+        await settle()
+        loop.now += ENOUGH + 3
+        if again:
+            assign(app, "njt", rows_world)
+        await settle()
+        assert (loop.woken, loop.most) == ([False, True], 1)
+        loop.held = False
+        loop.release.set()
+        await settle()
+        assert loop.woken == [False, True, False]
+        assert loop.now == 1_000.0 + minute + 3
+        assert loop.asked == [minute, minute], "and the next is a minute after it"
+        assert not app.state.alerts_wake.is_set()
+        assert loop.most == 1
+    assert pollers.REFRESH_DEADLINE_S > ENOUGH
 
 
 @pytest.mark.parametrize("interval", [0.0, -1.0])
@@ -650,10 +690,10 @@ async def _an_hour_of_the_alerts_loop(
             elif what == "answered":
                 answer.set()
             elif what == "wake":
-                # A wake is a fetch then, where the loop sleeps and has a feed's deadline left of
-                # its minute; and otherwise none yet (item 111).
+                # A wake is a fetch then, where the loop sleeps and has enough left of its minute;
+                # and otherwise none yet (items 111 and 119).
                 due = asleep[0][0] if asleep else clock.now
-                starts = due - clock.now >= feeds.alerts.ALERT_FEED_DEADLINE_S
+                starts = due - clock.now >= ENOUGH
                 before = len(fetches)
                 static_refresh.assign_njt(main.app, generation, now=TU_NOW)
                 await settle(60)
@@ -703,7 +743,7 @@ async def test_a_woken_fetch_spends_no_mint_a_scheduled_one_would_not(
         woken = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=WAKES_AT)
     assert woken.mints == scheduled.mints
     assert woken.scheduled == scheduled.scheduled
-    # The cold start's four and the three swaps with a feed's deadline left of their minute.
+    # The cold start's four and the three swaps with enough left of their minute.
     assert [at for at, by_a_wake in woken.fetches if by_a_wake] == [8, 19, 26, 33, 601, 1801, 2400]
 
 
@@ -763,8 +803,8 @@ async def test_a_wake_at_1255_with_a_feed_out_for_17_s_costs_no_mint_and_no_trai
     """Item 111, the build's second stop: the token refused from 1265 and the issuer down until
     1275. A fetch woken at 1255 and out for one feed's 17 s held the scheduled one of 1260 to 1272,
     which met the refusal first and minted into the outage: getToken at 0, 1272 (503) and 1872, and
-    30 trains polls refused. Nothing had failed but the token. Mutant: a wake with less than a
-    feed's deadline left starts a fetch."""
+    30 trains polls refused. Nothing had failed but the token. Mutant: a wake with too little of the
+    minute left starts a fetch."""
     monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
     hour = {"refused_from": 1265, "issuer_down": (1265, 1275), "slow": {(1255, True): 17}}
     with monkeypatch.context() as patched:
@@ -775,7 +815,7 @@ async def test_a_wake_at_1255_with_a_feed_out_for_17_s_costs_no_mint_and_no_trai
 
 
 @pytest.mark.parametrize("trains_poll", [True, False], ids=["both polls", "alerts alone"])
-@pytest.mark.parametrize("takes", [0, 17, 20])
+@pytest.mark.parametrize("takes", [0, 17, 20, 23])
 async def test_no_second_a_wake_lands_on_and_no_length_of_its_fetch_changes_a_mint(
     rows_world,  # noqa: F811
     alerts_world,  # noqa: F811
@@ -783,12 +823,12 @@ async def test_no_second_a_wake_lands_on_and_no_length_of_its_fetch_changes_a_mi
     takes,
     trains_poll,
 ):
-    """Items 105 and 111, every second of a minute, the fetch a wake starts taking as long as it
-    can. The token is refused from 301 and the issuer down until 319, which is where a scheduled
-    fetch put off by a wake of that minute comes; with no wake the trains poll of 320 mints, or
-    without one the fetch of 360. 60 hours each, cut to their first eight minutes. Mutants: a wake
-    with less than a feed's deadline left starts a fetch; the minute started again by a woken
-    fetch."""
+    """Items 105, 111 and 119, every second of a minute, the fetch a wake starts taking as long as
+    it can: its feeds' whole deadline, and three seconds of the margin to end in. The token is
+    refused from 301 and the issuer down until 319, which is where a scheduled fetch put off by a
+    wake of that minute comes; with no wake the trains poll of 320 mints, or without one the fetch
+    of 360. 60 hours each, cut to their first eight minutes. Mutants: a wake with too little left
+    starts a fetch; the margin taken out; the minute started again by a woken fetch."""
     monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)
     hour = {"refused_from": 301, "issuer_down": (301, 319), "trains_poll": trains_poll}
     with monkeypatch.context() as patched:
@@ -803,7 +843,7 @@ async def test_no_second_a_wake_lands_on_and_no_length_of_its_fetch_changes_a_mi
         assert (woken.mints, woken.refused) == (still.mints, []), wake
         assert woken.scheduled == still.scheduled, wake
         by_a_wake += len(woken.fetches) - len(still.fetches)
-    assert by_a_wake == 41, "each with twenty seconds of its minute left, the wake at 280 the last"
+    assert by_a_wake == 36, "each with 25 s of its minute left, the wake at 275 the last"
 
 
 @pytest.mark.parametrize(

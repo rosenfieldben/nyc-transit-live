@@ -351,7 +351,8 @@ def wake_the_alerts(state: object, assigned: Iterable[str]) -> None:
     IT SETS A FLAG AND STARTS NOTHING: the poll's one loop reads it where it sleeps
     (pollers._poll_alerts), so no fetch runs beside another. NOR DOES IT MINT: the fetch it starts
     asks NJ Transit with a borrowed token or not at all, never through njt_auth.TokenCache.get
-    (item 105), and the scheduled fetches stay at their own seconds (item 111)."""
+    (item 105), and the scheduled fetches stay at their own seconds (item 111), unless the fetch
+    outlasts its feeds' deadline and the margin (item 119)."""
     wake = getattr(state, "alerts_wake", None)
     if wake is not None and not set(STAMPED_ALERT_ARCHIVES.values()).isdisjoint(assigned):
         wake.set()

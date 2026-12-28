@@ -88,6 +88,14 @@ ALERT_POLL_INTERVAL_S = env_seams.seconds("ALERT_POLL_INTERVAL_S", 60)
 # What the alerts loop measures the rest of its minute by after a wake (item 111): monotonic, so a
 # step of the wall clock moves no fetch. A name of its own, so a test drives it beside the sleep.
 _alerts_clock = time.monotonic
+# What a wake must leave of that minute beside ALERT_FEED_DEADLINE_S for a fetch to start (item
+# 119): what a fetch takes after its last feed has answered or been given up, which that deadline
+# does not bound. Measured on an eight-core Mac over loopback, the real fetch and its applying, past
+# the deadline: 0.02 s where all six feeds time out, 0.11 s where one does and the other five have
+# 2 MB each to decode, and 1 to 1.5 s more for each thread of Python busy beside it. The refresh
+# worker builds in one. A cold start can build in six, 7.8 s, and a fetch that outlasts the margin
+# there is _poll_alerts' to answer for.
+ALERT_FETCH_MARGIN_S = 5.0
 
 # THE INTERPRETER FLOOR IS 3.11, and C4 leans on it: asyncio.TaskGroup and
 # ExceptionGroup are 3.11 builtins, as is the asyncio.timeout below that R2 added.
@@ -1979,12 +1987,14 @@ async def _poll_alerts(app: FastAPI) -> None:
 
     A WAKE ADDS A FETCH AND MOVES NO SCHEDULED ONE (item 111). The minute runs from the end of the
     last scheduled fetch, and a woken one does not start it again: after one the loop sleeps what is
-    left of it. A wake starts a fetch only where ALERT_FEED_DEADLINE_S of the minute is left, which
-    is as long as a fetch can take, so it has ended before the minute is up; one that comes later
-    is answered by the scheduled fetch, at its own second. (Out for 17 s, one feed's wait, a fetch
-    woken five seconds before the minute's end put the scheduled one off by twelve, and into an
-    outage of the issuer's that it would have missed.) A fetch that starts because the minute is up
-    is a scheduled one, whatever else is set.
+    left of it. A wake starts a fetch only where ALERT_FEED_DEADLINE_S and ALERT_FETCH_MARGIN_S of
+    the minute are left, so a fetch that ends within the two has ended before the minute is up; a
+    wake that comes later is answered by the scheduled fetch, at its own second. (Out for 17 s, one
+    feed's wait, a fetch woken five seconds before the minute's end put the scheduled one off by
+    twelve, and into an outage of the issuer's that it would have missed.) One that outlasts both
+    can put the scheduled one off, by at most what it outlasts them by: 20 s and its own ending,
+    since REFRESH_DEADLINE_S bounds the wait and not what follows it. A fetch that starts because
+    the minute is up is a scheduled one, whatever else is set.
 
     A FETCH THE WAKE STARTS NEVER MINTS (item 105). It is told so, and asks NJ Transit with the
     token the pollers are being served or not at all: brought forward, a fetch that could mint can
@@ -2056,14 +2066,13 @@ async def _poll_alerts(app: FastAPI) -> None:
             else:
                 left = ALERT_POLL_INTERVAL_S
                 due = _alerts_clock() + left
-            if woken and left <= 0:
-                woken = False  # it ran past the minute, which no fetch should
-            else:
-                # Slept whatever the interval is: a cycle no wake touches always gives way here, one
-                # set to nothing or less included (the 2026-10-12 audit's A13).
-                woken = await _sleep_unless_woken(wake, left)
-            if woken and (left := due - _alerts_clock()) < alerts_feed.ALERT_FEED_DEADLINE_S:
-                # Too late in the minute for a fetch that is sure to end inside it.
+            # Slept whatever is left: a cycle no wake touches always gives way here, one whose
+            # interval is nothing or less included (the 2026-10-12 audit's A13).
+            woken = await _sleep_unless_woken(wake, left)
+            enough = alerts_feed.ALERT_FEED_DEADLINE_S + ALERT_FETCH_MARGIN_S
+            if woken and (left := due - _alerts_clock()) < enough:
+                # Too late in the minute for a fetch that is sure to end inside it, or past its end
+                # after one that outlasted the margin. The next is the schedule's.
                 woken = False
                 if left > 0:
                     await asyncio.sleep(left)

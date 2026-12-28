@@ -517,8 +517,8 @@ async def _njt_alerts_with_a_borrowed_token(url: str) -> bytes:
     read at call time as njt_post is.
 
     With no token to borrow, or a refused one, NJ Transit is left to the next scheduled fetch,
-    which a wake does not move (item 111): it, or a trains poll before it, meets the refusal and
-    mints."""
+    which a wake does not move (item 111) unless the fetch it starts outlasts its feeds' deadline
+    and the margin (item 119): it, or a trains poll before it, meets the refusal and mints."""
     borrowed = njt_auth.TOKEN_CACHE.borrow()
     if borrowed is None:
         raise _LeftToTheSchedule("no token to borrow")

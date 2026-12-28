@@ -344,6 +344,30 @@ async def test_a_minute_of_nothing_or_less_still_gives_way_once_a_cycle(app, mon
     assert 1 <= cycles <= 30, "one a turn of the event loop at the most"
 
 
+async def test_a_wake_of_another_event_loop_is_never_taken_for_one(app, monkeypatch):
+    """The app has one event loop, and a suite run as one process has many: a test that starts the
+    app leaves its wake on app.state, bound to a loop that has ended, and waiting on it raises at
+    once. A loop that took that for a wake never came to its whole sleep again, and
+    test_pollers_concurrency.py, after test_api.py, waited for one (CI's runs 917 and 918). Mutant:
+    a sleep that did not run out taken for a wake."""
+
+    def bound_elsewhere() -> asyncio.Event:
+        wake = asyncio.Event()
+
+        async def bind() -> None:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(wake.wait(), 0.001)
+
+        asyncio.run(bind())
+        return wake
+
+    app.state.alerts_wake = await asyncio.to_thread(bound_elsewhere)
+    async with Loop(monkeypatch, app) as loop:
+        await settle()
+        assert loop.fetches > 1 and not any(loop.woken)
+        assert set(loop.asked) == {pollers.ALERT_POLL_INTERVAL_S}, "each its whole sleep"
+
+
 def test_the_minute_is_measured_by_a_clock_that_no_step_of_the_wall_clock_moves():
     assert pollers._alerts_clock is time.monotonic
 

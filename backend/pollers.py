@@ -1499,7 +1499,9 @@ async def _sleep_unless_woken(wake: asyncio.Event | None, seconds: float) -> boo
     """One poll loop's sleep of `seconds`, or less where `wake` is set, before it or during it.
     The wake is taken with the sleep it ended, so one set ends one sleep, however many
     assignments set it while the loop was busy. True where the wake ended it and False where the
-    sleep ran out, the two together included: what follows is then due by the schedule."""
+    sleep ran out, the two together included: what follows is then due by the schedule. False too
+    of a wake that could not be waited on, one bound to another event loop, which ends the wait at
+    once and was never set."""
     if wake is None:
         await asyncio.sleep(seconds)
         return False
@@ -1510,7 +1512,7 @@ async def _sleep_unless_woken(wake: asyncio.Event | None, seconds: float) -> boo
     waker = asyncio.ensure_future(wake.wait())
     try:
         await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
-        return not sleeper.done()
+        return not sleeper.done() and wake.is_set()
     finally:
         sleeper.cancel()
         waker.cancel()

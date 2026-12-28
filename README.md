@@ -269,8 +269,8 @@ wording the popups use. On a screen 1100px or wider the panel is docked open;
 narrower, it opens over the map and starts closed. Selecting a station also pans
 the map and opens that station's popup, so a sighted rider and a screen-reader
 rider are looking at the same place. Arrivals refresh in the background, and the
-live region announces only when the trains themselves change, never on a
-countdown tick, so it does not talk over you.
+live region announces only when the trains themselves change, or a service alert comes to the station
+or clears, never a countdown, so it does not talk over you.
 
 **The map itself.** Every vehicle marker now carries a name, so a screen reader on a
 touch device announces "1 train, next stop Times Sq-42 St, Northbound" instead of an
@@ -1173,8 +1173,11 @@ response arrives, never once the poll's slower feeds have landed), so alerts fet
 a swap keep the stamp they were fetched under, through failed polls too, an undecodable
 response included, and are never joined to the new tables; a stamp that is not there (no
 response yet under a held publication) is left off. An assignment of an archive that alerts
-wait on, a first one or a replacement, ends the alerts poll's sleep, so `/api/alerts` names the
-new publication within one fetch of it and not up to a minute later. A board asked with a `g`
+wait on, a first one or a replacement, has the alerts poll fetch at once where
+that can end before its next scheduled fetch is due, and moves no scheduled one, so `/api/alerts` names
+the new publication ordinarily within a second or two of it, and where nothing fails within a minute.
+Such a fetch never mints: it asks NJ Transit with the token the trains poll is using, and where there is
+none, or it is refused, NJ Transit's name comes with the next scheduled fetch. A board asked with a `g`
 other than the stamp it is answered from answers **409** (`no-store`, that stamp in its header,
 a fixed sentence), never the departures of whichever station the id names now. A railroad
 board's `g` is its own system's stamp; it also takes both systems' joined by a hyphen, judged by
@@ -1187,7 +1190,8 @@ validator or a body cannot be made, the endpoint answers its body unstamped unde
 What an open tab does at a swap, of any of the six archives: when a live answer names a stamp
 its tables do not hold, the page refetches that system's two tables at the stamped URL, once each
 per stamp, builds the new stations, coordinates, lines and arrivals URLs, and swaps them in at
-once, saying nothing. An open board moves to the same station's new entry (matched by name
+once, saying nothing of the swap (at the station open in the panel, an alert that came or cleared with
+it is said once, after the station's new board has answered or failed). An open board moves to the same station's new entry (matched by name
 and system, never by id alone, since a renumbering hands ids to other stations), and one
 whose station is gone closes as the rider's own close does. The page joins nothing across two
 publications. For NJ Transit: while its stops table and a trains answer name different stamps,
@@ -1198,17 +1202,21 @@ different stamps, or `/api/alerts` names none while its tables name one, NJ Tran
 left off its stations. The banner is not a join and is unchanged; it carries the alerts that
 name no route and no stop. So after the server's cold start, NJ Transit's alerts stay off its
 stations until the server's first NJ Transit alerts response that arrives with the schedule
-loaded (normally its second alerts poll) and the page's next alerts poll after it, and longer
+loaded (normally that of the fetch the schedule's loading starts) and the page's next alerts poll after it, and longer
 while NJ Transit's alerts feed is failing; the banner carries NJ Transit's agency-wide alerts
 throughout. A station's own route ids (its tags, its chips and their names) join the routes
 table only while the stations table and the routes table name the same stamp, never under a
 board's or a train's: while one of the two has reloaded and the other has not, those lines are
-drawn as a route the table lacks is drawn.
+drawn as a route the table lacks is drawn (a chip on a search row already on screen keeps its colour
+where the routes table is the one that has landed).
 
 The other four systems follow the same rules, and one thing a rider can see comes with them. From
 a swap or a cold start until `/api/alerts` names the new publication and the page has read it, that
-system's stop and route alerts are off its stations, as NJ Transit's are above. That is at most the
-page's own minute where nothing else is failing, and longer in three cases. **A server that starts
+system's stop and route alerts are off its stations, as NJ Transit's are above. Where nothing else is
+failing that is ordinarily about the page's own minute, and at most that and something under another
+minute on the server before it, whose alerts fetch waits for its slowest feed, 20 s at the outside, and
+can have to wait for one already under way and then for the next scheduled one: never longer than NJ Transit's has been since Step 3. It is
+longer in three cases. **A server that starts
 with no copy of a system's schedule, as each deploy and Redeploy does, while its publisher is down**
 has no schedule to name: in a tab already open, that system's station alerts are off for the whole
 outage. **While a system's own train or boat feed fails after

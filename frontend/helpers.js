@@ -6160,7 +6160,11 @@ function bannerAnnouncement(prev, next) {
 // incident it exists for. The FIRST observation seeds silently, so selecting a
 // station that already has alerts renders them without an interruption; the arrivals
 // announcement names the station on selection and this rides alongside it.
-function stationAlertAnnouncement(prev, next) {
+//
+// `left` is what is still at the station once `next` is taken in, `next` itself but where a swap has
+// alerts there that `next` does not speak for (stationAlertNews, item 106's seventh point): "have
+// cleared" is said of the station only when nothing is.
+function stationAlertAnnouncement(prev, next, left = next) {
   if (next == null || prev == null) return null;
   const before = new Set(prev);
   const appeared = next.filter((key) => !before.has(key));
@@ -6172,9 +6176,55 @@ function stationAlertAnnouncement(prev, next) {
   const after = new Set(next);
   const cleared = prev.filter((key) => !after.has(key));
   if (!cleared.length) return null;
-  return next.length
+  return left.length
     ? "A service alert for this station has cleared."
     : "Service alerts for this station have cleared.";
+}
+
+// The identities of every alert AlertFeed carries for one system that names a stop or a route, whichever
+// station it is on. An agency-wide one is the banner's and reaches no station.
+function alertsCarried(index, system) {
+  const found = new Set();
+  for (const map of [index.byStop, index.byRoute]) {
+    for (const [key, alerts] of map) if (key.startsWith(`${system}|`)) for (const alert of alerts) found.add(alert);
+  }
+  return [...new Set(alertIdentities([...found]))];
+}
+
+// ITEM 106: THE STATION'S ALERT ANNOUNCER ACROSS A SWAP. A swap moves three stamps one at a time, the
+// stations table's, AlertFeed's and the board's, and each move can put an alert on a station or take it
+// off without the alert having changed. So what is news is asked of AlertFeed, and not of the screen,
+// for as long as a stamp has moved since the last comparison or the board is of another stamp than
+// AlertFeed's: an alert that has come to the station is new only if AlertFeed did not carry it then, and
+// one that has left it has cleared only if AlertFeed does not carry it now. WITH NO STAMP MOVING NOTHING
+// IS DIFFERENT: the set shown is compared with the set shown.
+//
+// `memo` is what the last comparison left, or null before the first, which seeds in silence. `now` is
+// { stamp, behind, shown, viaBoard, carried }: AlertFeed's stamp, which is the table's wherever this is
+// asked (Q24's gate); whether a board is on the panel under another; the identities shown; those of them
+// that the board's rows bring, the table's bringing them too or not; and those carried. Returns
+// { speech, memo }.
+//
+// WHILE THE BOARD IS BEHIND, `shown` lacks whatever reaches the station through its rows, which is
+// neither forgotten nor said to have cleared; and an alert that is new to AlertFeed but waits on the
+// board to be shown is kept out of `carried`, so that it is news when it is.
+function stationAlertNews(memo, now) {
+  if (!memo) return { speech: null, memo: now };
+  if (memo.stamp === now.stamp && !memo.behind && !now.behind) {
+    return { speech: stationAlertAnnouncement(memo.shown, now.shown), memo: now };
+  }
+  const [was, knew, through] = [memo.shown, memo.carried, memo.viaBoard].map((keys) => new Set(keys));
+  const [shown, carries] = [new Set(now.shown), new Set(now.carried)];
+  const news = now.shown.filter((key) => !was.has(key) && !knew.has(key));
+  const uncleared = memo.shown.filter((key) => shown.has(key) || carries.has(key));
+  const held = now.behind ? uncleared.filter((key) => through.has(key)) : [];
+  // WHAT IS SPOKEN IS TRUE OF THE PANEL: a standing alert that the swap brought is news to nobody and is
+  // on the screen, so "have cleared" would be false beside it, as it would of one the board still holds.
+  const left = [...new Set([...now.shown, ...held])].sort();
+  const speech = stationAlertAnnouncement(memo.shown, [...uncleared, ...news], left);
+  if (!now.behind) return { speech, memo: now };
+  const carried = [...new Set([...memo.carried, ...left])].filter((key) => carries.has(key));
+  return { speech, memo: { stamp: now.stamp, behind: true, shown: left, viaBoard: held, carried } };
 }
 
 /* ---------------- A2: motion ---------------- */
@@ -6803,7 +6853,7 @@ if (typeof module !== "undefined" && module.exports) {
     joinName, subwayTrainName, railroadTrainName, pathTrainName, ferryBoatName,
     busName, compassPoint, airtrainStationName, COMPASS_POINTS, railroadSystemLabel,
     degradedIdentities, neverDecoded, describeIdentity, sentenceList, statusAnnouncement,
-    alertIdentities, bannerAnnouncement, shownAlerts,
+    alertIdentities, bannerAnnouncement, shownAlerts, alertsCarried, stationAlertNews,
     // F11: the station alert join, shared by the map popup and the station panel.
     stationArrivalsRows, stationAlertRouteIds, stationAlerts, stationAlertSystem,
     alertSourceNote, stationAlertAnnouncement,

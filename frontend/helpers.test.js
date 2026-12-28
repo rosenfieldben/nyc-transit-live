@@ -53,6 +53,8 @@ const {
   arrivalSentence,
   ANNOUNCE_LEAD_SHIFT_S,
   announcementWorthy,
+  alertsCarried,
+  stationAlertNews,
   trainLatLng,
   polylineCumLengths,
   pointAtArcLength,
@@ -2842,6 +2844,77 @@ test("Step 4c: RULING 89: the announcer tells rows apart by what it says of them
   assert.equal(announcementWorthy(spoken, board({ ...renumbered, namesOut: true, at: 240 + ANNOUNCE_LEAD_SHIFT_S + 1 })), true, "a longer wait");
   // A route the schedule names nothing for is said by its id, so its id is what is said.
   assert.equal(announcementWorthy(board({ names: {} }), board({ names: {}, id: "19", stamp: B })), true);
+});
+
+test("Step 4c: ITEM 106: across a moved stamp, and while the board is behind, an alert is news by what AlertFeed carries and not by what is shown", () => {
+  const NEW = "New service alert for this station.";
+  const [A, B] = ["a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2"];
+  const at = (stamp, shown, carried = shown, behind = false) => ({ stamp, behind, shown, viaBoard: [], carried });
+  // The same, the board's rows having brought all of `shown`, whether or not its table does too.
+  const via = (stamp, shown, carried = shown) => ({ ...at(stamp, shown, carried), viaBoard: shown });
+  // Each step's words, from a first look that seeds in silence.
+  const say = (...steps) => {
+    let memo = null;
+    return steps.map((step) => {
+      const told = stationAlertNews(memo, step);
+      memo = told.memo;
+      return told.speech;
+    }).slice(1);
+  };
+  assert.deepEqual(say(at(A, ["x"]), at(B, ["x", "y"])), [NEW], "one that came with the swap");
+  assert.deepEqual(say(at(A, [], ["x"]), at(B, ["x"])), [null], "one the feed carried already, brought by the new tables");
+  assert.deepEqual(say(at(A, ["x"]), at(B, [], ["x"])), [null], "one the feed carries still, taken off by them");
+  assert.deepEqual(say(at(A, ["x"]), at(B, [])), ["Service alerts for this station have cleared."]);
+  // NO STAMP MOVING: what is shown decides, as it always has.
+  assert.deepEqual(say(at(A, [], ["x"]), at(A, ["x"]), at(A, [], ["x"])), [NEW, "Service alerts for this station have cleared."]);
+  // THE BOARD BEHIND: x reaches the station through its rows, so it leaves with the swap and comes back with the board.
+  assert.deepEqual(say(via(A, ["x"]), at(B, [], ["x"], true), at(B, ["x"])), [null, null]);
+  assert.deepEqual(say(via(A, ["x", "z"]), at(B, [], ["x"], true), at(B, ["x"])), ["A service alert for this station has cleared.", null], "x stands, so not all of them");
+  assert.deepEqual(say(via(A, ["x"]), at(B, [], [], true), at(B, [])), ["Service alerts for this station have cleared.", null], "x gone from the feed meanwhile");
+  // An alert that is new and waits on the board to be shown is said when it is.
+  assert.deepEqual(say(at(A, []), at(B, [], ["y"], true), at(B, [], ["y"], true), at(B, ["y"])), [null, null, NEW]);
+  // And a long wait behind: one comes, goes, and comes again.
+  assert.deepEqual(
+    say(at(A, []), at(B, ["y"], ["y"], true), at(B, ["y"], ["y"], true), at(B, [], [], true), at(B, ["y"], ["y"], true), at(B, ["y"])),
+    [NEW, null, "Service alerts for this station have cleared.", NEW, null],
+  );
+  // One brought by the new tables while the board is behind is said nothing of, and its clearing is told.
+  assert.deepEqual(say(at(A, [], ["x"]), at(B, ["x"], ["x"], true), at(B, [], [], true)), [null, "Service alerts for this station have cleared."]);
+  // WHAT IS SPOKEN IS TRUE OF THE PANEL (point 7): with one standing alert brought as another leaves the feed, not all have
+  // cleared, board behind or not; with nothing left shown, all have.
+  const ONE = "A service alert for this station has cleared.";
+  const ALL = "Service alerts for this station have cleared.";
+  assert.deepEqual(say(at(A, ["x"], ["x", "z"]), at(B, ["z"])), [ONE]);
+  assert.deepEqual(say(at(A, ["x"], ["x", "z"]), at(B, ["z"], ["z"], true), at(B, ["z"])), [ONE, null]);
+  assert.deepEqual(say(via(A, ["x"], ["x", "z"]), at(A, [], ["x", "z"], true), at(B, ["z"])), [null, ONE], "brought by the board's own rows");
+  assert.deepEqual(say(at(A, ["x", "z"]), at(B, [], ["z"])), [ALL], "the standing one taken off with it");
+  assert.deepEqual(say(at(A, ["x"], ["x", "z"]), at(B, ["y", "z"])), [NEW], "and a new one is counted alone");
+  // By which half an alert reached the station decides whether a board that is behind can still hold it: one its table
+  // alone had brought, and the next table does not, is off the panel and no board's to bring back.
+  assert.deepEqual(say(at(A, ["x", "z"]), at(B, [], ["z"], true), at(B, [], ["z"])), [ALL, null]);
+  assert.deepEqual(say(via(A, ["x", "z"]), at(B, [], ["z"], true), at(B, [], ["z"])), [ONE, null]);
+  assert.deepEqual(say(at(A, ["z"]), at(B, [], ["z"], true), at(B, [], [], true)), [null, null], "and its leaving the feed then is no news here");
+  assert.deepEqual(say(via(A, ["z"]), at(B, [], ["z"], true), at(B, [], [], true)), [null, ALL]);
+  // Behind for two comparisons and longer, what the board brought is held for as long: until AlertFeed drops it, and through
+  // another swap whose table no longer brings it too.
+  assert.deepEqual(say(via(A, ["z"]), at(B, [], ["z"], true), at(B, [], ["z"], true), at(B, [], [], true)), [null, null, ALL]);
+  const [twice, C] = [{ ...at(B, ["b", "z"], ["b", "z"], true), viaBoard: [] }, "c3c3c3c3c3c3c3c3"];
+  assert.deepEqual(say(via(A, ["b", "z"]), twice, at(C, [], ["b"], true), at(C, ["b"])), [null, ONE, null]);
+  // PICKED WHILE THE STAMPS DIFFER: nothing shown, and what AlertFeed carries noted as a board behind would leave it.
+  const apart = (stamp, carried) => at(stamp, [], carried, true);
+  assert.deepEqual(say(apart(A, ["x"]), at(B, ["x", "y"])), [NEW], "one alert is new to the feed and the other stood");
+  assert.deepEqual(say(apart(B, ["x"]), at(B, ["x"])), [null], "AlertFeed ahead of the table, which then lands");
+  // With a board of the feed's own stamp there is nothing left to hold: one that only the old board brought is off the panel.
+  assert.deepEqual(say(via(A, ["x", "z"]), at(B, [], ["z"])), [ALL]);
+  // A board that lands before its table does is of another stamp too: nothing is forgotten, and nothing said of it.
+  assert.deepEqual(say(via(A, ["x"]), at(A, [], ["x"], true), at(B, ["x"])), [null, null]);
+  // AS BUILT, a known gap: while the board stays behind, which past its own fetch needs its endpoint to fail, a standing alert
+  // that comes to name the station is shown and not said.
+  assert.deepEqual(say(at(A, [], ["x"]), at(B, [], ["x"], true), at(B, ["x"], ["x"], true)), [null, null]);
+  // What the feed carries for a system, each once, whichever stop or route it names, and an agency-wide one not at all.
+  const alert = (id, fields) => ({ id, system: "njt", header: id, stops: [], routes: [], ...fields });
+  const index = indexAlerts([alert("two", { stops: ["1", "2"], routes: ["9"] }), alert("route", { routes: ["9"] }), alert("all"), { ...alert("other", { stops: ["1"] }), system: "ferry" }]);
+  assert.deepEqual(alertsCarried(index, "njt").map((key) => key.split("|")[1]).sort(), ["route", "two"]);
 });
 
 test("Step 4c: item 38: a board is folded into AlertFeed's alerts only where both name one stamp, or neither names one", () => {

@@ -2882,3 +2882,460 @@ test("R4o. AS BUILT (a known gap, item 104): a page behind on one railroad, the 
   await settle(page);
   expect(await popupText(page)).not.toMatch(LOADING);
 });
+
+/* ---------------- item 106: what the panel's alert announcer says of a swap ---------------- */
+
+const ALERTED = [
+  { name: "subway", system: "subway", archive: "subway", key: "subway|127", stops: "subwayStops", routes: "subwayRoutes", board: "subwayArrivals", viaBoard: "7", standingRoute: "1",
+    body: () => fx.subwayArrivals(), withRoute: (body, id) => ({ ...body, directions: { ...body.directions, Southbound: [{ ...body.directions.Southbound[0], route_id: id }] } }) },
+  { name: "NJT", system: "njt", archive: "njt", key: "NJT|109", stops: "njtStops", routes: "njtRoutes", board: "njtArrivals", viaBoard: "17", standingRoute: "9",
+    body: () => fx.njtArrivals(), withRoute: (body, id) => ({ ...body, arrivals: [...body.arrivals, { ...body.arrivals[0], route_id: id, train_num: "1717" }] }) },
+];
+const STOP_ONLY = [
+  { name: "LIRR", system: "LIRR", archive: "railroad_LIRR", key: "LIRR|12", routes: "railroadRoutes", board: "railroadArrivals", body: () => fx.railroadArrivalsLirr() },
+  { name: "Metro-North", system: "MNR", archive: "railroad_MNR", key: "MNR|1", routes: "railroadRoutes", board: "railroadArrivals", body: () => fx.railroadArrivals() },
+  { name: "ferry", system: "ferry", archive: "ferry", key: "ferry|18", routes: "ferryRoutes", board: "ferryArrivals", body: () => fx.ferryArrivals() },
+];
+const stopAlert = (sys, id) => alertOf({ id, system: sys.system, header: `${id} at this station`, stops: [sys.key.split("|")[1]] });
+const D = "d4d4d4d4d4d4d4d4";
+const alertWords = async (page) => (await regionTexts(page))["stations-announce"].flatMap((text) => text.match(/[^.]*service alerts? [^.]*\./gi) ?? []).map((s) => s.trim());
+
+/* One station in the panel, and a swap of its system whose three answers land in the order a test asks for: the
+   stations and routes tables together (`table`), AlertFeed's (`feed`) and the open station's board (`board`), which is
+   asked for as its table lands and is held until its turn. `refused` ends that one ask with a 409, and `failed` with a
+   503, so that the board on the panel is the replaced schedule's until `board` asks again, as the next poll would. */
+async function openForSwaps(page, sys, standing) {
+  const world = { alerts: standing, board: sys.body, gate: null };
+  const ctx = await boot(page, { alerts: () => world.alerts });
+  for (const archive of Object.values(ALERT_ARCHIVES)) ctx.alertStamps[archive] = A;
+  ctx.overrides[sys.board] = async (route) => {
+    const gate = world.gate;
+    if (gate) await gate.held;
+    if (gate && gate.status === "abort") return route.abort();
+    if (gate && gate.status) return json(route, { detail: "not this one" }, gate.status, { "X-Static-Generations": `${sys.archive}=${ctx.rows[sys.archive]}` });
+    return json(route, { ...world.board(), static_generations: { [sys.archive]: ctx.rows[sys.archive] } });
+  };
+  await page.evaluate((key) => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation(key);
+  }, sys.key);
+  await advance(page, 61_000); // an alerts poll that names A, and a render that takes it in
+  await watchRegions(page);
+  world.ctx = ctx;
+  world.stamp = (stamp) => [ctx.stamps, ctx.rows, ctx.alertStamps].forEach((named) => (named[sys.archive] = stamp));
+  const render = () => page.evaluate(() => renderStationDetail({ tick: true }));
+  const turnedAway = async (status) => {
+    world.gate.status = status;
+    world.gate.release();
+    world.gate = null;
+    await settle(page);
+    expect(await page.evaluate((archive) => panelBody.static_generations[archive], sys.archive), "the board is behind").not.toBe(ctx.rows[sys.archive]);
+  };
+  world.swap = async (stamp, order, { alerts = world.alerts, between = async () => {} } = {}) => {
+    const moves = {
+      table: async () => {
+        ctx.stamps[sys.archive] = stamp;
+        ctx.rows[sys.archive] = stamp;
+        world.gate = latch();
+        await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+        await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.routes, sys.archive])).toBe(stamp);
+        await settleHolding(page, { fetches: 2 }); // the board, held: the panel's, and the popup's the selection opened
+      },
+      feed: async () => {
+        world.alerts = alerts;
+        ctx.alertStamps[sys.archive] = stamp;
+        await page.evaluate(() => void loadAlerts());
+        await settleHolding(page, { fetches: world.gate ? 2 : 0 });
+      },
+      board: async () => {
+        if (world.gate) world.gate.release();
+        else await page.evaluate(() => refreshPanelArrivals());
+        world.gate = null;
+        await settle(page);
+      },
+      refused: () => turnedAway(409),
+      failed: () => turnedAway(503),
+    };
+    for (const step of order) {
+      await moves[step]();
+      await render();
+      await between(step);
+    }
+  };
+  return { ctx, world };
+}
+
+const LANDINGS = [["table", "board", "feed"], ["table", "feed", "board"], ["feed", "table", "board"]];
+// And with the board that the table's landing asks for not given, so that the alerts are compared while it is behind.
+const BEHIND = [["table", "feed", "refused", "board"], ["feed", "table", "failed", "board"]];
+for (const sys of ALERTED) {
+  for (const order of [...LANDINGS, ...BEHIND]) {
+    test(`R5a. ${sys.name}, ${order.join(" then ")}: item 106: across a swap an alert new to the feed is spoken once, a standing one never, and one that has left is cleared once`, async ({ page }) => {
+      // `standing` is on the station for its stop, and `through` through a route only its board's rows carry, so it
+      // leaves the station while the board is behind and comes back with it, unchanged.
+      const standing = stopAlert(sys, "standing");
+      const through = alertOf({ id: "through", system: sys.system, header: "through the board", routes: [sys.viaBoard] });
+      const arrives = stopAlert(sys, "arrives");
+      const { ctx, world } = await openForSwaps(page, sys, [standing]);
+      world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+      world.alerts = [standing, through];
+      await advance(page, 61_000);
+      expect((await panel(page)).detail).toContain("through the board");
+      expect(await alertWords(page), "and it was said when it came").toEqual(["New service alert for this station."]);
+      const since = async () => (await alertWords(page)).slice(1);
+
+      await world.swap(B, order, { alerts: [standing, through, arrives] });
+      expect((await panel(page)).detail).toContain("arrives at this station");
+      expect(await since(), "the one that came with the swap").toEqual(["New service alert for this station."]);
+      await advance(page, 61_000);
+      expect((await since()).length, "and once").toBe(1);
+
+      await world.swap(C, order);
+      await advance(page, 61_000);
+      expect((await panel(page)).detail).toContain("through the board");
+      expect((await since()).slice(1), "a swap that changes no alert").toEqual([]);
+
+      await world.swap(D, order, { alerts: [standing, through] });
+      await advance(page, 61_000);
+      expect((await panel(page)).detail).not.toContain("arrives at this station");
+      expect((await since()).slice(1), "the one that left, the others standing").toEqual(["A service alert for this station has cleared."]);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+}
+
+for (const sys of STOP_ONLY) {
+  test(`R5b. ${sys.name}: item 106: an alert AlertFeed brings before the swap's stations land is spoken once they have`, async ({ page }) => {
+    const { world } = await openForSwaps(page, sys, []);
+    await world.swap(B, ["feed", "table", "board"], { alerts: [stopAlert(sys, "arrives")] });
+    expect((await panel(page)).detail).toContain("arrives at this station");
+    await advance(page, 61_000);
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+  });
+}
+
+for (const sys of ALERTED) {
+  test(`R5c. ${sys.name}: item 106: with no stamp moving, a board row that brings a standing alert to the station is news, and so is its leaving`, async ({ page }) => {
+    const through = alertOf({ id: "through", system: sys.system, header: "through the board", routes: [sys.viaBoard] });
+    const { world } = await openForSwaps(page, sys, [through]);
+    expect((await panel(page)).detail).not.toContain("through the board");
+    world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+    await advance(page, POLL_MS);
+    expect((await panel(page)).detail).toContain("through the board");
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+    world.board = sys.body;
+    await advance(page, POLL_MS);
+    expect(await alertWords(page)).toEqual(["New service alert for this station.", "Service alerts for this station have cleared."]);
+  });
+
+  for (const first of ["AlertFeed", "the stations table"]) {
+    test(`R5d. ${sys.name}, ${first} first: item 106: an alert that comes with a swap while the panel is closed is spoken when it is opened`, async ({ page }) => {
+      const { ctx, world } = await openForSwaps(page, sys, []);
+      await page.evaluate(() => closeStationsPanel());
+      // A closed panel asks for no board, so its table and AlertFeed are all that land. With AlertFeed first the
+      // landing table renders the closed panel with the alert on it (stationsReplaced), and that render uses up nothing.
+      world.alerts = [stopAlert(sys, "arrives")];
+      world.stamp(B);
+      if (first === "AlertFeed") {
+        await page.evaluate(() => void loadAlerts());
+        await settle(page);
+        expect(await page.evaluate((name) => alertStamps[name], sys.archive), "AlertFeed is ahead").toBe(B);
+        expect(await page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(A);
+        await advance(page, POLL_MS);
+        expect((await panel(page)).detail, "drawn while closed").toContain("arrives at this station");
+      } else {
+        await advance(page, 61_000);
+      }
+      expect(await page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(B);
+      expect(await alertWords(page), "a region nobody can hear is not written").toEqual([]);
+      await page.evaluate(() => openStationsPanel({ focusSearch: false }));
+      await settle(page);
+      expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+      await advance(page, 61_000);
+      expect((await alertWords(page)).length, "once").toBe(1);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+
+  for (const order of [...LANDINGS, ...BEHIND]) {
+    test(`R5g. ${sys.name}, ${order.join(" then ")}: item 106: a standing alert the new table brings or takes says nothing, and a clearance beside it is true of the panel`, async ({ page }) => {
+      // An alert on a route the station is not on, standing throughout. The new schedule puts the station on the route.
+      const NEW = "New service alert for this station.";
+      const elsewhere = alertOf({ id: "elsewhere", system: sys.system, header: "standing elsewhere", routes: [sys.viaBoard] });
+      const { ctx, world } = await openForSwaps(page, sys, [elsewhere]);
+      const onTheRoute = (on) => {
+        ctx.tables[sys.stops] = () => fx[sys.stops]().map((s) => (on && s.id === sys.key.split("|")[1] ? { ...s, routes: [...s.routes, sys.viaBoard] } : s));
+      };
+      const shown = async () => (await panel(page)).detail.includes("standing elsewhere");
+      let heard = 0;
+      const since = async () => {
+        const words = await alertWords(page);
+        return words.slice(heard, (heard = words.length));
+      };
+      expect(await shown()).toBe(false);
+      onTheRoute(true);
+      await world.swap(B, order);
+      expect(await shown(), "the new table brought it").toBe(true);
+      expect(await since()).toEqual([]);
+      onTheRoute(false);
+      await world.swap(C, order);
+      expect(await shown(), "and the next took it").toBe(false);
+      expect(await since()).toEqual([]);
+
+      // Point 7. One alert leaves AlertFeed with a swap that brings the standing one: that is not all of them.
+      world.alerts = [elsewhere, stopAlert(sys, "leaves")];
+      await advance(page, 61_000);
+      expect(await since()).toEqual([NEW]);
+      onTheRoute(true);
+      await world.swap(D, order, { alerts: [elsewhere] });
+      expect(await shown()).toBe(true);
+      expect(await since()).toEqual(["A service alert for this station has cleared."]);
+      // And with a swap that takes the standing one too, nothing is left on the panel.
+      world.alerts = [elsewhere, stopAlert(sys, "leaves as well")];
+      await advance(page, 61_000);
+      expect(await since()).toEqual([NEW]);
+      onTheRoute(false);
+      await world.swap("e5e5e5e5e5e5e5e5", order, { alerts: [elsewhere] });
+      expect(await shown()).toBe(false);
+      expect(await since()).toEqual(["Service alerts for this station have cleared."]);
+      await advance(page, 61_000);
+      expect(await since()).toEqual([]);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+}
+
+for (const sys of ALERTED) {
+  for (const outcome of ["lands", "lands with news of its own", "fails", "is refused", "breaks off"]) {
+    test(`R5h. ${sys.name}, the board ${outcome}: item 106: what a swap brought or took is said once the board it asked for has settled, and is not written over`, async ({ page }) => {
+      const arrives = stopAlert(sys, "arrives");
+      const { ctx, world } = await openForSwaps(page, sys, []);
+      const region = () => page.locator("#stations-announce").textContent();
+      const written = async () => (await regionTexts(page))["stations-announce"].filter(Boolean);
+      // A fetch that breaks off rejects, as one does that has run into its deadline (FETCH_DEADLINE_MS).
+      const status = { fails: 503, "is refused": 409, "breaks off": "abort" }[outcome];
+      const news = outcome === "lands with news of its own";
+      const name = await page.evaluate((key) => stationRegistry.find((entry) => entry.key === key).name, sys.key);
+      let extra = false;
+      // One swap, AlertFeed's answer first and the table after it, the board held for three of the panel's repaints.
+      const swap = async (stamp, alerts, sentence) => {
+        const before = (await written()).length;
+        const since = async () => (await written()).slice(before);
+        world.alerts = alerts;
+        ctx.alertStamps[sys.archive] = stamp;
+        await page.evaluate(() => void loadAlerts());
+        await settle(page);
+        expect(await since(), "the stamps differ").toEqual([]);
+        world.gate = latch();
+        world.gate.status = status;
+        if (news) {
+          extra = !extra;
+          const [row, body] = [extra ? sys.viaBoard : sys.standingRoute, sys.body];
+          world.board = () => sys.withRoute(body(), row);
+        }
+        ctx.stamps[sys.archive] = stamp;
+        ctx.rows[sys.archive] = stamp;
+        await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+        await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(stamp);
+        await settleHolding(page, { fetches: 2 });
+        for (let second = 0; second < 3; second++) await page.evaluate(() => renderStationDetail({ tick: true })); // the panel's own
+        expect((await panel(page)).detail.includes("arrives at this station"), "drawn at once").toBe(alerts.length > 0);
+        expect(await since(), "and not yet said").toEqual([]);
+        world.gate.release();
+        world.gate = null;
+        await settle(page);
+        // A refusal draws nothing, so the panel's own second says it.
+        if (outcome === "is refused") await advance(page, 1_000);
+        const texts = await since();
+        expect(texts.length, "one write").toBe(1);
+        if (news) expect(texts[0].startsWith(`${sentence} ${name}`), `the alert first and the board after it: ${texts[0].slice(0, 90)}`).toBe(true);
+        else expect(texts[0]).toBe(sentence);
+        expect(await region(), "and it is what the region holds").toBe(texts[0]);
+        await advance(page, 1_000);
+        expect((await since()).length, "once").toBe(1);
+      };
+      await swap(B, [arrives], "New service alert for this station.");
+      await advance(page, 2 * POLL_MS); // the board is owed again after an alert, on its own cadence, as ever
+      await swap(C, [], "Service alerts for this station have cleared.");
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+
+  test(`R5l. ${sys.name}: item 106: an alert the station's table and its board both brought is not counted cleared while the board is behind`, async ({ page }) => {
+    const both = alertOf({ id: "both", system: sys.system, header: "on both halves", routes: [sys.viaBoard] });
+    const { ctx, world } = await openForSwaps(page, sys, []);
+    const onTheRoute = (on) => {
+      ctx.tables[sys.stops] = () => fx[sys.stops]().map((s) => (on && s.id === sys.key.split("|")[1] ? { ...s, routes: [...s.routes, sys.viaBoard] } : s));
+    };
+    world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+    onTheRoute(true);
+    await world.swap(B, LANDINGS[0], { alerts: [both, stopAlert(sys, "leaves")] });
+    expect(await alertWords(page)).toEqual(["2 new service alerts for this station."]);
+    // The next schedule's table leaves the route out and its board does not. The board is refused once, and the other
+    // alert is gone.
+    onTheRoute(false);
+    await world.swap(C, ["feed", "table", "refused"], { alerts: [both] });
+    expect((await panel(page)).detail).not.toContain("on both halves");
+    expect((await alertWords(page)).slice(1), "not all of them").toEqual(["A service alert for this station has cleared."]);
+    await page.evaluate(() => refreshPanelArrivals());
+    await settle(page);
+    expect((await panel(page)).detail, "back with the board").toContain("on both halves");
+    await advance(page, 1_000);
+    expect((await alertWords(page)).length, "unsaid, since it had not cleared").toBe(2);
+  });
+
+  test(`R5m. ${sys.name}: item 106: what waits for a swap's board waits for that one, and nothing else is held to it`, async ({ page }) => {
+    const NEW = "New service alert for this station.";
+    const { ctx, world } = await openForSwaps(page, sys, []);
+    const tick = () => page.evaluate(() => renderStationDetail({ tick: true }));
+    let said = 0;
+    const since = async () => {
+      const words = await alertWords(page);
+      return words.slice(said, (said = words.length));
+    };
+    const land = async (stamp, alerts, out) => {
+      world.alerts = alerts;
+      world.stamp(stamp);
+      await page.evaluate(() => void loadAlerts());
+      await settleHolding(page, { fetches: out });
+      const gate = (world.gate = latch());
+      await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+      await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(stamp);
+      await settleHolding(page, { fetches: out + 2 });
+      return gate;
+    };
+    // The same poll's refresh finds the swap's ask out, and makes none of its own to take its place: the page has the two
+    // held fetches out, the panel's and the popup's, and a third would keep this wait from ending. (Not the route handler's
+    // count, which would itself have to be waited for: item 109.)
+    const first = await land(B, [stopAlert(sys, "one")], 0);
+    await page.evaluate(() => refreshPanelArrivals());
+    await settleHolding(page, { fetches: 2 });
+    await tick();
+    expect(await since()).toEqual([]);
+
+    // A second swap lands with the first one's board still out. The first board's end is not the second's.
+    const second = await land(C, [stopAlert(sys, "one"), stopAlert(sys, "two")], 2);
+    first.release();
+    await settleHolding(page, { fetches: 2 });
+    await tick();
+    expect(await since(), "the second swap's board is out").toEqual([]);
+    second.release();
+    world.gate = null;
+    await settle(page);
+    expect(await since(), "both, in the write its board makes").toEqual(["2 new service alerts for this station."]);
+
+    // Closed and opened again with the board out, the panel compares at once.
+    const third = await land(D, [stopAlert(sys, "one"), stopAlert(sys, "two"), stopAlert(sys, "three")], 0);
+    await page.evaluate(() => {
+      closeStationsPanel();
+      openStationsPanel({ focusSearch: false });
+    });
+    expect(await since()).toEqual([NEW]);
+    third.release();
+    world.gate = null;
+    await settle(page);
+
+    // And another station picked with the board out is not held to it: an alert on it is said as it comes.
+    await advance(page, 1_000);
+    await since();
+    const fourth = await land("e5e5e5e5e5e5e5e5", world.alerts, 0);
+    const other = await page.evaluate(([key, system]) => stationRegistry.find((entry) => entry.key !== key && stationAlertSystem(entry) === system).key, [sys.key, sys.system]);
+    await page.evaluate((key) => selectStation(key), other);
+    world.alerts = [...world.alerts, alertOf({ id: "elsewhere", system: sys.system, header: "at the other", stops: [other.split("|")[1]] })];
+    await page.evaluate(() => void loadAlerts());
+    await expect.poll(async () => (await tick(), (await panel(page)).detail)).toContain("at the other");
+    expect(await since()).toEqual([NEW]);
+    fourth.release();
+    world.gate = null;
+    await settle(page);
+    expect(ctx.leaks).toEqual([]);
+  });
+
+  test(`R5i. ${sys.name}: AS BUILT (item 114, a known gap, main's too): a sentence said on a tick is written over by a board refresh that lands just after it`, async ({ page }) => {
+    // No swap. An alerts poll brings an alert while a board refresh is out; a second of the panel's says it, and the
+    // refresh lands. The board is owed again after an alert, so its whole text takes the sentence's place.
+    const { world } = await openForSwaps(page, sys, []);
+    world.gate = latch();
+    await page.evaluate(() => refreshPanelArrivals());
+    await settleHolding(page, { fetches: 1 });
+    world.alerts = [stopAlert(sys, "arrives")];
+    await page.evaluate(() => void loadAlerts());
+    await settleHolding(page, { fetches: 1 });
+    await page.evaluate(() => renderStationDetail({ tick: true })); // a second of the panel's, the refresh out
+    const region = () => page.locator("#stations-announce").textContent();
+    expect(await region()).toBe("New service alert for this station.");
+    world.gate.release();
+    world.gate = null;
+    await settle(page);
+    expect(await region(), "the board, and not the alert").not.toContain("service alert");
+    expect((await alertWords(page)).length, "which was said once").toBe(1);
+  });
+
+  test(`R5k. ${sys.name}: item 106: with no swap, a station's first board that brings a standing alert says so`, async ({ page }) => {
+    const through = alertOf({ id: "through", system: sys.system, header: "through the board", routes: [sys.viaBoard] });
+    const { world } = await openForSwaps(page, sys, [through]);
+    world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+    await page.evaluate((key) => selectStation(key), sys.key);
+    await settle(page);
+    expect((await panel(page)).detail).toContain("through the board");
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+  });
+}
+
+for (const sys of [...ALERTED, ...STOP_ONLY]) {
+  test(`R5n. ${sys.name}: item 106: at a station picked while the stamps differ, an alert that comes with AlertFeed's answer is spoken and a standing one is not`, async ({ page }) => {
+    // The new stations are in and AlertFeed's answer that names them is not, which after a swap is up to about a minute.
+    const { ctx, world } = await openForSwaps(page, sys, [stopAlert(sys, "standing")]);
+    const table = async (stamp) => {
+      ctx.stamps[sys.archive] = stamp;
+      ctx.rows[sys.archive] = stamp;
+      await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+      await settle(page);
+    };
+    const feed = async (stamp, alerts) => {
+      world.alerts = alerts;
+      ctx.alertStamps[sys.archive] = stamp;
+      await page.evaluate(() => void loadAlerts());
+      await settle(page);
+    };
+    const pick = async () => {
+      await page.evaluate((key) => selectStation(key), sys.key);
+      await settle(page);
+      expect((await panel(page)).detail, "no alert across the two").not.toContain("at this station");
+    };
+    const [standing, arrives, later] = ["standing", "arrives", "later"].map((id) => stopAlert(sys, id));
+    await page.evaluate(() => {
+      closeStationsPanel();
+      openStationsPanel({ focusSearch: false });
+    });
+    await table(B);
+    await pick();
+    await feed(B, [standing, arrives]);
+    await advance(page, 1_000);
+    for (const text of ["standing at this station", "arrives at this station"]) expect((await panel(page)).detail).toContain(text);
+    expect(await alertWords(page), "the one that is new").toEqual(["New service alert for this station."]);
+
+    // And picked with AlertFeed ahead of the stations: all it carries then stood when the rider came.
+    await feed(C, [standing, arrives]);
+    await pick();
+    await table(C);
+    await advance(page, 1_000);
+    for (const text of ["standing at this station", "arrives at this station"]) expect((await panel(page)).detail).toContain(text);
+    expect((await alertWords(page)).slice(1)).toEqual([]);
+    await feed(C, [standing, arrives, later]);
+    await advance(page, 1_000);
+    expect((await alertWords(page)).slice(1), "and what comes after is news").toEqual(["New service alert for this station."]);
+  });
+}
+
+for (const sys of [ALERTED[0], ...STOP_ONLY]) {
+  test(`R5j. ${sys.name}: AS BUILT (item 114, an exception): an alert the feed carried already, edited to name the station in the poll that carries a swap, is shown and not spoken`, async ({ page }) => {
+    // Identities are not told apart by the stops an alert names, since a swap can renumber those of every alert.
+    const elsewhere = alertOf({ id: "edited", system: sys.system, header: "an edited alert", stops: ["no stop of this page's"] });
+    const { world } = await openForSwaps(page, sys, [elsewhere]);
+    await world.swap(B, ["table", "board", "feed"], { alerts: [{ ...elsewhere, stops: [sys.key.split("|")[1]] }] });
+    expect((await panel(page)).detail).toContain("an edited alert");
+    await advance(page, 61_000);
+    expect(await alertWords(page), "and it is not spoken later").toEqual([]);
+  });
+}

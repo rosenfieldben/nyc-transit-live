@@ -2638,7 +2638,9 @@ function adoptStationLook(kept, built, undo) {
 // AFTER THE TRANSACTION, the surfaces that hold a station: the panel (its open station and its
 // rows, stations.js), every open vehicle popup whose "Also here" link reads the registry, and
 // the open station popup's repaint from its last body. Each in its own guard, so one cannot
-// cost the others; none says anything (ruling 29).
+// cost the others; none says anything of the swap (ruling 29). An alert new to the feed that is shown
+// at the open station, or one that was shown there and has left the feed, is said, once, by the
+// panel's own announcer (item 106).
 function afterStationsReplaced(replaced) {
   const steps = [
     () => {
@@ -3482,6 +3484,9 @@ function bindStationPopup(marker, makeDescriptor) {
 // Active alerts indexed by (system, stop) and (system, route), rebuilt each poll.
 // Starts empty, so a popup opened before the first fetch simply shows no alerts.
 let alertsIndex = indexAlerts([]);
+// Whether /api/alerts has answered this page once, so that an empty index is what the feed carries and
+// not what has yet to be read (stations.js seedAlertsApart).
+let alertsAnswered = false;
 
 // Alerts freshness: the fetched_at the backend last reported, and the last banner
 // set. The alerts loop swallows failures (below), so without an explicit freshness
@@ -3556,6 +3561,7 @@ async function loadAlerts() {
     const body = await res.json();
     const list = body.alerts ?? [];
     alertsIndex = indexAlerts(list);
+    alertsAnswered = true;
     // Q24 (Release 2, Step 3): the stamps of the generations the server held as it answered,
     // which gate the alerts join to stations and start no reload.
     noteAlertStamps(body.static_generations);

@@ -661,11 +661,22 @@ function refreshSubwayKey() {
   // this file and owns the marks.
   if (typeof retagSubwayRibbons === "function") retagSubwayRibbons();
   if (!subwayKeyEl) return;
+  /* ITEM 101 (Release 2, Step 4c): THE KEY KEEPS WHAT THE RIDER CHOSE ACROSS A SWAP. From the poll that
+     names a new schedule until its routes table lands, the trains join no table (item 33), so the model
+     would be the table's alone: every bullet only a train names (W, Z) would leave the key, the pressed
+     one with it and "Route focus cleared." said, for a change the rider did not make. So the key stands
+     as drawn until the two agree; the landing calls this again (buildRouteLines). A key not drawn yet has
+     nothing to keep. */
+  if (subwayKeyUniverse && !staticJoin(["subwayRoutes"], "subway")) return;
   const model = subwayKeyModel(subwayRouteList(), subwayTrainRoutes());
   const signature = model.map((g) => g.bullets.map((b) => b.id).join("")).join("|");
   if (signature !== subwayKeyUniverse) {
     subwayKeyUniverse = signature;
+    // Keyboard focus stays on the bullet it was on where the new key has it (item 101): a schedule that
+    // adds a route or drops one replaces every bullet.
+    const held = [...subwayKeyBullets].find(([, bullet]) => bullet === document.activeElement);
     buildSubwayKey(model);
+    if (held) subwayKeyBullets.get(held[0])?.focus();
     // A rebuild can take the focused bullet away with it; if it does, the focus goes too
     // rather than being held by an id nothing draws.
     if (focusedBullet && !subwayKeyBullets.has(focusedBullet)) clearRouteFocus();

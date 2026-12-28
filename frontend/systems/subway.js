@@ -295,8 +295,12 @@ function buildRouteLines(routes) {
       // TRANSACTION AND GUARDED (item 35, the sweep): the tables are swapped whole by now, so a
       // repaint that throws cannot reach takeStaticTable's undo of the stamp, which would label
       // this answer's tables with the stamp they replaced; the key catches up at the next poll's tail.
+      // AND THE NEW RIBBONS TAKE THE PRESSED ROUTE (item 101). They were drawn from this answer's route
+      // ids alone (drawRibbons), so with a route pressed that only trains name every one of them came
+      // dim; the refresh has just told them which trains share their track.
       try {
         refreshSubwayKey();
+        applySubwayFocus();
       } catch {
         /* the next poll's tail rebuilds the key from the tables as swapped */
       }

@@ -2309,6 +2309,83 @@ test("R2m. AS BUILT (a known gap): after a swap, the alerts stay off until the n
   await expect.poll(async () => (await panel(page)).detail).toContain("platforms closed");
 });
 
+/* ---------------- items 101 and 102: the subway's key and its trains' track, across a swap ---------------- */
+
+// The subway's routes endpoint answering B's table, held until released.
+function heldSubwayRoutes(ctx, body = fx.subwayRoutes) {
+  const gate = latch();
+  ctx.overrides.subwayRoutes = async (route) => {
+    await gate.held;
+    return json(route, body(), 200, { "X-Static-Generations": `subway=${ctx.stamps.subway}` });
+  };
+  return gate;
+}
+const subwayMoves = (ctx, stamp) => {
+  ctx.stamps.subway = stamp;
+  ctx.rows.subway = stamp;
+};
+
+test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus across a swap, and says nothing", async ({ page }) => {
+  // Route 2 is one only a train names: no line of its own, on the 1's trunk. While the trains are B's and the
+  // table A's nothing joins (item 33), so the key's model was the table's alone: 2 left the key, the rider's
+  // choice was cleared and said to be, and keyboard focus fell to the page.
+  let body = subwaysWithA2;
+  const ctx = await bootInto(page, (c) => {
+    c.overrides.subways = (route) => json(route, { ...body(), static_generations: { subway: c.rows.subway } });
+  });
+  await advance(page, POLL_MS);
+  await page.evaluate(() => {
+    window.__two = subwayKeyBullets.get("2");
+    window.__two.focus();
+    window.__two.click();
+  });
+  await settle(page);
+  const look = () =>
+    page.evaluate(() => ({
+      key: [...subwayKeyBullets.keys()],
+      pressed: [...document.querySelectorAll("#subway-key [aria-pressed='true']")].map((el) => el.textContent),
+      focus: document.activeElement.closest("#subway-key") ? document.activeElement.textContent : document.activeElement.tagName,
+      sameButton: subwayKeyBullets.get("2") === window.__two,
+      // Which ribbons are lit: 2 lights the 1's, and no other.
+      lit: subwayRibbons.filter((r) => r.part === "line" && r.layer.options.opacity === focusOpacity([], r.routes, "line")).map((r) => r.route),
+    }));
+  const before = await look();
+  expect(before).toMatchObject({ pressed: ["2"], focus: "2", sameButton: true });
+  expect(before.key).toContain("2");
+  expect(before.lit.length).toBeGreaterThan(0);
+  expect(new Set(before.lit)).toEqual(new Set(["1"]));
+  await watchRegions(page);
+
+  subwayMoves(ctx, B);
+  const gate = heldSubwayRoutes(ctx);
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([B, A]);
+  expect(await look(), "the poll that names B, its table not landed").toEqual(before);
+  gate.release();
+  await settle(page);
+  expect(await page.evaluate(() => staticTableStamps("subwayRoutes").subway)).toBe(B);
+  expect(await look(), "and landed: the new ribbons lit as the old were").toEqual(before);
+
+  // A schedule that adds a route rebuilds the key: the choice and the focus are on the new key's 2.
+  delete ctx.overrides.subwayRoutes;
+  ctx.tables.subwayRoutes = () => [...fx.subwayRoutes(), { ...moved(fx.subwayRoutes()[0]), route: "7" }];
+  subwayMoves(ctx, A);
+  await advance(page, POLL_MS);
+  await settle(page);
+  const rebuilt = await look();
+  expect(rebuilt.key).toContain("7");
+  expect(rebuilt).toMatchObject({ pressed: ["2"], focus: "2", sameButton: false, lit: before.lit });
+  expect(await regionTexts(page), "nothing said").toMatchObject({ "page-announce": [], "stations-announce": [] });
+
+  // The control: the last 2 train leaves, which is a change, and is said.
+  body = fx.subways;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await look()).pressed).toEqual([]);
+  expect((await regionTexts(page))["page-announce"]).toEqual(["Route focus cleared."]);
+});
+
 /* ---------------- item 98: Q24's window where something else is failing ----------------
 
    The three lengths past a minute that Step 4c's record accepts, each pinned as built and owed to the branch

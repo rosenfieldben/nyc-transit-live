@@ -1189,6 +1189,72 @@ async def test_a_fault_in_a_public_stamp_costs_the_stamp_and_nothing_else(
 
 
 @pytest.mark.parametrize("path", PUBLIC)
+@pytest.mark.parametrize("where", ["stamp", "body"])
+async def test_a_rows_answer_that_cannot_be_made_is_answered_by_the_live_one(
+    public, monkeypatch, caplog, path, where
+):
+    """Items 30 and 32: the rows' own `g`, asked while their generation's stamp or its body cannot
+    be made, is any other `g`: the live answer whole, under no-cache with the live stamp, and never
+    a 500; logged at ERROR once for the generation. Mutant: the fault let out of _rows_answer."""
+    archives = PUBLIC[path]
+    public.hold(*archives)
+    for held in archives:
+        public.rows_under(held)
+    rows_g = "-".join(known(held) for held in archives)
+    public.hold(*archives, edition="two")
+    live = await get(path)
+    real = {"stamp": static_shared.stamp, "body": cache._serialized_as_the_route_does}[where]
+    old = {public.build(held).identity.content for held in archives}
+
+    def faulty(*args):
+        # The live answer is made already, so any body made now is the rows'.
+        if where == "body" or args[0] in old:
+            raise RuntimeError("injected")
+        return real(*args)
+
+    module, name = {
+        "stamp": (static_shared, "stamp"),
+        "body": (cache, "_serialized_as_the_route_does"),
+    }[where]
+    monkeypatch.setattr(module, name, faulty)
+    with caplog.at_level(logging.ERROR, logger="main"):
+        for _ in range(3):
+            answer = await get(f"{path}?g={rows_g}")
+            assert answer.status_code == 200
+            assert answer.content == live.content
+            assert answer.headers["cache-control"] == "no-cache"
+            for header in ("etag", "x-static-generations"):
+                assert answer.headers[header] == live.headers[header]
+    faults = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(faults) == 1 and faults[0].startswith(f"{path} (the rows' generation)")
+
+
+def test_a_fault_in_one_archives_stamp_is_logged_once_for_it_where_an_answer_names_several(
+    public, caplog
+):
+    """Item 30 for the two answers that name several archives, the railroads' envelope and
+    AlertFeed: each archive's fault is a line of its own, once for its generation, however many
+    answers follow. Under one name for the two, each fault would forget the other's and both would
+    be logged at every request. Mutants: the archive left out of either name."""
+    public.hold(LIRR, MNR)
+    for system in (LIRR, MNR):
+        held = public.state.static[system]
+        public.state.static[system] = dataclasses.replace(
+            held, identity=dataclasses.replace(held.identity, content="not a digest")
+        )
+        public.rows_under(system)
+    readers = pollers._alert_stamp_readers(public.state)
+    with caplog.at_level(logging.ERROR, logger="main"):
+        for _ in range(3):
+            assert static_generations.rows_stamps(public.state, "/api/railroads", LIRR, MNR) is None
+            assert readers["LIRR"]() is None and readers["MNR"]() is None
+    named = [record.getMessage().split(":")[0] for record in caplog.records]
+    assert sorted(named) == [
+        f"/api/{of} ({system})" for of in ("alerts", "railroads") for system in (LIRR, MNR)
+    ]
+
+
+@pytest.mark.parametrize("path", PUBLIC)
 async def test_a_public_endpoint_that_is_not_ready_answers_as_it_always_has(public, path):
     """Item 21: a 503 while its group loads, and [] under no-cache where its load failed, neither
     with a stamp or a validator, whatever is asked."""

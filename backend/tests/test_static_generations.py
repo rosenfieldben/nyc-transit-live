@@ -271,7 +271,8 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
     """`ready` exactly when a generation is held, whatever the stored string says, and with
     none held `failed` where the last attempt failed and `loading` otherwise: a stored
     "ready" with nothing held is `loading`. On /api/status and at both the group's
-    endpoints."""
+    endpoints, whose answer names a stamp where one is held and at no other time: a failed
+    group's [] is under the same status and Cache-Control as a held table (item 78)."""
     key, stops = SERVED[group]
 
     async def reads() -> tuple:
@@ -280,6 +281,8 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
         answers = [await get(path) for path in (stops, stops.replace("-stops", "-routes"))]
         (one, other) = [(a.status_code, a.headers.get("cache-control")) for a in answers]
         assert one == other
+        for answer in answers:
+            assert ("x-static-generations" in answer.headers) is (status == "ready")
         return status, *one
 
     for stored, expected in (

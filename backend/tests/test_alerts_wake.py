@@ -15,11 +15,11 @@ the sleep" is read and not timed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import types
 
 import pytest
 from test_njt_auth import (
-    ENV,
     NOON_EDT,
     TOKEN_URL,
     URL,
@@ -29,9 +29,11 @@ from test_njt_auth import (
 from test_static_builders import caches  # noqa: F401  (a fixture)
 from test_static_generations import one_and_two
 from test_static_stamp import (  # noqa: F401  (rows_world and alerts_world are fixtures)
+    NJT_ALERT_FEED,
     STAMP_A,
     STAMP_B,
     TU_NOW,
+    AlertsWire,
     _generation_b,
     alerts_world,
     get,
@@ -53,6 +55,8 @@ pytestmark = pytest.mark.anyio
 # stations a stamped archive supplies.
 WAKES = {"subway", "railroad_LIRR", "railroad_MNR", "ferry", "njt"}
 ARCHIVES = ("subway", "railroad_LIRR", "railroad_MNR", "path", "ferry", "njt")
+# The token door itself, taken before any fixture stands in for it.
+REAL_NJT_POST = njt_auth.njt_post
 
 
 @pytest.fixture
@@ -318,26 +322,77 @@ FAILING = [(503, "upstream down")]
 WAKES_AT = [8, 19, 26, 33, 599, 601, 1187, 1799, 1801, 2400, 3599]
 
 
-async def _mints_in_an_hour(*, answers, trains_poll: bool, wakes: list[int]) -> int:
-    """getToken POSTs in one simulated hour of the alerts poll's cadence, with the trains poll's
-    beside it or without (its schedule not loaded, so it asks nothing), and with `wakes`: each a
-    fetch through the one door, as the poll makes it."""
+async def _an_hour_of_the_alerts_loop(
+    monkeypatch, generation, *, answers, trains_poll: bool, wakes: list[int]
+) -> tuple[int, int]:
+    """One simulated hour of the real loop (pollers._poll_alerts), its real refresh, its real fetch
+    and the process's one token cache, with NJ Transit's POSTs recorded where httpx would send them
+    and an assignment of NJ Transit's schedule at each second in `wakes`. `trains_poll` puts the
+    trains poll's calls through the same door every 15 s; without it NJ Transit's schedule has not
+    loaded, and the trains poll asks nothing. The getToken POSTs, and the loop's fetches."""
     clock = _Clock()
-    transport = RecordingTransport(mint_responses=answers)
+    opened = clock.now
+    transport = RecordingTransport(mint_responses=answers, data_responses=[(200, NJT_ALERT_FEED)])
+    monkeypatch.setattr(njt_auth, "_httpx_post", transport)
+    monkeypatch.setattr(njt_auth, "NJT_TOKEN_URL", TOKEN_URL)
     cache = njt_auth.TokenCache(clock=clock, wall_clock=clock.wall_clock)
-    schedule = [*range(0, 3600, int(pollers.ALERT_POLL_INTERVAL_S)), *wakes]
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", cache)
+    monkeypatch.setattr(main.app.state, "alerts_wake", asyncio.Event(), raising=False)
+    monkeypatch.setattr(
+        pollers,
+        "httpx",
+        types.SimpleNamespace(AsyncClient=lambda **_kwargs: _Holding(AlertsWire())),
+    )
+    real_sleep, real_refresh = asyncio.sleep, pollers._refresh_alerts
+    asleep: list[tuple[float, asyncio.Event]] = []
+    fetches = 0
+
+    async def sleep(delay, *args, **kwargs):
+        if delay != pollers.ALERT_POLL_INTERVAL_S:
+            return await real_sleep(delay, *args, **kwargs)
+        asleep[:] = [(clock.now + delay, asyncio.Event())]
+        await asleep[0][1].wait()
+
+    async def refresh(app, client):
+        nonlocal fetches
+        fetches += 1
+        await real_refresh(app, client)
+
+    monkeypatch.setattr(pollers.asyncio, "sleep", sleep)
+    monkeypatch.setattr(pollers, "_refresh_alerts", refresh)
+    events = [(opened + at, "wake") for at in wakes]
     if trains_poll:
-        schedule += range(0, 3600, int(pollers.POLL_INTERVAL_S))
-    for t in sorted(schedule):
-        clock.now, clock.wall = 1000.0 + t, NOON_EDT + t
-        try:
-            await njt_auth.njt_post(
-                URL, cache=cache, transport=transport, env=ENV, token_url=TOKEN_URL
-            )
-        except njt_auth.NjtAuthError:
-            pass
+        events += [(opened + at, "trains") for at in range(0, 3600, int(pollers.POLL_INTERVAL_S))]
+    events.sort()
+    loop = asyncio.create_task(pollers._poll_alerts(main.app))
+    try:
+        while True:
+            await settle(60)
+            # The next thing to happen: an event of the hour's, or the end of the loop's own sleep.
+            due = asleep[0][0]
+            if min([due, *(at for at, _what in events[:1])]) >= opened + 3600:
+                break
+            if events and events[0][0] <= due:
+                at, what = events.pop(0)
+            else:
+                at, what = due, "sleep over"
+            clock.now, clock.wall = at, NOON_EDT + (at - opened)
+            if what == "wake":
+                before = fetches
+                static_refresh.assign_njt(main.app, generation, now=TU_NOW)
+                await settle(60)
+                assert fetches == before + 1, "a wake is a fetch, then"
+            elif what == "trains":
+                with contextlib.suppress(njt_auth.NjtAuthError):
+                    await njt_auth.njt_post(URL)
+            else:
+                asleep[0][1].set()
+    finally:
+        loop.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await loop
     assert cache.mint_requests == transport.mints
-    return transport.mints
+    return transport.mints, fetches
 
 
 @pytest.mark.parametrize("trains_poll", [True, False], ids=["both polls", "alerts alone"])
@@ -345,11 +400,25 @@ async def _mints_in_an_hour(*, answers, trains_poll: bool, wakes: list[int]) -> 
     "answers,expected", [(None, 1), (FAILING, 3)], ids=["mints work", "mints fail"]
 )
 async def test_a_woken_fetch_spends_no_mint_a_scheduled_one_would_not(
-    answers, expected, trains_poll
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+    answers,
+    expected,
+    trains_poll,
 ):
     """A mint is made where no live token is held and no hold runs, whoever asks, so a fetch
     brought forward takes the next one's place: one token serves the hour, and where every mint
-    fails the ladder alone spaces them (0, 600 and 1800 s)."""
-    scheduled = await _mints_in_an_hour(answers=answers, trains_poll=trains_poll, wakes=[])
-    woken = await _mints_in_an_hour(answers=answers, trains_poll=trains_poll, wakes=WAKES_AT)
-    assert scheduled == woken == expected
+    fails the ladder alone spaces them (a first, then one after each hold, 600 s and 1200 s).
+    Through the real loop, woken by real assignments. Mutant: the token dropped by a wake."""
+    monkeypatch.setattr(njt_auth, "njt_post", REAL_NJT_POST)  # alerts_world stands in for it
+    hour = {"answers": answers, "trains_poll": trains_poll}
+    with monkeypatch.context() as patched:
+        scheduled = await _an_hour_of_the_alerts_loop(patched, rows_world, **hour, wakes=[])
+    assert scheduled == (expected, 60)
+    with monkeypatch.context() as patched:
+        mints, fetches = await _an_hour_of_the_alerts_loop(
+            patched, rows_world, **hour, wakes=WAKES_AT
+        )
+    assert mints == expected
+    assert fetches > 60

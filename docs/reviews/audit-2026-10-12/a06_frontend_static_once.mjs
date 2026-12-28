@@ -115,8 +115,9 @@
  * a tag collision, a stray or unclassified request, a page that stopped polling or navigated, or a
  * probe that could not read the backend.
  *
- * WHAT IT DOES NOT SHOW: what a system's marks look like between a reload's landing and that system's
- * next poll (reload.spec.js, R3k), and the server's own alerts wake (item 85; test_alerts_wake.py).
+ * WHAT IT DOES NOT SHOW: that a system's marks are redrawn when its reloaded table lands (item 99;
+ * reload.spec.js, R3k), a publication that draws no line (item 96; R3i, R3q), and the server's own
+ * alerts wake (item 85; test_alerts_wake.py).
  *
  * HERMETIC: no socket (fetch is the stub below; the probe uses httpx's ASGI and mock transports
  * inside the containment), no credential, no wall clock in any measurement, nothing written to the
@@ -832,13 +833,14 @@ const lastTaken = (page, path) => page.taken.get(path); // the last usable answe
 const perArchive = () => ({ across: 0, joinedAcross: 0, joinedAgreed: 0, joinedWrong: 0, alertSteps: 0, alertsAcross: 0, alertsAgreed: 0, misplaced: 0 });
 const tally = { samples: 0, mixed: 0, links: { across: 0, agreed: 0 }, glides: { across: 0, agreed: 0 },
   of: Object.fromEntries(NAMES.map((a) => [a, perArchive()])) };
-// WHAT A VEHICLE TAKES FROM ITS ROUTES TABLE (ruling 24; item 33), asked of the page's own functions: its route's name,
-// which carries its table's version, and, for the subway, whose route id is its name, the track it glides along, whose
-// latitudes do. (A track is cut when a row is applied and kept until the next, so across a swap it is the rows' own.)
+// WHAT A VEHICLE MAY TAKE FROM ITS ROUTES TABLE AT THIS STEP (ruling 24; item 33), asked of the page's own functions: its
+// route's name, which carries its table's version, and, for the subway, whose route id is its name, the track it would be
+// given to glide along, whose latitudes do. Not the track it has: that is cut when its row is applied and kept until the
+// next, so at a step the tables moved without the rows it is the rows' own whatever the page's rule (the review of Step 4c).
 const JOINS = `(() => {
   const at = correctedNow();
   return {
-    subway: [...trains.values()].map((r) => (r.latest._route ? r.latest._route.points[0] : "")),
+    subway: [...trains.values()].map((r) => subwayGeometry(r.latest.route_id)?.[0]?.points[0] ?? ""),
     railroad_LIRR: [...railroads.values()].filter((r) => r.latest.system === "LIRR").map((r) => railroadMarkerName(r.latest, at)),
     railroad_MNR: [...railroads.values()].filter((r) => r.latest.system === "MNR").map((r) => railroadMarkerName(r.latest, at)),
     path: [...pathTrainRecords.values()].map((r) => pathMarkerName(r.latest, at)),
@@ -847,9 +849,11 @@ const JOINS = `(() => {
   };
 })()`;
 // ITEM 33 FOR NJ TRANSIT'S STOPS: the links the page draws for its trains (njt.js's popup composes exactly this), and
-// the version of the table each glide's target came from.
+// the version of the table the target of the glide each would be given comes from (applyNjt's own line, for the reason
+// the subway's track is asked for and not read).
 const LINKS = "[...njtTrainRecords.values()].filter((r) => njtAtItsStation(r.latest) && crossLinkHtml(`NJT|${r.latest.stop_id}`)).length";
-const GLIDE_LATS = "[...njtTrainRecords.values()].filter((r) => r.glide).map((r) => r.glide.latitude)";
+const GLIDE_LATS = `[...njtTrainRecords.values()].map((r) => (staticJoin(["njtStops"], "njt") ? njtGlideTrain(r.latest, njtStopCoords) : null))
+  .filter(Boolean).map((glide) => glide.latitude)`;
 function sample(page) {
   if (!page.live || page.loaded.length !== scripts.length) return;
   // Only after a timer that asked something: a countdown tick changes no table and no row.

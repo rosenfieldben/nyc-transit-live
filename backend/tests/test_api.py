@@ -1857,10 +1857,12 @@ async def test_path_routes_no_cache_empty_when_failed(client):
 async def test_path_routes_ready_but_empty_is_no_cache(client):
     # The warmup gates "ready" on parent stops, not on built geometry, so a
     # degraded feed (stops parse, shapes do not) can reach ready with empty
-    # routes. That empty list must be served no-cache, not under the ready
-    # max-age, so a browser does not pin empty geometry for an hour ("empty 200
-    # means ask again later"). Distinct from the failed case above: here the
-    # group really is ready, there is just nothing drawable this load.
+    # routes. Distinct from the failed case above: here the group really is
+    # ready, there is just nothing drawable this load, and the answer names the
+    # publication it is of. SINCE RELEASE 2, STEP 4c every ready table is under
+    # no-cache at this URL and not the empty one alone, so what keeps a browser
+    # from pinning empty geometry is that the page asks past an empty answer HERE:
+    # the URL that names the publication keeps its hour, an empty list included.
     hold(
         app_module.app.state,
         path_static_status="ready",
@@ -1870,6 +1872,15 @@ async def test_path_routes_ready_but_empty_is_no_cache(client):
     assert res.status_code == 200
     assert res.json() == []
     assert res.headers.get("cache-control") == "no-cache"
+    await _the_stamped_url_keeps_the_empty_list(client, "path", res)
+
+
+async def _the_stamped_url_keeps_the_empty_list(client, archive, bare):
+    named = bare.headers["x-static-generations"].removeprefix(f"{archive}=")
+    kept = await client.get(f"/api/{archive}-routes?g={named}")
+    assert kept.json() == []
+    assert kept.headers["cache-control"] == "public, max-age=3600"
+    assert kept.headers["etag"] == bare.headers["etag"]
 
 
 # ---------------- /api/ferry-stops and /api/ferry-routes (14a) ----------------
@@ -2003,8 +2014,8 @@ async def test_ferry_routes_no_cache_empty_when_failed(client):
 
 
 async def test_ferry_routes_ready_but_empty_is_no_cache(client):
-    # Same guard as /api/path-routes: ready is gated on stops, so a degraded
-    # feed can be ready with empty geometry; that empty list is served no-cache.
+    # Same as /api/path-routes: ready is gated on stops, so a degraded feed can be
+    # ready with empty geometry, which this URL serves no-cache and the stamped one keeps.
     hold(
         app_module.app.state,
         ferry_static_status="ready",
@@ -2014,6 +2025,7 @@ async def test_ferry_routes_ready_but_empty_is_no_cache(client):
     assert res.status_code == 200
     assert res.json() == []
     assert res.headers.get("cache-control") == "no-cache"
+    await _the_stamped_url_keeps_the_empty_list(client, "ferry", res)
 
 
 # ---------------- /api/ferry and /api/ferry-arrivals (14b realtime) ----------------

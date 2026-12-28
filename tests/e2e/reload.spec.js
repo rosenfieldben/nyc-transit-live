@@ -2308,3 +2308,96 @@ test("R2m. AS BUILT (a known gap): after a swap, the alerts stay off until the n
   await advance(page, 1_000);
   await expect.poll(async () => (await panel(page)).detail).toContain("platforms closed");
 });
+
+/* ---------------- item 98: Q24's window where something else is failing ----------------
+
+   The three lengths past a minute that Step 4c's record accepts, each pinned as built and owed to the branch
+   that re-rules Q24's join. One stop alert a system, each on the station it means while everything agrees; and
+   an agency-wide one, which the banner carries throughout, since the banner joins nothing to a table. */
+const ALERT_STATIONS = { subway: "subway|127", LIRR: "LIRR|12", MNR: "MNR|1", ferry: "ferry|18", njt: "NJT|109" };
+const ALERT_ARCHIVES = { subway: "subway", LIRR: "railroad_LIRR", MNR: "railroad_MNR", ferry: "ferry", njt: "njt" };
+const oneAlertASystem = () => [
+  NJT_AGENCY_ALERT,
+  ...Object.entries(ALERT_STATIONS).map(([system, key]) => ({
+    id: `${system}-stop`, system, header: `${system} platforms closed`, description: null, effect: "NO_SERVICE",
+    cause: "MAINTENANCE", routes: [], stops: [key.split("|")[1]], starts_at: fx.FROZEN_S - 600, ends_at: null,
+  })),
+];
+// The systems whose alert is on its station's popup, each station opened in turn.
+async function alertedSystems(page) {
+  const on = [];
+  for (const [system, key] of Object.entries(ALERT_STATIONS)) {
+    await registryOpen(page, key);
+    await settle(page);
+    if ((await popupText(page)).includes(`${system} platforms closed`)) on.push(system);
+  }
+  return on;
+}
+async function bootAlerted(page) {
+  const ctx = await boot(page, { alerts: oneAlertASystem });
+  for (const archive of Object.values(ALERT_ARCHIVES)) ctx.alertStamps[archive] = A;
+  await advance(page, 61_000); // an alerts poll that names them
+  expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
+  return ctx;
+}
+async function expectAlertsOffFor(page, minutes, off) {
+  const on = Object.keys(ALERT_STATIONS).filter((system) => !off.includes(system));
+  for (let minute = 1; minute <= minutes; minute++) {
+    await advance(page, 60_000);
+    expect(await alertedSystems(page), `minute ${minute}`).toEqual(on);
+    expect(await bannerText(page), "the banner is not a join").toContain(NJT_AGENCY_ALERT.header);
+  }
+}
+
+test("R3y. AS BUILT (a known gap): a server restarted while a system's publisher is down leaves that system's alerts off an open tab's stations until its schedule loads", async ({ page }) => {
+  // The new process holds no Metro-North schedule, so /api/alerts serves Metro-North's alerts and names no
+  // schedule for them, while the tab's stations are of the one it was given before. A stamped table joins no feed
+  // that names none (item 38): the feed's ids cannot be told to be that table's.
+  const ctx = await bootAlerted(page);
+  const lirr = (rows) => rows.filter((row) => row.system === "LIRR");
+  for (const named of [ctx.stamps, ctx.rows, ctx.alertStamps]) delete named.railroad_MNR;
+  ctx.tables.railroadStops = () => lirr(fx.railroadStops());
+  ctx.tables.railroadRoutes = () => lirr(fx.railroadRoutes());
+  await expectAlertsOffFor(page, 10, ["MNR"]);
+  expect((await drawn(page, "MNR")).stamps[0], "the tab keeps the stations it was given").toContain(A);
+  // The publisher answers: the schedule loads, and the next alerts fetch and the page's next alerts poll name it.
+  for (const named of [ctx.stamps, ctx.rows, ctx.alertStamps]) named.railroad_MNR = A;
+  delete ctx.tables.railroadStops;
+  delete ctx.tables.railroadRoutes;
+  await advance(page, 60_000);
+  expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
+});
+
+test("R3z. AS BUILT (a known gap): while a system's train or boat feed fails after a swap of its archive, its alerts stay off its stations", async ({ page }) => {
+  // R2l for the four systems this step stamps. The envelopes go on serving, and naming, the rows decoded under A,
+  // so the page keeps A's tables; the alerts were fetched under B, and /api/alerts says so.
+  const FOUR = ["subway", "LIRR", "MNR", "ferry"];
+  const ctx = await bootAlerted(page);
+  for (const system of FOUR) {
+    ctx.stamps[ALERT_ARCHIVES[system]] = B;
+    ctx.alertStamps[ALERT_ARCHIVES[system]] = B;
+  }
+  await expectAlertsOffFor(page, 10, FOUR);
+  for (const system of FOUR) expect((await drawn(page, system)).stamps[0], "the tables follow the rows").toContain(A);
+  // The feeds are back: the tables follow the rows to B at the next poll, and the alerts, B's already, return with them.
+  for (const system of FOUR) ctx.rows[ALERT_ARCHIVES[system]] = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
+});
+
+test("R4a. AS BUILT (a known gap): after a rollback to a server that names NJ Transit's schedule alone, the other systems' alerts are off a tab's stations until it is reloaded", async ({ page }) => {
+  // main at 6224bd2 names no schedule but NJ Transit's, on any answer. The tab's tables keep the stamps Step 4c's
+  // server gave them (an envelope that names nothing starts no reload), and join no feed that names none, for ever.
+  const FOUR = ["subway", "LIRR", "MNR", "ferry"];
+  const ctx = await bootAlerted(page);
+  for (const named of [ctx.stamps, ctx.rows, ctx.alertStamps]) {
+    for (const archive of Object.keys(named)) if (archive !== "njt") delete named[archive];
+  }
+  await expectAlertsOffFor(page, 10, FOUR);
+  await page.reload();
+  await expect.poll(async () => page.evaluate(() => [...staticTables.values()].filter((t) => t.loaded).length), { timeout: 15_000 }).toBe(11);
+  await settle(page);
+  await advance(page, 61_000);
+  expect(await alertedSystems(page), "reloading the tab ends it").toEqual(Object.keys(ALERT_STATIONS));
+});

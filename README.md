@@ -27,7 +27,8 @@ doubling backoff (1s up to 30s) until they populate, matching the backend's
 warmup semantics (a warming group 503s; a failed group serves an empty payload
 under no-cache while its server-side retry heals it, so an empty 200 that names no
 publication means "ask again later", never success; one that names the publication it was
-built from is that publication's answer). Each loader's retry stops once it has an answer.
+built from is that publication's answer, taken, and asked past in case a repaired copy of it
+carries more). Each loader's retry stops once an answer carries something.
 Each system's two tables are fetched again when a live answer names another publication of
 its archive than theirs (see "The page's stamp" under Monitoring), so a publication the
 server takes while it runs reaches an open page at its next poll, and so does a railroad
@@ -1204,14 +1205,33 @@ table only while the stations table and the routes table name the same stamp, ne
 board's or a train's: while one of the two has reloaded and the other has not, those lines are
 drawn as a route the table lacks is drawn.
 
-The other four systems follow the same rules, and two things a rider can see come with them. From
-the poll that names a new stamp until that system's next poll, up to 20 s, its trains and boats are
-drawn as ones the routes table does not know: a route's id for its name and code, on the neutral
-colour (that poll's rows arrive before the tables they belong to, and a table's landing redraws no
-mark but at its first load in the page). And from a swap or a cold start until `/api/alerts` names
-the new publication and the page has read it, normally within its own minute, that system's stop and
-route alerts are off its stations, as NJ Transit's are above. A tab that was open across Step 4c's
-deploy meets both once, at its first poll after it, with no swap.
+The other four systems follow the same rules, and one thing a rider can see comes with them. From
+a swap or a cold start until `/api/alerts` names the new publication and the page has read it, that
+system's stop and route alerts are off its stations, as NJ Transit's are above. That is at most the
+page's own minute where nothing else is failing, and longer in three cases. **A server that starts
+with no copy of a system's schedule, as each deploy and Redeploy does, while its publisher is down**
+has no schedule to name: in a tab already open, that system's station alerts are off for the whole
+outage. **While a system's own train or boat feed fails after
+its archive was swapped,** the page's tables stay with the rows it is still served and the alerts name
+the newer schedule: off until the feed is back. **After a rollback to a release from before Step 4c,**
+`/api/alerts` names no schedule but NJ Transit's: in every tab that was open while Step 4c's server
+answered, the other systems' station alerts are off until the tab is reloaded, and reloading it ends
+it. The banner is unchanged in all three. (The rarer cases, each needing more than a swap to go wrong or
+lasting one poll, are in the design's 6.4, "Step 4c: known gaps at merge".)
+
+A routes table's landing redraws its system's trains and boats, so between the poll that names a new
+stamp and that system's tables, which it asks for at once, they are drawn for a moment as ones the
+table does not know (a route's id for its name and code, on the neutral colour), and a subway train cuts
+straight to its next stop instead of following its track. The subway key stands as drawn for that moment,
+with the route the rider pressed, the lines it lights and keyboard focus where they were. A tab open across
+Step 4c's deploy, which goes on running the page from before it, draws them so for one poll, about
+15 s, at its first poll after the deploy, with no swap.
+
+A static answer that names its publication and is empty is taken: a publication that draws no line
+lets the replaced one's lines go. And it is asked past, at the bare URL, at that system's every poll
+until an answer carries something, because a server that started on a damaged copy names the same
+stamp once the copy is repaired. A loader asks with whichever stamps it has, so a page opened while
+one railroad alone has loaded can still ask for the tables that railroad's rows were decoded under.
 
 The feed envelopes (`/api/buses`, `/api/subways`, `/api/railroads`) carry
 `fetched_at` (this server's poll time) and `feed_timestamp` (the feed's own
@@ -2032,8 +2052,10 @@ alert feed and cannot heal on its own: that is a `FAIL`.
   backend's failed-warmup no-cache semantics; a non-empty railroad payload counts
   as success even if one system is missing, because the backend's lenient
   per-system warmup serves one system without the other. (Since Release 2, Step 4b the
-  backend goes on trying the missing one until it loads, and a page opened before then
-  draws it once reloaded.)
+  backend goes on trying the missing one until it loads, and since Step 4c a page
+  already open draws it from the first railroad poll that names its schedule. And since
+  Step 4c an empty 200 that names its schedule is taken, so a replaced schedule's lines
+  go, and is asked past until an answer carries something: "The page's stamp".)
   (R3 narrowed that leniency: a railroad load where *every* system came back empty
   is a failed attempt the backend retries, so the payload the frontend sees stays
   empty and its own retry loop keeps asking until the backend heals.)

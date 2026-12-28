@@ -12,7 +12,7 @@
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch, STATIC_ARCHIVES: STATIC_ARCHIVES_OF } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, freeze, rawClock, settle, settleHolding } = require("./clock");
+const { advance, freeze, jump, rawClock, settle, settleHolding } = require("./clock");
 
 const A = "a1a1a1a1a1a1a1a1";
 const B = "b2b2b2b2b2b2b2b2";
@@ -2539,14 +2539,23 @@ test("R4l. item 101: a routes table that lands ahead of the trains leaves the pr
   expect(await keyAndLines(page)).toMatchObject({ pressed: ["2"], sameButton: true, lit: ["2"] });
 });
 
-test("R4m. item 101: a tab opened while the subway's trains and its routes table differ draws the table's key all the same", async ({ page }) => {
+test("R4m. item 101: a tab whose trains come before a routes table of another schedule draws that table's key all the same", async ({ page }) => {
   // There is nothing drawn to keep yet. The rows' own table cannot be had, so the two go on differing.
+  const gate = latch();
   const ctx = await bootInto(page, (c) => {
+    // The subway's routes are held at boot on purpose, until its trains are on the page: a key drawn before them
+    // would be one to keep.
+    c.bootOrder = false;
     c.stamps.subway = B;
-    c.overrides.subwayRoutes = (route, fixtures) =>
-      new URL(route.request().url()).searchParams.has("g")
-        ? json(route, { detail: "warming" }, 503)
-        : json(route, fixtures.subwayRoutes(), 200, { "X-Static-Generations": `subway=${B}` });
+    c.overrides.subwayRoutes = async (route, fixtures) => {
+      if (new URL(route.request().url()).searchParams.has("g")) return json(route, { detail: "warming" }, 503);
+      await gate.held;
+      return json(route, fixtures.subwayRoutes(), 200, { "X-Static-Generations": `subway=${B}` });
+    };
+    void page.waitForFunction(() => typeof trains !== "undefined" && trains.size > 0).then(async () => {
+      expect((await keyAndLines(page)).key, "no key before the table").toEqual([]);
+      gate.release();
+    });
   });
   await advance(page, POLL_MS);
   expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
@@ -2631,10 +2640,13 @@ async function bootAlerted(page) {
   expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
   return ctx;
 }
+// A minute of an outage is one jump of the clock, here and in the tests below that last as long: each timer fires
+// once at its end, a poll and an alerts poll, where every tick of ten minutes with a popup open costs a busy machine
+// most of a test's thirty seconds.
 async function expectAlertsOffFor(page, minutes, off) {
   const on = Object.keys(ALERT_STATIONS).filter((system) => !off.includes(system));
   for (let minute = 1; minute <= minutes; minute++) {
-    await advance(page, 60_000);
+    await jump(page, 60_000);
     expect(await alertBlocks(page), `minute ${minute}`).toEqual(on);
     if (minute === 1 || minute === minutes) expect(await alertedSystems(page), `the popups, minute ${minute}`).toEqual(on);
     const banner = await bannerText(page);
@@ -2716,7 +2728,7 @@ test("R4h. AS BUILT (a known gap): one railroad's lines are gone while its rows 
     }
   });
   for (let minute = 1; minute <= 10; minute++) {
-    await advance(page, 60_000);
+    await jump(page, 60_000);
     expect((await drawn(page, "LIRR")).lines, `minute ${minute}`).toEqual([]);
     expect((await drawn(page, "MNR")).lines.length).toBeGreaterThan(0);
   }
@@ -2802,7 +2814,7 @@ test("R4k. AS BUILT (a known gap): a tab asleep across a restart that left one r
   await registryOpen(page, "LIRR|12");
   await settle(page);
   for (let minute = 1; minute <= 10; minute++) {
-    await advance(page, 60_000);
+    await jump(page, 60_000);
     expect(await popupText(page), `minute ${minute}`).toMatch(LOADING);
   }
   // The feed is back: the rows are C's, as the tables are.
@@ -2824,7 +2836,7 @@ test("R4n. AS BUILT (a known gap, item 104): while the subway's routes endpoint 
   // The last 2 train leaves, and a first 5 arrives.
   trains.body = () => ({ ...fx.subways(), data: fx.subways().data.map((train, n) => (n === 0 ? { ...train, trip_id: "sub-5", route_id: "5" } : train)) });
   for (let minute = 1; minute <= 5; minute++) {
-    await advance(page, 60_000);
+    await jump(page, 60_000);
     const now = await keyAndLines(page);
     expect(now.pressed, `minute ${minute}`).toEqual(["2"]);
     expect(now.key).not.toContain("5");
@@ -2837,4 +2849,36 @@ test("R4n. AS BUILT (a known gap, item 104): while the subway's routes endpoint 
   expect(after.pressed).toEqual([]);
   expect(after.key).toContain("5");
   expect(after.key).not.toContain("2");
+});
+
+test("R4o. AS BUILT (a known gap, item 104): a page behind on one railroad, the other's stamp in its table swapped away with no train of its own to say so, cannot ask for the rows' tables", async ({ page }) => {
+  // No poll has decoded a Metro-North train since its schedule loaded, so the railroads' answer names the LIRR
+  // alone. Metro-North's archive has been swapped to B since this tab's last poll, and the LIRR's to B, decoded, and
+  // then to C as its feed fails. The rows' tables are the LIRR's B and Metro-North's live B; the page asks by the
+  // LIRR's B and the A its table has for Metro-North, and is given the newest. main asks its boards with no g.
+  const ctx = await bootInto(page, (c) => {
+    delete c.rows.railroad_MNR;
+  });
+  Object.assign(ctx.stamps, { railroad_LIRR: C, railroad_MNR: B });
+  ctx.rows.railroad_LIRR = B;
+  for (const key of ["railroadStops", "railroadRoutes"]) {
+    ctx.overrides[key] = (route) => {
+      const rows = ctx.rows.railroad_LIRR === B && new URL(route.request().url()).searchParams.get("g") === `${B}-${B}`;
+      return json(route, fx[key](), 200, { "X-Static-Generations": `railroad_LIRR=${rows ? B : C}, railroad_MNR=${B}` });
+    };
+  }
+  const asked = ctx.urls.railroadStops.length;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(ctx.urls.railroadStops.slice(asked).map((url) => new URL(url).search)).toEqual([`?g=${B}-${A}`]);
+  await registryOpen(page, "LIRR|12");
+  await settle(page);
+  for (let minute = 1; minute <= 5; minute++) {
+    await jump(page, 60_000);
+    expect(await popupText(page), `minute ${minute}`).toMatch(LOADING);
+  }
+  ctx.rows.railroad_LIRR = C;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await popupText(page)).not.toMatch(LOADING);
 });

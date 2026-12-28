@@ -2400,8 +2400,9 @@ function takeStaticTable(name, answer, build) {
 // its system's next poll, and a PATH diamond's fill for good (the 2026-10-12 audit's A12), since
 // nothing told the marks that the table had come. So the rows on screen are applied again, by the
 // function every poll applies them by: name, tag and fill are resolved once more, now that they can
-// be, and an open popup with them. ONE WAY FOR THE FOUR SYSTEMS whose marks take something from the
-// table; the subway's take nothing and have no redraw.
+// be, and an open popup with them. ONE WAY FOR EVERY SYSTEM WITH A ROUTES TABLE. The subway's marks take
+// no name or colour from theirs; what its landing works out again is each train's path along its track
+// (item 102), without which every train cuts straight from stop to stop until the next poll.
 //
 // AT A FIRST LOAD AND AT A RELOAD ALIKE (item 99). A swap has the same race: the poll that names the
 // new stamp draws its rows first, while the table is still the replaced one's and joins none of them,

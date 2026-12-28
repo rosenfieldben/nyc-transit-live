@@ -2386,6 +2386,45 @@ test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus
   expect((await regionTexts(page))["page-announce"]).toEqual(["Route focus cleared."]);
 });
 
+test("R4f. item 102: the subway's trains keep to their track when a reloaded routes table lands, not from the next poll", async ({ page }) => {
+  const ctx = await bootInto(page, () => {});
+  await advance(page, POLL_MS);
+  // The latitudes of the track each train is gliding along, or null where it cuts straight from stop to stop.
+  const tracks = () => page.evaluate(() => [...trains.values()].map((r) => (r.latest._route ? r.latest._route.points.map(([lat]) => lat) : null)));
+  const of = (payload) => new Set(payload.flatMap((r) => r.polylines.flat().map(([lat]) => lat)));
+  const before = await tracks();
+  expect(before.length).toBeGreaterThan(0);
+  expect(before.every(Boolean), "on A's track").toBe(true);
+
+  const gate = heldSubwayRoutes(ctx, () => moved(fx.subwayRoutes()));
+  subwayMoves(ctx, B);
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect((await tracks()).every((track) => track === null), "no B train on A's track").toBe(true);
+  const polls = ctx.counts.subways;
+  gate.release();
+  await settle(page);
+  const after = await tracks();
+  expect(after.every(Boolean), "on B's track, the clock not moved").toBe(true);
+  expect(after.flat().some((lat) => of(moved(fx.subwayRoutes())).has(lat)), "and it is B's").toBe(true);
+  expect(ctx.counts.subways, "and no poll made").toBe(polls);
+});
+
+test("R4g. item 102: trains whose rows are not of the landed table's stamp stay on the track they had", async ({ page }) => {
+  // A 409 moves the subway's tables to B while the trains on screen are A's. Worked out again they would join
+  // nothing and leave the track; as drawn, they glide on along A's.
+  const ctx = await bootInto(page, () => {});
+  await advance(page, POLL_MS);
+  const onTrack = () => page.evaluate(() => [...trains.values()].map((r) => !!r.latest._route));
+  const before = await onTrack();
+  expect(before.every(Boolean) && before.length > 0).toBe(true);
+  ctx.stamps.subway = B;
+  await page.evaluate((stamp) => noteLiveStamps({ subway: stamp }), B);
+  await settle(page);
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
+  expect(await onTrack()).toEqual(before);
+});
+
 /* ---------------- item 98: Q24's window where something else is failing ----------------
 
    The three lengths past a minute that Step 4c's record accepts, each pinned as built and owed to the branch

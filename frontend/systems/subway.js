@@ -236,7 +236,7 @@ const routeIndex = new Map(); // route_id -> [{ points, cum }] for interpolation
 // so a loader keeps no state between runs that its build and swap do not replace
 // as a set (ruling 27).
 // The subway's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
-defineStaticTable("subwayRoutes", ["subway"], (g) => loadRouteLines(g));
+defineStaticTable("subwayRoutes", ["subway"], (g) => loadRouteLines(g), () => applyRowsAgain(trains, applyTrains));
 defineStaticTable("subwayStops", ["subway"], (g) => loadStations(g));
 
 // The ribbon layers the routes table drew, replaced as a set at a reload (swapLayerSet).

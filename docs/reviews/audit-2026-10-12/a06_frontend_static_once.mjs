@@ -105,8 +105,8 @@
  * not ask once, at the stamped URL, each time its rows' stamp moves; for each archive, a changed
  * coordinate not drawn or a replaced one still drawn, an entry for a station its generation lacks, a
  * board URL without its own archive's stamp, a vehicle wearing a name or a track of another version
- * than its rows' while the two differ (and, for NJ Transit, a link drawn or a glide to a stop of
- * another table's), an alert joined across stamps or to a station its publisher did not mean, a board
+ * than its rows' while the two differ (and, for NJ Transit, a link drawn or a join that would give a
+ * glide a stop of another table's), an alert joined across stamps or to a station its publisher did not mean, a board
  * asked without ?g= or read as another station's, a panel left on an old id, and a second page that
  * draws a cached table. A page that joined nothing at all: every such count has a control, taken by
  * the same reading while the stamps agree. In the second world, Metro-North not drawn after the first
@@ -849,8 +849,9 @@ const JOINS = `(() => {
   };
 })()`;
 // ITEM 33 FOR NJ TRANSIT'S STOPS: the links the page draws for its trains (njt.js's popup composes exactly this), and
-// the version of the table the target of the glide each would be given comes from (applyNjt's own line, for the reason
-// the subway's track is asked for and not read).
+// the version of the table that the page's join (staticJoin) would let each one's glide find its stop in. THE JOIN AND NOT
+// THE GLIDE: this is applyNjt's line written out again, for the reason the subway's track is asked for and not read, so it
+// is red where the join is wrong and says nothing of a page whose applyNjt no longer asks it. reload.spec.js R2i holds that.
 const LINKS = "[...njtTrainRecords.values()].filter((r) => njtAtItsStation(r.latest) && crossLinkHtml(`NJT|${r.latest.stop_id}`)).length";
 const GLIDE_LATS = `[...njtTrainRecords.values()].map((r) => (staticJoin(["njtStops"], "njt") ? njtGlideTrain(r.latest, njtStopCoords) : null))
   .filter(Boolean).map((glide) => glide.latitude)`;
@@ -1131,9 +1132,9 @@ for (const a of NAMES) {
   check(`${a}, the control: while they agreed its vehicles were joined to it, and to no other version`, t.joinedAgreed > 0 && t.joinedWrong === 0,
     `${t.joinedAgreed} joined, ${t.joinedWrong} of another version`, "more than 0; 0");
 }
-check("NJ Transit: at those steps no link was drawn and no train glided to a stop of another table's", tally.links.across === 0 && tally.glides.across === 0,
+check("NJ Transit: at those steps no link was drawn, and the page's join gave no train's glide a stop of another table's", tally.links.across === 0 && tally.glides.across === 0,
   `${tally.links.across} links, ${tally.glides.across} glides`, "0; 0");
-check("NJ Transit, the control: while they agreed the page drew links and glided trains", tally.links.agreed > 0 && tally.glides.agreed > 0,
+check("NJ Transit, the control: while they agreed the page drew links, and its join gave glides their stops", tally.links.agreed > 0 && tally.glides.agreed > 0,
   `${tally.links.agreed} links, ${tally.glides.agreed} glides`, "more than 0 each");
 for (const a of ALERTED) {
   const t = tally.of[a];

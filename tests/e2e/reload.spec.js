@@ -3390,6 +3390,91 @@ for (const sys of ROUTE_EXCHANGES.filter((s) => ["PATH", "NJT"].includes(s.name)
   });
 }
 
+/* ---------------- item 116: a station picked before AlertFeed has answered ---------------- */
+
+for (const sys of [...ALERTED, ...STOP_ONLY]) {
+  /* The page, its first /api/alerts answer `first`: held until `answer` is released, a failure, or in before the station
+     is picked. `board` holds the station's own answers as well, until `rows` is released. */
+  const openedBeforeAlerts = async (page, first, alerts, { board = false } = {}) => {
+    const [answer, rows] = [latch(), latch()];
+    const held = first === "is held" ? 1 : 0;
+    let asked = 0;
+    const ctx = await bootInto(
+      page,
+      (c) => {
+        if (held) {
+          // The alerts are held at boot on purpose: a station picked before their first answer is what is tested.
+          c.bootOrder = false;
+        }
+        for (const archive of Object.values(ALERT_ARCHIVES)) c.alertStamps[archive] = A;
+        c.overrides.alerts = async (route, fixtures) => {
+          asked += 1;
+          if (asked === 1 && first === "fails") return json(route, { detail: "warming" }, 503);
+          if (asked === 1 && held) await answer.held;
+          return json(route, { ...fixtures.alerts(), alerts, static_generations: { ...c.alertStamps } });
+        };
+        if (board) {
+          c.overrides[sys.board] = async (route) => {
+            await rows.held;
+            return json(route, { ...sys.body(), static_generations: { [sys.archive]: A } });
+          };
+        }
+      },
+      { held },
+    );
+    await watchRegions(page);
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, sys.key);
+    await settleHolding(page, { fetches: held + (board ? 2 : 0) }); // the panel's board and the popup's
+    expect(await page.evaluate(() => panelBody !== null), "its board is drawn").toBe(!board);
+    return { ctx, answer, rows };
+  };
+  const tick = (page) => page.evaluate(() => renderStationDetail({ tick: true }));
+
+  for (const first of ["is held", "fails"]) {
+    test(`R5o. ${sys.name}, whose first alerts answer ${first}: item 116: a station picked before it speaks what it brings, once`, async ({ page }) => {
+      const { ctx, answer } = await openedBeforeAlerts(page, first, [stopAlert(sys, "closed"), stopAlert(sys, "and more")]);
+      for (let second = 0; second < 3; second++) await tick(page);
+      expect((await panel(page)).detail).not.toContain("at this station");
+      expect(await alertWords(page)).toEqual([]);
+      if (first === "is held") {
+        answer.release();
+        await settle(page);
+        await tick(page);
+      } else {
+        await advance(page, 61_000); // the next alerts poll
+      }
+      expect((await panel(page)).detail).toContain("closed at this station");
+      expect(await alertWords(page)).toEqual(["2 new service alerts for this station."]);
+      await advance(page, 61_000);
+      expect((await alertWords(page)).length, "and not again").toBe(1);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+
+  test(`R5o. ${sys.name}, whose first alerts answer comes before its board: item 116: the board's own first write says them`, async ({ page }) => {
+    const { answer, rows } = await openedBeforeAlerts(page, "is held", [stopAlert(sys, "closed")], { board: true });
+    answer.release();
+    await settleHolding(page, { fetches: 2 });
+    rows.release();
+    await settle(page);
+    expect((await panel(page)).detail).toContain("closed at this station");
+    const written = (await regionTexts(page))["stations-announce"].filter(Boolean);
+    expect(written.filter((text) => text.includes("service alert"))).toEqual([expect.stringMatching(/^New service alert for this station\. ./)]);
+    await advance(page, 61_000);
+    expect((await alertWords(page)).length, "once").toBe(1);
+  });
+
+  test(`R5o. ${sys.name}, whose alerts were answered first: item 116: a station picked then speaks none of them`, async ({ page }) => {
+    await openedBeforeAlerts(page, "is answered", [stopAlert(sys, "closed")]);
+    expect((await panel(page)).detail).toContain("closed at this station");
+    await advance(page, 61_000);
+    expect(await alertWords(page)).toEqual([]);
+  });
+}
+
 /* ---------------- item 110: the search rows' route chips ---------------- */
 
 // Not the ferry's: its entries name no colour for a route (no `colorFor`), so its chips are the fallback always, as on

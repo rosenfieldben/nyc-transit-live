@@ -1006,10 +1006,14 @@ function alertStampOf(system) {
 // hold, and its first comparison would be a first look, which is silent: an alert that came with
 // AlertFeed's next answer was drawn and never said. So what AlertFeed carries is taken note of now, with
 // nothing shown and as a board that is behind would leave it, which has the first comparison ask of each
-// alert whether AlertFeed carried it already (item 106's second point). Not before AlertFeed has
-// answered once, when nothing is known to be new.
+// alert whether AlertFeed carried it already (item 106's second point).
+//
+// BEFORE ALERTFEED HAS ANSWERED THIS PAGE ONCE IT IS THE SAME (item 116): nothing is shown and nothing is
+// carried, so the alerts that its first answer brings to a station picked by then are spoken, as those
+// of a later answer are. One on the page when its station is picked is not: where the stamps agree that
+// pick is a first look and never comes here, and where they differ AlertFeed carries it already.
 function seedAlertsApart(system) {
-  if (panelAlertsAnnounced !== null || !stationsPanelOpen() || !alertsAnswered) return;
+  if (panelAlertsAnnounced !== null || !stationsPanelOpen()) return;
   panelAlertsAnnounced = [];
   panelAlertsUnder = { stamp: alertStampOf(system), behind: true, viaBoard: [], carried: alertsCarried(alertsIndex, system) };
 }

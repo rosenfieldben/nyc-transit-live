@@ -3492,9 +3492,6 @@ function bindStationPopup(marker, makeDescriptor) {
 // Active alerts indexed by (system, stop) and (system, route), rebuilt each poll.
 // Starts empty, so a popup opened before the first fetch simply shows no alerts.
 let alertsIndex = indexAlerts([]);
-// Whether /api/alerts has answered this page once, so that an empty index is what the feed carries and
-// not what has yet to be read (stations.js seedAlertsApart).
-let alertsAnswered = false;
 
 // Alerts freshness: the fetched_at the backend last reported, and the last banner
 // set. The alerts loop swallows failures (below), so without an explicit freshness
@@ -3569,7 +3566,6 @@ async function loadAlerts() {
     const body = await res.json();
     const list = body.alerts ?? [];
     alertsIndex = indexAlerts(list);
-    alertsAnswered = true;
     // Q24 (Release 2, Step 3): the stamps of the generations the server held as it answered,
     // which gate the alerts join to stations and start no reload.
     noteAlertStamps(body.static_generations);

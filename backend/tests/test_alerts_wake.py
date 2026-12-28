@@ -958,3 +958,50 @@ async def test_a_woken_fetch_that_left_njt_out_of_an_unfilled_index_says_nothing
     await pollers._refresh_alerts(main.app, wire, woken=True)
     assert entry["health"]["njt"] == health
     assert entry["alerts"] is None
+
+
+async def test_a_woken_fetch_names_the_new_stamp_once_its_slowest_feed_has_answered(
+    rows_world,  # noqa: F811
+    alerts_world,  # noqa: F811
+    monkeypatch,
+):
+    """Item 108: the server's half of Q24's window is a whole fetch. The six are asked together and
+    what they brought is applied when the last of them has answered, so a feed that takes 17 of its
+    20 s, failing nothing, holds every system's stamp for that long. The event loop's own clock is
+    moved, so the 17 s are the deadline's: at 21 the feed has failed, which ends the wait too."""
+    monkeypatch.setattr(njt_auth, "TOKEN_CACHE", await _cache_holding_a_token())
+
+    async def borrowed_post(url, _form, _borrowed):
+        return await alerts_world.njt_post(url)
+
+    monkeypatch.setattr(njt_auth, "njt_post_borrowed", borrowed_post)
+    loop = asyncio.get_running_loop()
+    real_time, moved = loop.time, [0.0]
+    monkeypatch.setattr(loop, "time", lambda: real_time() + moved[0])
+    wire = alerts_world
+    await wire.poll(set())
+
+    async def named() -> dict:
+        return (await get("/api/alerts")).json()["static_generations"]
+
+    for generation, before, after, seconds in (
+        (_generation_b(rows_world), STAMP_A, STAMP_B, 17),
+        (rows_world, STAMP_B, STAMP_A, 21),
+    ):
+        static_refresh.assign_njt(main.app, generation, now=TU_NOW)
+        wire.outcome(set())
+        waiting, release = wire.hold("ferry")
+        fetch = asyncio.create_task(pollers._refresh_alerts(main.app, wire, woken=True))
+        await waiting.wait()
+        await settle()
+        assert wire.arrived["njt"], "NJ Transit has answered"
+        moved[0] += seconds
+        await settle()
+        assert fetch.done() == (seconds > 20)
+        if seconds < 20:
+            assert await named() == {"njt": before}, "and is not yet named"
+            release.set()
+        await fetch
+        assert await named() == {"njt": after}
+        ok = {name: b["ok"] for name, b in (await get("/api/alerts")).json()["systems"].items()}
+        assert [name for name, up in ok.items() if not up] == ([] if seconds < 20 else ["ferry"])

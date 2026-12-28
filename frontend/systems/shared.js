@@ -2227,8 +2227,56 @@ function staticAnswerStamps(res) {
 // THE RELOAD TRIGGER AND NOTHING ELSE (item 33): no row is joined under these stamps; a vehicle
 // row is joined under its own envelope's (map.js, noteRowsStamps).
 function noteLiveStamps(raw) {
-  Object.assign(liveStamps, envelopeStamps(raw));
-  for (const table of staticTables.values()) reloadStaticIfBehind(table);
+  const named = envelopeStamps(raw);
+  Object.assign(liveStamps, named);
+  for (const table of staticTables.values()) {
+    reloadStaticIfBehind(table);
+    // A table that holds a publication's nothing asks again now, and not when its wait is out.
+    if (table.wake && table.archives.some((archive) => named[archive] != null)) table.wake();
+  }
+}
+
+// RULING 87 AND ITEM 96: A TABLE THAT TOOK AN EMPTY ANSWER GOES ON ASKING UNTIL ONE CARRIES SOMETHING.
+// Two builds of one publication carry one stamp and can differ in body (item 31): a server that started
+// on a damaged copy answers [] under the stamp it answers with once the copy is repaired, so no stamp
+// will ever tell this page that the lines have come. It asks as a loader always has after an empty
+// answer, on retryUntil's backoff, AND AT ITS SYSTEM'S NEXT POLL, which ends the wait (noteLiveStamps):
+// the backoff's longest is two polls. One loop to a table, whichever answer was the empty one.
+//
+// AT THE BARE URL, which the server revalidates: the stamped one is answered from the browser's own
+// cache for an hour, with the very [] this asks past. AND NEVER BESIDE A REFETCH: this keeps a refetch's
+// two notes while it asks. `inFlight`, so neither one's answer lands on the other's; `askedFor`, so lines
+// that came from a newer publication than the rows' are not given up for the rows' own nothing, which the
+// envelopes go on naming for as long as the rows trail.
+function askWhileEmpty(table) {
+  if (table.asking || typeof table.load !== "function") return;
+  table.asking = true;
+  let taken = true; // the first turn is the empty answer just taken: it asks nothing
+  const sleep = (ms) => new Promise((resolve) => {
+    table.wake = resolve;
+    setTimeout(resolve, ms);
+  });
+  retryUntil(async () => {
+    table.wake = null;
+    if (table.empty && !table.inFlight && !taken) {
+      table.inFlight = true;
+      table.askedFor = staticLoaderKey(table.archives, liveStamps);
+      try {
+        await table.load(null);
+      } finally {
+        table.inFlight = false;
+        reloadStaticIfBehind(table);
+      }
+    }
+    taken = false;
+    table.asking = table.empty;
+    return !table.empty;
+  }, { ...staticRetryOptions(), sleep });
+}
+
+// The backoff every static loader retries on: map.js's, or its defaults where that has not run.
+function staticRetryOptions() {
+  return typeof staticRetryOpts === "object" ? staticRetryOpts : { baseMs: 1000, capMs: 30000 };
 }
 
 function reloadStaticIfBehind(table) {
@@ -2241,7 +2289,6 @@ function reloadStaticIfBehind(table) {
   if (!decision.refetch) return;
   table.inFlight = true;
   table.askedFor = decision.key;
-  const options = typeof staticRetryOpts === "object" ? staticRetryOpts : { baseMs: 1000, capMs: 30000 };
   // ON retryUntil's OWN BACKOFF, and abandoned the moment the envelope's stamp moves on
   // (ruling 26): the attempt then answers "done" without asking, and the next decision is
   // made against the stamp the envelopes name now.
@@ -2252,7 +2299,7 @@ function reloadStaticIfBehind(table) {
       return true;
     }
     return table.load(decision.g);
-  }, options).finally(() => {
+  }, staticRetryOptions()).finally(() => {
     table.inFlight = false;
     // AN ABANDONED ATTEMPT GAVE THE TABLES NO ANSWER, so its stamp was never the server's word
     // (ruling 26 counts an answer, not an ask) and is asked again if the envelopes name it
@@ -2294,7 +2341,8 @@ function keepStaticStamps(name, archives, stamps) {
 // A table that takes an answer (rulings 24 and 26): an answer naming the stamps the table
 // already holds replaces nothing; otherwise `build` makes the new set and its commit swaps it
 // in. A build or a commit that throws leaves the old set standing, and the loader's retry
-// asks again.
+// asks again. ONE ANSWER IS TAKEN UNDER THE STAMP THE TABLE HOLDS: something, where what it took
+// under that stamp was nothing (item 96).
 //
 // ITEM 35: THE TABLE'S STAMP IS PART OF THE SWAP. It is set before the commit runs, so every
 // render the swap causes (the panel's, a moved popup's, an open vehicle popup's) joins the new
@@ -2308,7 +2356,9 @@ function keepStaticStamps(name, archives, stamps) {
 // before it, so a first load is still read as a first load.
 function takeStaticTable(name, answer, build) {
   const table = staticTables.get(name);
-  if (table && !staticAnswerReplaces(table.loaded, table.stamps, answer.stamps)) return true;
+  const empty = Array.isArray(answer.body) && !answer.body.length;
+  const fills = table && table.empty && !empty;
+  if (table && !fills && !staticAnswerReplaces(table.loaded, table.stamps, answer.stamps)) return true;
   const staged = build();
   if (!table) {
     staged.commit();
@@ -2327,7 +2377,9 @@ function takeStaticTable(name, answer, build) {
   } finally {
     table.committing = null;
   }
+  table.empty = empty;
   if (!was.loaded) redrawAtFirstLoad(table);
+  if (empty) askWhileEmpty(table);
   return true;
 }
 

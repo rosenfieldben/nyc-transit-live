@@ -1531,10 +1531,9 @@ test("R3h. item 86: a first railroad answer naming one system stamps that system
 /* ---------------- ruling 87: an answer that names a stamp is taken, whatever it carries ---------------- */
 
 for (const sys of SYSTEMS) {
-  test(`R3i. ${sys.name}: ruling 87: a swap to a publication that draws no line lets the replaced one's lines go, and the loader settles`, async ({ page }) => {
+  test(`R3i. ${sys.name}: ruling 87: a swap to a publication that draws no line lets the replaced one's lines go`, async ({ page }) => {
     // The design's owed case (6.3, Known gaps: "a swap from shapes to none, reading the lines drawn"). As first
-    // built the empty answer replaced nothing: the old publication's lines stayed drawn, and the loader asked
-    // again for as long as the publication lasted.
+    // built the empty answer replaced nothing: the old publication's lines stayed drawn.
     const ctx = await boot(page);
     const before = await drawn(page, sys.name);
     expect(before.lines.length, "lines are drawn before the swap").toBeGreaterThan(0);
@@ -1560,13 +1559,22 @@ for (const sys of SYSTEMS) {
         return { glides: !!glide, slice: !!(glide && glide._route) };
       })).toEqual({ glides: true, slice: false });
     }
-    // Settled: one request, whose answer was taken, and none after it however many polls name B.
+    // A wholly empty answer never settles its loader (item 96): it is asked past at every poll, at the bare URL.
+    // One system's empty half of a railroad answer that carries the other's does settle, as on main (a known gap).
     await advance(page, 4 * POLL_MS);
-    expect(ctx.urls[sys.routes].length).toBe(asked + 1);
+    const since = ctx.urls[sys.routes].slice(asked).map((url) => new URL(url).search);
+    if (other) expect(since.length, "one request, whose answer was taken").toBe(1);
+    else {
+      expect(since[0]).toBe(`?g=${B}`);
+      expect(since.slice(1).every((search) => search === ""), "asked past at the bare URL alone").toBe(true);
+      await advance(page, 2 * POLL_MS);
+      expect(ctx.urls[sys.routes].length - asked - since.length, "once a poll, its own waits by now the longer").toBe(2);
+    }
+    expect((await drawn(page, sys.name)).lines).toEqual([]);
   });
 }
 
-test("R3j. ruling 87: a first load of publications that draw no line settles on its first answer, and an unnamed empty one is asked for again", async ({ page }) => {
+test("R3j. ruling 87: a first load of publications that draw no line is taken at its first answer, and an unnamed empty one is taken as nothing", async ({ page }) => {
   const NAMES = ["subwayRoutes", "railroadRoutes", "pathRoutes", "njtRoutes"];
   let empties = 0;
   const ctx = await installMocks(page);
@@ -1580,12 +1588,124 @@ test("R3j. ruling 87: a first load of publications that draw no line settles on 
   await page.goto("/");
   await settle(page);
   const loaded = () => page.evaluate(() => [...staticTables.values()].filter((t) => !t.loaded).map((t) => t.name));
-  expect(await loaded(), "all but the ferry's have settled").toEqual(["ferryRoutes"]);
+  expect(await loaded(), "all but the ferry's are taken").toEqual(["ferryRoutes"]);
   await advance(page, 4 * POLL_MS);
   expect(await loaded()).toEqual([]);
-  for (const name of NAMES) expect(ctx.urls[name].length, `${name} was asked once`).toBe(1);
-  expect(ctx.urls.ferryRoutes.length, "the ferry's was asked again until it named a schedule").toBe(3);
+  expect(ctx.urls.ferryRoutes.length, "the ferry's was asked again until it named a schedule, and no more").toBe(3);
   expect((await drawn(page, "ferry")).lines.length).toBeGreaterThan(0);
+});
+
+/* ---------------- item 96: an empty answer under a stamp is taken, and asked for again ---------------- */
+
+for (const { name, routes, live } of [
+  { name: "NJT", routes: "njtRoutes", live: "njt" },
+  { name: "subway", routes: "subwayRoutes", live: "subways" },
+]) {
+  test(`R3q. ${name}: item 96: lines that come under the stamp an empty answer named are drawn at the system's next poll`, async ({ page }) => {
+    // Two builds of one publication carry one stamp and can differ in body (item 31): the server started on a
+    // damaged copy, whose build draws no line, and repairs it later under the stamp it named all along. No
+    // stamp will ever move, so a loader that settled on the first answer would never draw a line.
+    const ctx = await bootInto(page, (c) => {
+      c.tables[routes] = () => [];
+    });
+    const asks = () => ctx.urls[routes].map((url) => new URL(url).search);
+    await advance(page, 4 * POLL_MS + 1_000);
+    expect((await drawn(page, name)).lines, "nothing to draw yet").toEqual([]);
+    expect(asks().every((search) => search === ""), "at the bare URL, which the server revalidates").toBe(true);
+
+    // Repaired a second after a poll: nothing until the next one, which draws them, well inside the thirty
+    // seconds main's own backoff has reached by now.
+    delete ctx.tables[routes];
+    await advance(page, POLL_MS - 2_000);
+    expect((await drawn(page, name)).lines).toEqual([]);
+    await advance(page, 1_000);
+    await settle(page);
+    const lines = (await drawn(page, name)).lines;
+    expect(lines.length, "drawn at the next poll").toBeGreaterThan(0);
+    expect((await drawn(page, name)).stamps[1], "under the stamp the empty answer named").toContain(A);
+
+    // And settled: an answer that carried something ends the asking.
+    const asked = asks().length;
+    await advance(page, 6 * POLL_MS);
+    expect(asks().length).toBe(asked);
+    expect((await drawn(page, name)).lines).toEqual(lines);
+  });
+
+  test(`R3r. ${name}: item 96: with its feed failing no poll names a stamp, and the lines come on the loader's own backoff, as on main`, async ({ page }) => {
+    const ctx = await bootInto(page, (c) => {
+      c.tables[routes] = () => [];
+    });
+    ctx.overrides[live] = (route) => json(route, { detail: "upstream" }, 502);
+    await advance(page, 8 * POLL_MS);
+    expect((await drawn(page, name)).lines).toEqual([]);
+    delete ctx.tables[routes];
+    await advance(page, 30_000); // map.js's STATIC_RETRY_CAP_MS, the longest wait
+    await settle(page);
+    expect((await drawn(page, name)).lines.length).toBeGreaterThan(0);
+  });
+}
+
+test("R3s. item 96: lines of a newer publication than the rows' are kept while the rows' own publication draws none", async ({ page }) => {
+  // The rows trail: they were decoded under A, which draws no line, and the server's newest is B, which draws
+  // some. The page follows its rows to A's nothing, asks past it and is given B's lines, which it keeps: were
+  // the envelopes' A asked for again, the lines would come and go at every poll for as long as the rows trail.
+  const ctx = await bootInto(page, (c) => {
+    c.stamps.njt = B;
+    c.rowsTables.njtRoutes = () => [];
+  });
+  await advance(page, POLL_MS);
+  await settle(page);
+  const seen = await page.evaluate(() => {
+    window.__lineCounts = [];
+    for (const name of ["addLayer", "removeLayer"]) {
+      const was = njtRouteLines[name].bind(njtRouteLines);
+      njtRouteLines[name] = (layer) => {
+        const result = was(layer);
+        window.__lineCounts.push(njtRouteLines.getLayers().length);
+        return result;
+      };
+    }
+    return njtRouteLines.getLayers().length;
+  });
+  expect(seen, "the newest publication's lines").toBeGreaterThan(0);
+  expect((await njtStamps(page))[1]).toEqual({ njt: B });
+  const asked = ctx.urls.njtRoutes.length;
+  await advance(page, 4 * POLL_MS);
+  expect(await page.evaluate(() => window.__lineCounts), "no line taken off or put on").toEqual([]);
+  expect(ctx.urls.njtRoutes.length, "and nothing asked").toBe(asked);
+});
+
+test("R3x. item 96: an answer asked past an empty one before a swap never lands on the swap's tables", async ({ page }) => {
+  // The page holds A's nothing and is asking past it when the server moves to B, which draws lines. The two asks
+  // are never out together: the answer the first is waiting for was made before the swap, and taken after B's it
+  // would take B's lines off again until the next poll.
+  const gate = latch();
+  const ctx = await bootInto(page, (c) => {
+    c.tables.njtRoutes = () => [];
+  });
+  await advance(page, 4 * POLL_MS);
+  let held = 0;
+  ctx.overrides.njtRoutes = async (route, fixtures) => {
+    if (new URL(route.request().url()).searchParams.has("g")) {
+      return json(route, fixtures.njtRoutes(), 200, { "X-Static-Generations": `njt=${B}` });
+    }
+    held += 1;
+    await gate.held;
+    return json(route, [], 200, { "X-Static-Generations": `njt=${A}` });
+  };
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect(held, "asking past A's nothing").toBe(1);
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect((await njtStamps(page))[1], "B's is not asked for beside it").toEqual({ njt: A });
+  gate.release();
+  await settle(page);
+  expect((await njtStamps(page))[1], "and is, the moment it is answered").toEqual({ njt: B });
+  expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
+  expect(held).toBe(1);
 });
 
 /* ---------------- ruling 89: a station with no served name, and a route the next schedule renumbers ---------------- */

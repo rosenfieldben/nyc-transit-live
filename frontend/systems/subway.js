@@ -225,10 +225,11 @@ const routeIndex = new Map(); // route_id -> [{ points, cum }] for interpolation
 // FAILED (and is retrying server-side), its endpoints serve [] under Cache-Control
 // no-cache, precisely so a browser will come back and see the healed state; and
 // while it is still LOADING they 503. An empty list is "ask again later" only
-// where it names no stamp, though (Release 2, Step 4c; ruling 87, helpers.js's
-// staticListTaken): one that names the publication it was built from is that
-// publication's answer, a schedule that draws no line, and settles the loader as
-// any other does. Each attempt stays all-or-nothing (populate only after the
+// and nothing else where it names no stamp (Release 2, Step 4c; ruling 87, helpers.js's
+// staticListTaken): one that names the publication it was built from is taken as
+// that publication's answer, a schedule that draws no line, AND is asked past, by
+// shared.js's askWhileEmpty, since a repaired build of the same publication may
+// draw some. Each attempt stays all-or-nothing (populate only after the
 // full payload parsed), so a retry can never double-add markers or polylines.
 // SINCE RELEASE 2, STEP 3 A LOADER THAT RETURNED TRUE CAN RUN AGAIN: a reload
 // (shared.js's reloadStaticIfBehind) calls it with the stamp a live answer named,

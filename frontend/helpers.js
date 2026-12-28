@@ -6506,12 +6506,14 @@ function reloadedRowFocus(focusedKey, oldEntries, newEntries, rowKeys) {
    boards included, and those are driven in node without systems/shared.js loaded. No DOM, no
    Leaflet: the fetch, the swap and the reload are systems/shared.js's. */
 
-// loader name -> { name, archives, load, redraw, loaded, stamps, inFlight, askedFor, committing }: the
+// loader name -> { name, archives, load, redraw, loaded, stamps, inFlight, askedFor, committing, ... }: the
 // stamps its own last answer named (ruling 24, never the stamps its URL asked for), whether it
 // has taken a first answer, rulings 25 and 26's bookkeeping, and, while a swap commits, whether
 // that swap replaces a table (item 35). `load(g)` runs the loader again for a refetch; a loader
 // with none (AirTrain, which no live answer names) keeps its stamp and is never refetched. `redraw`,
-// where a loader has one, draws again the marks its first load finds on screen (ruling 88).
+// where a loader has one, draws again the marks its first load finds on screen (ruling 88). `empty`,
+// `asking` and `wake` are for a table whose answer carried nothing, which goes on being asked for
+// (item 96).
 const staticTables = new Map();
 // THE RELOAD TRIGGER (ruling 25): archive -> the stamp the latest live answer named, a vehicle
 // envelope, an arrivals envelope or a 409's header. It starts refetches and nothing else: no
@@ -6532,7 +6534,13 @@ const alertStamps = {};
 let joinStampsOverride = null;
 
 function defineStaticTable(name, archives, load = null, redraw = null) {
-  const table = { name, archives, load, redraw, loaded: false, stamps: null, inFlight: false, askedFor: null, committing: null };
+  const table = {
+    name, archives, load, redraw,
+    loaded: false, stamps: null, committing: null,
+    inFlight: false, askedFor: null,
+    // Whether the answer it last took carried nothing, and the loop that goes on asking (item 96).
+    empty: false, asking: false, wake: null,
+  };
   staticTables.set(name, table);
   return table;
 }

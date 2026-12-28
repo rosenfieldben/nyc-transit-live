@@ -99,8 +99,9 @@ async function loadNjtRoutes(g = null) {
   // retrying) load and a deployment with no NJT credentials, which name no stamp and
   // are asked again; and a READY load whose publication carried no shapes.txt, a
   // legitimate steady state, which names its publication and is taken, so a map that
-  // drew another publication's lines lets them go. Until Step 4c all three were
-  // retried, for the life of a publication with no shapes. The stations and the
+  // drew another publication's lines lets them go. All three are asked past, as they
+  // always were, the last by shared.js's askWhileEmpty: a damaged copy's build and its
+  // repaired one carry one stamp, and only asking finds the lines. The stations and the
   // trains do not wait on this: they are separate loaders and a separate poll, so an
   // NJT with no geometry still draws its whole railroad minus the lines, which is
   // decision (a) of this phase.

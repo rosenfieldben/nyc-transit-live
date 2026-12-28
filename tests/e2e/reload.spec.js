@@ -1718,8 +1718,10 @@ test("R3x. item 96: an answer asked past an empty one before a swap never lands 
     return json(route, [], 200, { "X-Static-Generations": `njt=${A}` });
   };
   await page.evaluate(() => void refreshAll());
+  // The count is this side's, kept by the route handler, which runs after the page has the fetch out: so it is waited
+  // for, and not read (item 109: read, it was 0 in 3 runs of 30).
+  await expect.poll(() => held, "asking past A's nothing").toBe(1);
   await settleHolding(page, { fetches: 1 });
-  expect(held, "asking past A's nothing").toBe(1);
   ctx.stamps.njt = B;
   ctx.rows.njt = B;
   await page.evaluate(() => void refreshAll());
@@ -1748,6 +1750,7 @@ test("R4b. item 96: a poll that names a swap asks for its table alone, and not p
   ctx.stamps.njt = B;
   ctx.rows.njt = B;
   await page.evaluate(() => void refreshAll());
+  await expect.poll(() => ctx.urls.njtRoutes.length, "the held ask is in the mock's list (item 109)").toBeGreaterThan(asked);
   await settleHolding(page, { fetches: 1 });
   expect(ctx.urls.njtRoutes.slice(asked).map((url) => new URL(url).search)).toEqual([`?g=${B}`]);
   gate.release();

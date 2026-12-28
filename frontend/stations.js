@@ -41,8 +41,10 @@ let panelBody = null;
 let panelSeq = 0;
 let panelTimer = null;
 // The last SHAPED payload announced. The announcement guard compares payloads, never
-// rendered text, and it advances only when the live region was actually written. See
-// announcementWorthy in helpers.js and speakPanel below.
+// rendered text, and it advances only when the live region was actually written, but for
+// one thing: a board spoken with its names out takes beside it the first board since whose
+// names are in (`named`, helpers.js boardSpoken), which is what later rows are told apart
+// from. See announcementWorthy in helpers.js and speakPanel below.
 let panelAnnounced = null;
 // The first-load failure for the SELECTED station, retained rather than left to the
 // rendered DOM. Round 2 of the review caught why it has to be state: reopening the
@@ -1080,10 +1082,14 @@ function announceState(text, tick, alertSpeech = null) {
 // when the ARRIVALS changed in a way a rider would care about. announcementWorthy is
 // the guard and helpers.js documents its four clauses. panelAnnounced advances only
 // when the door actually opened, so a tick can neither speak nor quietly consume the
-// change that the next real render owes the rider.
+// change that the next real render owes the rider. (What a board spoken with its names out
+// is compared by moves on a render that may speak and finds no news: boardSpoken, ruling 107.)
 function announceArrivals(shaped, staleLine, tick, alertSpeech = null) {
   if (!panelStation) return;
   const worthy = announcementWorthy(panelAnnounced, shaped);
+  // Compared where it may be spoken, and no news: its names, if they are in, are what the next
+  // board's rows are told apart from (ruling 107). Not on a tick, which uses up no change.
+  if (!worthy && !tick) panelAnnounced = boardSpoken(panelAnnounced, shaped);
   const arrivals = worthy ? arrivalsSpeech(shaped, staleLine) : null;
   if (!speakPanel(alertSpeech, tick, arrivals)) return;
   // THE TWO HALVES KEEP SEPARATE BOOKKEEPING, because the rider may have heard one

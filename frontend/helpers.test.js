@@ -53,6 +53,7 @@ const {
   arrivalSentence,
   ANNOUNCE_LEAD_SHIFT_S,
   announcementWorthy,
+  boardSpoken,
   alertsCarried,
   stationAlertNews,
   trainLatLng,
@@ -2844,6 +2845,37 @@ test("Step 4c: RULING 89: the announcer tells rows apart by what it says of them
   assert.equal(announcementWorthy(spoken, board({ ...renumbered, namesOut: true, at: 240 + ANNOUNCE_LEAD_SHIFT_S + 1 })), true, "a longer wait");
   // A route the schedule names nothing for is said by its id, so its id is what is said.
   assert.equal(announcementWorthy(board({ names: {} }), board({ names: {}, id: "19", stamp: B })), true);
+});
+
+test("Step 4c: RULING 107: a board spoken with its names out is compared by what is said from the first board whose names are in", () => {
+  const now = 1_700_000_000;
+  const [A, B] = ["a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2"];
+  const names = { 862: "Newark - World Trade Center", 859: "Hoboken - World Trade Center" };
+  // PATH's rows carry no train number, so across a swap with the names out nothing tells them apart.
+  const board = ({ id = "862", stamp = A, namesOut = false, at = 240 } = {}) =>
+    shapeStationArrivals(
+      "path",
+      { fetched_at: now, served_at: now, directions: { "To New York": [{ route_id: id, arrival: now + at }] } },
+      now,
+      { nameFor: (route) => (namesOut ? null : names[route] ?? null), stamp, namesOut },
+    );
+  const spoken = board({ namesOut: true });
+  const settled = board({ stamp: B });
+  assert.equal(announcementWorthy(spoken, settled), false, "the names' return says nothing");
+  assert.equal(announcementWorthy(spoken, board({ id: "859", stamp: B })), false, "the memo as it was: the change unheard");
+  const memo = boardSpoken(spoken, settled);
+  assert.equal(announcementWorthy(memo, board({ id: "859", stamp: B })), true, "and told, once a board with its names in has been compared");
+  assert.equal(announcementWorthy(memo, settled), false);
+  assert.equal(announcementWorthy(memo, board({ stamp: B, namesOut: true })), false, "the names out again, for a poll of the next swap");
+  // THE LEAD IS MEASURED FROM THE BOARD LAST SPOKEN: two moves of forty seconds are a minute and a third.
+  const drifted = boardSpoken(spoken, board({ at: 280 }));
+  assert.equal(announcementWorthy(drifted, board({ at: 240 + ANNOUNCE_LEAD_SHIFT_S })), false);
+  assert.equal(announcementWorthy(drifted, board({ at: 241 + ANNOUNCE_LEAD_SHIFT_S })), true);
+  // Only from a board whose names are in, once, and never where the spoken board's were.
+  assert.equal(boardSpoken(spoken, board({ namesOut: true })), spoken);
+  assert.equal(boardSpoken(memo, board({ id: "859" })), memo);
+  assert.equal(boardSpoken(settled, board({ id: "859" })), settled);
+  assert.equal(boardSpoken(null, settled), null);
 });
 
 test("Step 4c: ITEM 106: across a moved stamp, and while the board is behind, an alert is news by what AlertFeed carries and not by what is shown", () => {

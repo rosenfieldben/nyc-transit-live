@@ -5732,7 +5732,7 @@ function arrivalSentence(row, noun = "train", timeZone = "America/New_York") {
 const ANNOUNCE_LEAD_SHIFT_S = 60;
 
 // WHAT A ROW IS TOLD APART BY, BETWEEN THE BOARD LAST SPOKEN AND THE NEXT (ruling 89, Release 2's
-// Step 4c). The words, where both boards have them: the route's name, or the id where the schedule
+// Step 4c), or the board since whose names were the first to be in (ruling 107, boardSpoken). The words, where both boards have them: the route's name, or the id where the schedule
 // names no such route, which is then what is said (arrivalSentence). A ROUTE ID IS NOT SAID WHERE A
 // NAME IS, so a publication that renumbers a route under the same departures changes nothing a
 // rider hears, and a route it renames is news.
@@ -5820,6 +5820,10 @@ function arrivalsSignature(shaped, known) {
 //
 // `prev` and `next` are shaped payloads. A first render (no prev) announces once,
 // because the arrivals appearing IS the news.
+//
+// `prev.named` (ruling 107), where it is there, is the first board since whose names were in, held by
+// boardSpoken: the ROWS are told apart from that one, and everything else is measured from the board
+// last spoken.
 function announcementWorthy(prev, next) {
   if (!next) return false;
   if (!prev) return true;
@@ -5829,17 +5833,20 @@ function announcementWorthy(prev, next) {
   // stays present, and a change of KIND is news exactly as it is for a row's qualifier. A
   // line that only counts up keeps its kind and stays quiet.
   if ((prev.systemLineKind ?? "") !== (next.systemLineKind ?? "")) return true; // clause 4
-  const known = rowsKnownBy(prev, next);
+  const told = prev.named ?? prev;
+  const known = rowsKnownBy(told, next);
   const before = arrivalsSignature(prev, known);
+  const rows = arrivalsSignature(told, known);
   const after = arrivalsSignature(next, known);
   const names = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const name of names) {
     const a = before[name];
     const b = after[name];
     if (!a || !b) return true; // clause 1: a bucket came or went
-    if (a.routes.length !== b.routes.length) return true; // clause 2
-    for (let i = 0; i < a.routes.length; i++) {
-      if (a.routes[i] !== b.routes[i]) return true; // clause 2
+    const routes = rows[name] ? rows[name].routes : a.routes;
+    if (routes.length !== b.routes.length) return true; // clause 2
+    for (let i = 0; i < routes.length; i++) {
+      if (routes[i] !== b.routes[i]) return true; // clause 2
     }
     if ((a.kinds || []).join("|") !== (b.kinds || []).join("|")) return true; // clause 4
     if (a.lead == null !== (b.lead == null)) return true;
@@ -5848,6 +5855,18 @@ function announcementWorthy(prev, next) {
     }
   }
   return false;
+}
+
+// RULING 107 (Release 2's Step 4c): THE WEAKER COMPARISON LASTS NO LONGER THAN THE NAMES ARE OUT. The
+// memo moves only when a board is spoken, so one spoken with its names out went on being compared by
+// id, or across a swap by train number alone, for as long as nothing else was news, and a system whose
+// rows carry no train number (PATH) was never told that a departure's route had changed. So `spoken`,
+// which was compared with `board` on a render that may speak and found it no news, remembers the first
+// such board whose names are in. Only what the rows are told apart by moves to it: the lead's minute,
+// the kinds and the system line are still the spoken board's, and the names' return is itself no news.
+function boardSpoken(spoken, board) {
+  if (!spoken || !(spoken.named ?? spoken).namesOut || board.namesOut) return spoken;
+  return { ...spoken, named: board };
 }
 
 /* ---------------- A2: what a marker is called ---------------- */
@@ -6848,7 +6867,7 @@ if (typeof module !== "undefined" && module.exports) {
     countdownParts, spokenCountdown, STATION_RESULT_CAP, SUBWAY_BUCKET_ORDER,
     foldStationName, stationQueryTokens, stationMatchesTokens, searchStations,
     stationOverflowLine, shapeStationArrivals, arrivalSentence, clockTimeLabel,
-    ANNOUNCE_LEAD_SHIFT_S, arrivalsSignature, announcementWorthy,
+    ANNOUNCE_LEAD_SHIFT_S, arrivalsSignature, announcementWorthy, boardSpoken,
     // A2: map semantics and the interaction floor.
     joinName, subwayTrainName, railroadTrainName, pathTrainName, ferryBoatName,
     busName, compassPoint, airtrainStationName, COMPASS_POINTS, railroadSystemLabel,

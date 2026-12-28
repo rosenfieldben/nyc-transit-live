@@ -2883,7 +2883,7 @@ test("R4o. AS BUILT (a known gap, item 104): a page behind on one railroad, the 
   expect(await popupText(page)).not.toMatch(LOADING);
 });
 
-/* ---------------- item 106: what the panel's alert announcer says of a swap ---------------- */
+/* ---------------- items 106 and 107: what the panel's two announcers say of a swap ---------------- */
 
 const ALERTED = [
   { name: "subway", system: "subway", archive: "subway", key: "subway|127", stops: "subwayStops", routes: "subwayRoutes", board: "subwayArrivals", viaBoard: "7", standingRoute: "1",
@@ -3337,5 +3337,52 @@ for (const sys of [ALERTED[0], ...STOP_ONLY]) {
     expect((await panel(page)).detail).toContain("an edited alert");
     await advance(page, 61_000);
     expect(await alertWords(page), "and it is not spoken later").toEqual([]);
+  });
+}
+
+for (const sys of ROUTE_EXCHANGES.filter((s) => ["PATH", "NJT"].includes(s.name))) {
+  test(`R5e. ${sys.name}: item 107: a board first spoken with its names out is compared by what is said once they are in, so a departure's change of route after a swap is told`, async ({ page }) => {
+    // The routes table is out when the board is spoken, and lands; the schedule swaps, and the new board settles.
+    // Nothing in that is news. Then the same departure is on another route: PATH's rows carry no train number, and
+    // compared by that alone the change was never said.
+    const [was, now] = sys.ids;
+    let boardRoute = was;
+    let elapsed = 0;
+    const move = async (ms) => {
+      await advance(page, ms);
+      elapsed += ms / 1_000;
+    };
+    const dated = (body) => JSON.parse(JSON.stringify(body), (key, value) => (key === "observed_at" && value != null ? value + elapsed : value));
+    const ctx = await installMocks(page);
+    Object.assign(ctx.stamps, STAMPED_A);
+    Object.assign(ctx.rows, STAMPED_A);
+    ctx.overrides[sys.arrivals] = (route) => json(route, { ...dated(sys.board(boardRoute)), static_generations: { [sys.archive]: ctx.rows[sys.archive] } });
+    ctx.overrides[sys.routes] = (route) => json(route, { detail: "warming" }, 503);
+    await freeze(page, fx.FROZEN_MS);
+    await page.goto("/");
+    await settle(page);
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, sys.key);
+    await settle(page);
+    const nameOf = (id) => fx[sys.routes]().find((r) => sys.inSystem(r) && r[sys.idField] === id).name;
+    expect((await regions(page)).stationsAnnounce, "spoken with the name out").not.toContain(nameOf(was));
+    await watchRegions(page);
+    const said = async () => (await regionTexts(page))["stations-announce"].filter(Boolean);
+
+    delete ctx.overrides[sys.routes];
+    await move(3 * POLL_MS);
+    expect((await panel(page)).detail, "the names are in").toContain(nameOf(was));
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    await move(2 * POLL_MS);
+    expect(await said(), "the names' return, and the swap").toEqual([]);
+
+    boardRoute = now;
+    await move(POLL_MS);
+    expect(await said()).toEqual([expect.stringContaining(nameOf(now))]);
+    await move(2 * POLL_MS);
+    expect((await said()).length, "once").toBe(1);
   });
 }

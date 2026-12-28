@@ -3386,3 +3386,76 @@ for (const sys of ROUTE_EXCHANGES.filter((s) => ["PATH", "NJT"].includes(s.name)
     expect((await said()).length, "once").toBe(1);
   });
 }
+
+/* ---------------- item 110: the search rows' route chips ---------------- */
+
+// Not the ferry's: its entries name no colour for a route (no `colorFor`), so its chips are the fallback always, as on
+// main.
+for (const sys of [
+  { name: "LIRR", archive: "railroad_LIRR", stops: "railroadStops", routes: "railroadRoutes", query: "Jamaica", key: "LIRR|12" },
+  { name: "Metro-North", archive: "railroad_MNR", stops: "railroadStops", routes: "railroadRoutes", query: "Grand Central", key: "MNR|1" },
+  { name: "PATH", archive: "path", stops: "pathStops", routes: "pathRoutes", query: "World Trade", key: "PATH|26734", two: true, fallback: "rgb(84, 110, 122)" },
+  { name: "NJT", archive: "njt", stops: "njtStops", routes: "njtRoutes", query: "New York", key: "NJT|109", two: true },
+]) {
+  test(`R5f. ${sys.name}: item 110: a search row's route chips take their colours when the routes table lands, the row and focus left where they were`, async ({ page }) => {
+    const ctx = await installMocks(page);
+    Object.assign(ctx.stamps, STAMPED_A);
+    Object.assign(ctx.rows, STAMPED_A);
+    ctx.overrides[sys.routes] = (route) => json(route, { detail: "warming" }, 503);
+    await freeze(page, fx.FROZEN_MS);
+    await page.goto("/");
+    await settle(page);
+    await page.evaluate((query) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      stationsSearch.value = query;
+      renderStationResults();
+    }, sys.query);
+    const chips = () =>
+      page.evaluate((key) => [...document.querySelectorAll(`[data-station-key="${key}"] .station-chip`)].map((el) => `${el.style.background} on ${el.style.color}`), sys.key);
+    const before = await chips();
+    expect(before.length, "the row has chips").toBeGreaterThan(sys.two ? 1 : 0);
+    expect(new Set(before), "and they all wear the fallback").toEqual(new Set([`${sys.fallback ?? "rgb(109, 110, 113)"} on rgb(255, 255, 255)`]));
+    await page.evaluate((key) => {
+      window.__row = document.querySelector(`[data-station-key="${key}"]`);
+      window.__row.focus();
+    }, sys.key);
+    await watchRegions(page);
+    const kept = () => page.evaluate((key) => [window.__row === document.querySelector(`[data-station-key="${key}"]`), document.activeElement === window.__row], sys.key);
+
+    delete ctx.overrides[sys.routes];
+    await page.waitForFunction((name) => typeof staticTables !== "undefined" && staticTables.has(name), sys.routes);
+    await advance(page, POLL_MS);
+    const landed = await chips();
+    expect(landed.filter((chip, i) => chip === before[i]), "every one coloured").toEqual([]);
+    expect(new Set(landed).size, "each in its own route's").toBe(landed.length);
+    expect(await kept(), "the same row, and focus on it").toEqual([true, true]);
+    expect((await regionTexts(page))["stations-status"], "nothing said of it").toEqual([]);
+    // What a row built now would wear.
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      renderStationResults();
+    });
+    expect(await chips()).toEqual(landed);
+
+    // A swap, in each order its two tables can land. The routes first: they join no row until the stations follow,
+    // and a chip is not made to forget its colour. The stations first: their rows are built with the fallback.
+    for (const [stamp, first, second] of [[B, "routes", "stops"], [C, "stops", "routes"]]) {
+      const gate = latch();
+      const header = STATIC_ARCHIVES_OF[sys.routes].map((archive) => `${archive}=${archive === sys.archive ? stamp : ctx.stamps[archive]}`).join(", ");
+      ctx.overrides[sys[second]] = async (route) => {
+        await gate.held;
+        return json(route, fx[sys[second]](), 200, { "X-Static-Generations": header });
+      };
+      ctx.stamps[sys.archive] = stamp;
+      ctx.rows[sys.archive] = stamp;
+      await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+      await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys[first], sys.archive])).toBe(stamp);
+      await settleHolding(page, { fetches: 1 });
+      if (first === "routes") expect(await chips(), "the routes table alone").toEqual(landed);
+      gate.release();
+      await settle(page);
+      expect(await chips(), `${first} then ${second}`).toEqual(landed);
+      delete ctx.overrides[sys[second]];
+    }
+  });
+}

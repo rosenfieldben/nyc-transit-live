@@ -407,6 +407,29 @@ function stationRowButton(entry) {
   return item;
 }
 
+// ITEM 110 (Release 2, Step 4c): THE CHIPS TAKE THEIR COLOURS WHEN A ROUTES TABLE LANDS. A row's chips are
+// painted as it is built, and one built before its system's routes table, at a first load or in a swap
+// whose stations landed first, wears the fallback until something rebuilds the rows. So the chips on
+// screen are painted again IN PLACE: no row is rebuilt, focus does not move and nothing is said.
+//
+// A COLOUR IS NEVER TAKEN OFF. A routes table can land before its own stations do, and joins none of the
+// rows on screen until they follow (item 39): those keep what they were drawn with, and the stations'
+// landing rebuilds them.
+function recolorStationChips() {
+  if (!stationsResults) return;
+  for (const row of stationsResults.querySelectorAll("[data-station-key]")) {
+    const entry = findStationEntry(row.dataset.stationKey);
+    const table = stationTableOf(entry);
+    const routes = entry && Object.hasOwn(ROUTE_NAME_TABLES, entry.kind) ? ROUTE_NAME_TABLES[entry.kind] : null;
+    if (!table || !routes || !tableSuppliedJoin(table.loader, [routes], table.archive)) continue;
+    for (const chip of row.querySelectorAll(".station-chip")) {
+      const { bg, fg } = stationChipStyle(entry, chip.textContent);
+      chip.style.background = bg;
+      chip.style.color = fg;
+    }
+  }
+}
+
 // Repaint the results from the current query. Reads the registry fresh every time
 // rather than snapshotting it, because the loaders resolve asynchronously and a
 // snapshot taken at load would permanently miss whichever system was still in

@@ -2420,8 +2420,16 @@ function takeStaticTable(name, answer, build) {
 // envelope, an empty poll that keeps the last rows), and those rows join nothing they hold (item 33).
 // At a first load that costs their marks nothing, being the fallback already; at a reload it would take
 // off the names the replaced table gave them, so they are left as drawn until a poll applies rows.
+//
+// THE PANEL'S ROUTE CHIPS FIRST (item 110), which are the stations' and not the rows', so no stamp of the
+// rows' decides them.
 function redrawAtLanding(table, reloading) {
   if (typeof table.redraw !== "function") return;
+  try {
+    if (typeof recolorStationChips === "function") recolorStationChips();
+  } catch {
+    /* the next build of the rows paints them */
+  }
   if (reloading && !table.archives.every((archive) => staticJoin([table.name], archive))) return;
   try {
     table.redraw();

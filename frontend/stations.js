@@ -343,6 +343,10 @@ function stationChipStyle(entry, routeId) {
   return { bg, fg: readableTextOn(bg) };
 }
 
+// The stamp each result row was drawn under (stationLinkStamp), by its button: what its press and its
+// chips' colours are asked of (stationRowButton, recolorStationChips).
+const rowStamps = new WeakMap();
+
 // One result row: a real button carrying the station name, its system, its route
 // chips, and the accessibility indicator where the data says so.
 //
@@ -399,6 +403,7 @@ function stationRowButton(entry) {
   // from and opens only while that table still holds it: a row left on screen across a swap (one
   // whose repaint failed) would otherwise open the station the new table gave its id.
   const drawn = stationLinkStamp(entry);
+  rowStamps.set(button, drawn);
   button.addEventListener("click", () => {
     const now = findStationEntry(entry.key);
     if (now && stationLinkOpens(drawn, stationLinkStamp(now))) selectStation(entry.key);
@@ -414,7 +419,9 @@ function stationRowButton(entry) {
 //
 // A COLOUR IS NEVER TAKEN OFF. A routes table can land before its own stations do, and joins none of the
 // rows on screen until they follow (item 39): those keep what they were drawn with, and the stations'
-// landing rebuilds them.
+// landing rebuilds them. NOR IS A ROW LEFT ON SCREEN BY A SWAP PAINTED WITH THE NEW TABLE'S (item 118): its
+// key can be another station's now and its route ids other lines', so it keeps what it was drawn with,
+// as it opens nothing (item 33).
 function recolorStationChips() {
   if (!stationsResults) return;
   for (const row of stationsResults.querySelectorAll("[data-station-key]")) {
@@ -422,6 +429,7 @@ function recolorStationChips() {
     const table = stationTableOf(entry);
     const routes = entry && Object.hasOwn(ROUTE_NAME_TABLES, entry.kind) ? ROUTE_NAME_TABLES[entry.kind] : null;
     if (!table || !routes || !tableSuppliedJoin(table.loader, [routes], table.archive)) continue;
+    if (!stationLinkOpens(rowStamps.get(row), stationLinkStamp(entry))) continue;
     for (const chip of row.querySelectorAll(".station-chip")) {
       const { bg, fg } = stationChipStyle(entry, chip.textContent);
       chip.style.background = bg;

@@ -3586,3 +3586,43 @@ for (const sys of [
     }
   });
 }
+
+test("R5q. item 118: a search row that a swap left on screen keeps the colours it was drawn with when the new routes table lands", async ({ page }) => {
+  // B trades route ids 9 and 2, the Northeast Corridor's and Montclair-Boonton's, as it trades the two Penns' own. The
+  // panel's repaint throws once, so A's rows are not rebuilt: a chip that says 9 is the Northeast Corridor's there.
+  const ctx = await boot(page);
+  await page.evaluate(() => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|12");
+    stationsSearch.value = "Penn";
+    renderStationResults();
+  });
+  await settle(page);
+  const chips = () =>
+    page.evaluate(() => {
+      const row = [...document.querySelectorAll("#stations-results [data-station-key]")].find((b) => b.textContent.includes("New York Penn"));
+      return Object.fromEntries([...row.querySelectorAll(".station-chip")].map((el) => [el.textContent, el.style.background]));
+    });
+  const drawnUnderA = await chips();
+  expect(Object.keys(drawnUnderA).sort()).toEqual(["2", "9"]);
+  expect(drawnUnderA["2"]).not.toBe(drawnUnderA["9"]);
+  await page.evaluate(REPAINT_THROWS_ONCE);
+  const gate = latch();
+  const swap = exchange(["9", "2"]);
+  ctx.tables.njtStops = NJT_PENNS_EXCHANGED;
+  ctx.overrides.njtRoutes = async (route) => {
+    await gate.held;
+    return json(route, fx.njtRoutes().map((r) => ({ ...r, route: swap(r.route) })), 200, { "X-Static-Generations": `njt=${B}` });
+  };
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
+  await expect.poll(() => njtStamps(page)).toEqual([{ njt: B }, { njt: A }]);
+  expect(await page.evaluate(() => window.__repaintThrew), "the repaint threw").toBe(true);
+  gate.release();
+  await settle(page);
+  expect(await njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
+  expect(await chips(), "A's row, in A's colours").toEqual(drawnUnderA);
+  await page.evaluate(() => renderStationResults());
+  expect(await chips(), "a row drawn now, in B's").toEqual({ 2: drawnUnderA["9"], 9: drawnUnderA["2"] });
+});

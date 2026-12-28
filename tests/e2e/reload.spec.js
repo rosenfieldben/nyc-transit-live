@@ -2427,13 +2427,12 @@ const subwayMoves = (ctx, stamp) => {
   ctx.rows.subway = stamp;
 };
 
-test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus across a swap, and says nothing", async ({ page }) => {
-  // Route 2 is one only a train names: no line of its own, on the 1's trunk. While the trains are B's and the
-  // table A's nothing joins (item 33), so the key's model was the table's alone: 2 left the key, the rider's
-  // choice was cleared and said to be, and keyboard focus fell to the page.
-  let body = subwaysWithA2;
+// The page with route 2 pressed and keyboard focus on it: a route only a train names, on the 1's trunk, so pressing
+// it lights the 1's line. `trains.body` is what the subway's poll carries.
+async function bootPressing2(page) {
+  const trains = { body: subwaysWithA2 };
   const ctx = await bootInto(page, (c) => {
-    c.overrides.subways = (route) => json(route, { ...body(), static_generations: { subway: c.rows.subway } });
+    c.overrides.subways = (route) => json(route, { ...trains.body(), static_generations: { subway: c.rows.subway } });
   });
   await advance(page, POLL_MS);
   await page.evaluate(() => {
@@ -2442,20 +2441,29 @@ test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus
     window.__two.click();
   });
   await settle(page);
-  const look = () =>
-    page.evaluate(() => ({
-      key: [...subwayKeyBullets.keys()],
-      pressed: [...document.querySelectorAll("#subway-key [aria-pressed='true']")].map((el) => el.textContent),
-      focus: document.activeElement.closest("#subway-key") ? document.activeElement.textContent : document.activeElement.tagName,
-      sameButton: subwayKeyBullets.get("2") === window.__two,
-      // Which ribbons are lit: 2 lights the 1's, and no other.
-      lit: subwayRibbons.filter((r) => r.part === "line" && r.layer.options.opacity === focusOpacity([], r.routes, "line")).map((r) => r.route),
-    }));
+  return { ctx, trains };
+}
+const press2 = (page) => page.evaluate(() => subwayKeyBullets.get("2").click());
+const keyAndLines = (page) =>
+  page.evaluate(() => ({
+    key: [...subwayKeyBullets.keys()],
+    pressed: [...document.querySelectorAll("#subway-key [aria-pressed='true']")].map((el) => el.textContent),
+    focus: document.activeElement.closest("#subway-key") ? document.activeElement.textContent : document.activeElement.tagName,
+    sameButton: subwayKeyBullets.get("2") === window.__two,
+    // The routes whose lines are lit, each once.
+    lit: [...new Set(subwayRibbons.filter((r) => r.part === "line" && r.layer.options.opacity === focusOpacity([], r.routes, "line")).map((r) => r.route))].sort(),
+  }));
+
+test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus across a swap, and says nothing", async ({ page }) => {
+  // Route 2 is one only a train names: no line of its own, on the 1's trunk. While the trains are B's and the
+  // table A's nothing joins (item 33), so the key's model was the table's alone: 2 left the key, the rider's
+  // choice was cleared and said to be, and keyboard focus fell to the page.
+  const { ctx, trains } = await bootPressing2(page);
+  const look = () => keyAndLines(page);
   const before = await look();
   expect(before).toMatchObject({ pressed: ["2"], focus: "2", sameButton: true });
   expect(before.key).toContain("2");
-  expect(before.lit.length).toBeGreaterThan(0);
-  expect(new Set(before.lit)).toEqual(new Set(["1"]));
+  expect(before.lit, "2 lights the 1's line, and no other").toEqual(["1"]);
   await watchRegions(page);
 
   subwayMoves(ctx, B);
@@ -2469,7 +2477,9 @@ test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus
   expect(await page.evaluate(() => staticTableStamps("subwayRoutes").subway)).toBe(B);
   expect(await look(), "and landed: the new ribbons lit as the old were").toEqual(before);
 
-  // A schedule that adds a route rebuilds the key: the choice and the focus are on the new key's 2.
+  // A schedule that adds a route rebuilds the key: the choice is on the new key's 2, and keyboard focus on the
+  // bullet that had it, which need not be the pressed one.
+  await page.evaluate(() => subwayKeyBullets.get("A").focus());
   delete ctx.overrides.subwayRoutes;
   ctx.tables.subwayRoutes = () => [...fx.subwayRoutes(), { ...moved(fx.subwayRoutes()[0]), route: "7" }];
   subwayMoves(ctx, A);
@@ -2477,15 +2487,71 @@ test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus
   await settle(page);
   const rebuilt = await look();
   expect(rebuilt.key).toContain("7");
-  expect(rebuilt).toMatchObject({ pressed: ["2"], focus: "2", sameButton: false, lit: before.lit });
+  expect(rebuilt).toMatchObject({ pressed: ["2"], focus: "A", sameButton: false, lit: before.lit });
+  // And one that takes it away again, with the rider elsewhere: a rebuild fetches nobody back to the key.
+  await page.evaluate(() => document.getElementById("stations-toggle").focus());
+  delete ctx.tables.subwayRoutes;
+  subwayMoves(ctx, B);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await look()).key).not.toContain("7");
+  expect(await page.evaluate(() => document.activeElement.id)).toBe("stations-toggle");
+  expect((await look()).pressed).toEqual(["2"]);
   expect(await regionTexts(page), "nothing said").toMatchObject({ "page-announce": [], "stations-announce": [] });
 
   // The control: the last 2 train leaves, which is a change, and is said.
-  body = fx.subways;
+  trains.body = fx.subways;
   await advance(page, POLL_MS);
   await settle(page);
   expect((await look()).pressed).toEqual([]);
   expect((await regionTexts(page))["page-announce"]).toEqual(["Route focus cleared."]);
+});
+
+test("R4l. item 101: a routes table that lands ahead of the trains leaves the pressed route its lines, then and after", async ({ page }) => {
+  // R4e's other order: a station board is first to name B, so B's table lands while the trains on screen are A's. The
+  // new ribbons then know no route that only a train names, and no poll after repainted them: the key said 2 and
+  // every line on the map was dim until the rider pressed something.
+  const { ctx } = await bootPressing2(page);
+  expect((await keyAndLines(page)).lit).toEqual(["1"]);
+  ctx.stamps.subway = B;
+  await page.evaluate((stamp) => noteLiveStamps({ subway: stamp }), B);
+  await settle(page);
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
+  expect(await keyAndLines(page), "landed, the trains still A's").toMatchObject({ pressed: ["2"], focus: "2", sameButton: true, lit: ["1"] });
+  // A press in that window lights what it always did.
+  await press2(page);
+  expect((await keyAndLines(page)).lit).toEqual(["1", "A"]);
+  await press2(page);
+  expect(await keyAndLines(page)).toMatchObject({ pressed: ["2"], lit: ["1"] });
+  ctx.rows.subway = B;
+  await advance(page, 2 * POLL_MS);
+  await settle(page);
+  expect(await keyAndLines(page), "and with B's trains").toMatchObject({ pressed: ["2"], focus: "2", sameButton: true, lit: ["1"] });
+
+  // C draws the 2 a line of its own, in the same order: the key's routes are the same ones, and what 2 lights is not.
+  ctx.tables.subwayRoutes = () => [...fx.subwayRoutes(), { ...moved(fx.subwayRoutes()[0]), route: "2" }];
+  ctx.stamps.subway = C;
+  await page.evaluate((stamp) => noteLiveStamps({ subway: stamp }), C);
+  await settle(page);
+  ctx.rows.subway = C;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await keyAndLines(page)).toMatchObject({ pressed: ["2"], sameButton: true, lit: ["2"] });
+});
+
+test("R4m. item 101: a tab opened while the subway's trains and its routes table differ draws the table's key all the same", async ({ page }) => {
+  // There is nothing drawn to keep yet. The rows' own table cannot be had, so the two go on differing.
+  const ctx = await bootInto(page, (c) => {
+    c.stamps.subway = B;
+    c.overrides.subwayRoutes = (route, fixtures) =>
+      new URL(route.request().url()).searchParams.has("g")
+        ? json(route, { detail: "warming" }, 503)
+        : json(route, fixtures.subwayRoutes(), 200, { "X-Static-Generations": `subway=${B}` });
+  });
+  await advance(page, POLL_MS);
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
+  expect((await keyAndLines(page)).key).toEqual(expect.arrayContaining(["1", "A"]));
+  expect(ctx.leaks).toEqual([]);
 });
 
 test("R4f. item 102: the subway's trains keep to their track when a reloaded routes table lands, not from the next poll", async ({ page }) => {
@@ -2552,6 +2618,12 @@ async function alertedSystems(page) {
   }
   return on;
 }
+// The same, asked of the one function the popups and the panel both draw a station's alerts by: every minute of an
+// outage is read this way, and the popups themselves at its first and last.
+const alertBlocks = (page) =>
+  page.evaluate((stations) => Object.entries(stations)
+    .filter(([system, key]) => stationAlertsBlock(system, stationRegistry.find((e) => e.key === key), null).includes(`${system} platforms closed`))
+    .map(([system]) => system), ALERT_STATIONS);
 async function bootAlerted(page) {
   const ctx = await boot(page, { alerts: oneAlertASystem });
   for (const archive of Object.values(ALERT_ARCHIVES)) ctx.alertStamps[archive] = A;
@@ -2563,7 +2635,8 @@ async function expectAlertsOffFor(page, minutes, off) {
   const on = Object.keys(ALERT_STATIONS).filter((system) => !off.includes(system));
   for (let minute = 1; minute <= minutes; minute++) {
     await advance(page, 60_000);
-    expect(await alertedSystems(page), `minute ${minute}`).toEqual(on);
+    expect(await alertBlocks(page), `minute ${minute}`).toEqual(on);
+    if (minute === 1 || minute === minutes) expect(await alertedSystems(page), `the popups, minute ${minute}`).toEqual(on);
     const banner = await bannerText(page);
     for (const { header } of AGENCY_ALERTS) expect(banner, "the banner is not a join").toContain(header);
   }
@@ -2737,4 +2810,31 @@ test("R4k. AS BUILT (a known gap): a tab asleep across a restart that left one r
   await advance(page, POLL_MS);
   await settle(page);
   expect(await popupText(page)).not.toMatch(LOADING);
+});
+
+test("R4n. AS BUILT (a known gap, item 104): while the subway's routes endpoint fails after a swap, its key goes on as drawn: a pressed route stays pressed when its last train leaves, and a new one has no bullet", async ({ page }) => {
+  // The trains are B's and the table stays A's, so the key cannot say what the map now draws. main's key follows
+  // its trains at every poll, a swap or none.
+  const { ctx, trains } = await bootPressing2(page);
+  ctx.overrides.subwayRoutes = (route) => json(route, { detail: "warming" }, 503);
+  subwayMoves(ctx, B);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await keyAndLines(page)).lit, "what 2 lights is unmoved").toEqual(["1"]);
+  // The last 2 train leaves, and a first 5 arrives.
+  trains.body = () => ({ ...fx.subways(), data: fx.subways().data.map((train, n) => (n === 0 ? { ...train, trip_id: "sub-5", route_id: "5" } : train)) });
+  for (let minute = 1; minute <= 5; minute++) {
+    await advance(page, 60_000);
+    const now = await keyAndLines(page);
+    expect(now.pressed, `minute ${minute}`).toEqual(["2"]);
+    expect(now.key).not.toContain("5");
+  }
+  // The endpoint answers: the key is the trains' and the table's again.
+  delete ctx.overrides.subwayRoutes;
+  await advance(page, 31_000);
+  await settle(page);
+  const after = await keyAndLines(page);
+  expect(after.pressed).toEqual([]);
+  expect(after.key).toContain("5");
+  expect(after.key).not.toContain("2");
 });

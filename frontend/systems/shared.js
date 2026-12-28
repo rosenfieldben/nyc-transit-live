@@ -684,6 +684,9 @@ function refreshSubwayKey() {
     return;
   }
   paintSubwayKeyState(model);
+  // The same bullets can light other ribbons: a landed table may give a route a line of its own, or take
+  // it (item 101), and the refresh above has just told the ribbons so.
+  if (focusedBullet && typeof applySubwayFocus === "function") applySubwayFocus();
 }
 
 /* ----- MR2: route focus ------------------------------------------------------------------

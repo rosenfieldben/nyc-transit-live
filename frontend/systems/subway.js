@@ -295,12 +295,8 @@ function buildRouteLines(routes) {
       // TRANSACTION AND GUARDED (item 35, the sweep): the tables are swapped whole by now, so a
       // repaint that throws cannot reach takeStaticTable's undo of the stamp, which would label
       // this answer's tables with the stamp they replaced; the key catches up at the next poll's tail.
-      // AND THE NEW RIBBONS TAKE THE PRESSED ROUTE (item 101). They were drawn from this answer's route
-      // ids alone (drawRibbons), so with a route pressed that only trains name every one of them came
-      // dim; the refresh has just told them which trains share their track.
       try {
         refreshSubwayKey();
-        applySubwayFocus();
       } catch {
         /* the next poll's tail rebuilds the key from the tables as swapped */
       }
@@ -347,19 +343,24 @@ function drawRibbons(routes, group = routeLinesLayer, ribbons = subwayRibbons) {
   // publication's). The commit's refreshSubwayKey retags them at once with the trains' ids, under
   // item 33's gate.
   const known = new Set(routes.map((route) => route.route));
+  // ITEM 101: WHAT A RIBBON LIGHTS FOR is the set it had when the trains and the table last agreed
+  // (retagSubwayRibbons), and a new ribbon takes the one its route's ribbon has on the map: its own set
+  // names no route that only a train names, so with one pressed (W) the whole table would land dim.
+  const lit = new Map(subwayRibbons.map((ribbon) => [ribbon.route, ribbon.lights]));
   const add = (routeId, part, style) => {
     const routeSet = ribbonRouteSet(routeId, routes, known);
+    const lights = lit.get(routeId) ?? routeSet;
     for (const points of byRoute.get(routeId)?.polylines ?? []) {
       const layer = L.polyline(points, {
         ...style,
-        opacity: focusOpacity(focused, routeSet, part),
+        opacity: focusOpacity(focused, lights, part),
         lineCap: "round",
         lineJoin: "round",
         interactive: false,
         renderer: subwayLineRenderer,
       });
       layer.addTo(group);
-      ribbons.push({ route: routeId, routes: routeSet, part, layer });
+      ribbons.push({ route: routeId, routes: routeSet, lights, part, layer });
     }
   };
   for (const routeId of order) add(routeId, "casing", { color: paper, weight: RIBBON_CASING_WEIGHT });
@@ -436,7 +437,7 @@ registerCanvasFamily("subway stations", ({ paper, ink }) => {
 function applySubwayFocus() {
   const focused = currentFocusRoutes();
   for (const ribbon of subwayRibbons) {
-    const want = focusOpacity(focused, ribbon.routes, ribbon.part);
+    const want = focusOpacity(focused, ribbon.lights, ribbon.part);
     if (ribbon.layer.options.opacity !== want) ribbon.layer.setStyle({ opacity: want });
   }
   const now = correctedNow();
@@ -467,15 +468,21 @@ function subwayKnownRoutes() {
 
 /* Re-tag every ribbon with the set of routes that share it, from what the app knows NOW.
    Called by refreshSubwayKey, which is called when the route list resolves and from the
-   poll tail, so a W train arriving at 6am is what puts W on the Broadway ribbons. */
+   poll tail, so a W train arriving at 6am is what puts W on the Broadway ribbons.
+
+   WHAT A RIBBON LIGHTS FOR FOLLOWS ONLY WHILE THE TRAINS AND THE TABLE AGREE (item 101). While a swap has
+   them apart the trains' ids are on no ribbon (item 33), and a route the rider has pressed, or presses
+   then, goes on lighting what it lit. */
 function retagSubwayRibbons() {
   if (!subwayRibbons.length) return;
   const routes = [...routeIndex.entries()].map(([route, variants]) => ({ route, polylines: variants }));
   const known = subwayKnownRoutes();
+  const agreed = staticJoin(["subwayRoutes"], "subway");
   const cache = new Map();
   for (const ribbon of subwayRibbons) {
     if (!cache.has(ribbon.route)) cache.set(ribbon.route, ribbonRouteSet(ribbon.route, routes, known));
     ribbon.routes = cache.get(ribbon.route);
+    if (agreed) ribbon.lights = ribbon.routes;
   }
 }
 

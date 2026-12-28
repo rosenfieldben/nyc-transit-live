@@ -360,6 +360,19 @@ test("B1f. the subway's first rows ahead of its routes table draw the same marks
   expect(differences(reference, reads)).toEqual(differAt([], 0));
 });
 
+test("B1j. and its trains take their track when the table loads, not at their next poll (item 102)", async ({ page }) => {
+  // The one thing they do take from the table: until it loads, each cuts straight from stop to stop.
+  const held = await rowsFirst(page, "subwayRoutes");
+  const onTrack = () => page.evaluate(() => [...trains.values()].map((record) => !!record.latest._route));
+  const before = await onTrack();
+  expect(before.length).toBeGreaterThan(0);
+  expect(before).toEqual(before.map(() => false));
+  await held.release();
+  await page.waitForFunction(() => staticTables.get("subwayRoutes").loaded);
+  await settle(page);
+  expect(await onTrack(), "the clock not moved").toEqual(before.map(() => true));
+});
+
 /* ---------------- the redraw's own edges (ruling 88) ---------------- */
 
 test("B1g. a redraw that throws leaves the table loaded and its loader settled, and the next poll draws the marks", async ({ page }) => {

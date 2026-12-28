@@ -51,6 +51,7 @@ import pollers
 import static_generations
 import static_refresh
 import warmups
+from conftest import fresh_wakes
 
 pytestmark = pytest.mark.anyio
 
@@ -406,6 +407,31 @@ async def test_a_wake_of_another_event_loop_is_never_taken_for_one(app, monkeypa
         await settle()
         assert loop.fetches > 1 and not any(loop.woken)
         assert set(loop.asked) == {pollers.ALERT_POLL_INTERVAL_S}, "each its whole sleep"
+
+
+def test_no_test_starts_with_a_wake_that_another_left(monkeypatch):
+    """Item 121: what conftest.py does before every test. The app's wakes as a test that started it
+    leaves them, bound to an event loop that has ended, are new ones then: unset, bound to none."""
+    left = asyncio.Event()
+
+    async def bind() -> None:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(left.wait(), 0.001)
+
+    asyncio.run(bind())
+    left.set()
+    state = types.SimpleNamespace(poll_wake=left, alerts_wake=left, feed_cache={})
+    fresh_wakes(state)
+    for wake in (state.poll_wake, state.alerts_wake):
+        assert wake is not left and not wake.is_set()
+        asyncio.run(_set_and_waited_for(wake))
+    assert vars(state).keys() == {"poll_wake", "alerts_wake", "feed_cache"}
+    fresh_wakes(None)  # a test that never imported the app
+
+
+async def _set_and_waited_for(wake: asyncio.Event) -> None:
+    asyncio.get_running_loop().call_soon(wake.set)
+    await asyncio.wait_for(wake.wait(), 5)
 
 
 def test_the_minute_is_measured_by_a_clock_that_no_step_of_the_wall_clock_moves():

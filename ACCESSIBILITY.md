@@ -174,7 +174,11 @@ Three things stop that gate from being decoration:
   Transit, every order), `R5b` (LIRR, Metro-North and the ferry, for a new alert that
   comes before the table), `R5n` (all five, at a station picked meanwhile); on the
   subway and NJ Transit `R5d`, `R5g`, `R5h`, `R5l`, `R5m`; and on NJ Transit `R2h`,
-  `R2x`. PATH publishes no alerts feed. With no table replaced, an alert that a
+  `R2x`. PATH publishes no alerts feed. At a station picked
+  before the page's first answer about alerts has come, the alerts that answer brings
+  are announced once, as new ones are: `reload.spec.js R5o`, on all five systems.
+  Those already on the page when a station is picked are not announced: they stand in
+  its text, above its board (`R5o`). With no table replaced, an alert that a
   board's own departures bring to the station, or take from it, is announced as it
   always was: `R5c`, `R5k`. **Four cases are not announced as
   they should be:** an alert the feed already carried that is edited to name the

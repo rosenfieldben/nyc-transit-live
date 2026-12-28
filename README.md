@@ -1174,10 +1174,11 @@ a swap keep the stamp they were fetched under, through failed polls too, an unde
 response included, and are never joined to the new tables; a stamp that is not there (no
 response yet under a held publication) is left off. An assignment of an archive that alerts
 wait on, a first one or a replacement, has the alerts poll fetch at once where
-that can end before its next scheduled fetch is due, and moves no scheduled one, so `/api/alerts` names
-the new publication ordinarily within a second or two of it, and where nothing fails within a minute.
-Such a fetch never mints: it asks NJ Transit with the token the trains poll is using, and where there is
-none, or it is refused, NJ Transit's name comes with the next scheduled fetch. A board asked with a `g`
+its next scheduled fetch is 25 s away or more, time enough for the slowest feed and a margin, and moves
+no scheduled one unless it outlasts both, so `/api/alerts` names the new publication ordinarily within a second or two of it, and
+where nothing fails within 65 s, but for NJ Transit's as follows. Such a fetch never mints: it asks NJ Transit with the token the trains
+poll is using, and where there is none to use, which a token past its twelve hours is with nothing
+failing, or it is refused, NJ Transit's name comes with the next scheduled fetch, 100 s at the outside. A board asked with a `g`
 other than the stamp it is answered from answers **409** (`no-store`, that stamp in its header,
 a fixed sentence), never the departures of whichever station the id names now. A railroad
 board's `g` is its own system's stamp; it also takes both systems' joined by a hyphen, judged by
@@ -1213,10 +1214,11 @@ where the routes table is the one that has landed).
 The other four systems follow the same rules, and one thing a rider can see comes with them. From
 a swap or a cold start until `/api/alerts` names the new publication and the page has read it, that
 system's stop and route alerts are off its stations, as NJ Transit's are above. Where nothing else is
-failing that is ordinarily about the page's own minute, and at most that and something under another
-minute on the server before it, whose alerts fetch waits for its slowest feed, 20 s at the outside, and
-can have to wait for one already under way and then for the next scheduled one: never longer than NJ Transit's has been since Step 3. It is
-longer in three cases. **A server that starts
+failing that is ordinarily about the page's own minute, and at most that and 65 s on
+the server before it, whose alerts fetch waits for its slowest feed, 20 s at the outside, and can have to
+wait for one already under way and then for the next scheduled one. For NJ Transit the server's part is up to 100 s where the
+server has no token it can use without asking for a new one, which is the longest it has been since Step
+3. It is longer in three cases. **A server that starts
 with no copy of a system's schedule, as each deploy and Redeploy does, while its publisher is down**
 has no schedule to name: in a tab already open, that system's station alerts are off for the whole
 outage. **While a system's own train or boat feed fails after

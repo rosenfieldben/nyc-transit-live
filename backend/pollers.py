@@ -92,7 +92,7 @@ _alerts_clock = time.monotonic
 # 119): what a fetch takes after its last feed has answered or been given up, which that deadline
 # does not bound. Measured on an eight-core Mac over loopback, the real fetch and its applying, past
 # the deadline: 0.02 s where all six feeds time out, 0.11 s where one does and the other five have
-# 2 MB each to decode, and 1 to 1.5 s more for each thread of Python busy beside it. The refresh
+# 2 MB each to decode, and 0.9 to 1.5 s more for each thread of Python busy beside it. The refresh
 # worker builds in one. A cold start can build in six, 7.8 s, and a fetch that outlasts the margin
 # there is _poll_alerts' to answer for.
 ALERT_FETCH_MARGIN_S = 5.0

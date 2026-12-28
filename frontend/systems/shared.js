@@ -2258,7 +2258,9 @@ function noteLiveStamps(raw) {
 // cache for an hour, with the very [] this asks past. AND NEVER BESIDE A REFETCH: this keeps a refetch's
 // two notes while it asks. `inFlight`, so neither one's answer lands on the other's; `askedFor`, so lines
 // that came from a newer publication than the rows' are not given up for the rows' own nothing, which the
-// envelopes go on naming for as long as the rows trail.
+// envelopes go on naming for as long as the rows trail. THE ROWS' OWN TABLES ARE ASKED FOR FIRST, where
+// they have not been: a table that first loads after its system's rows is behind them with nothing yet
+// having said so, and noting them as asked here would leave them unasked.
 function askWhileEmpty(table) {
   if (table.asking || typeof table.load !== "function") return;
   table.asking = true;
@@ -2269,7 +2271,8 @@ function askWhileEmpty(table) {
   });
   retryUntil(async () => {
     table.wake = null;
-    if (table.empty && !table.inFlight && !taken) {
+    if (table.empty && !taken) reloadStaticIfBehind(table);
+    if (table.empty && !taken && !table.inFlight) {
       table.inFlight = true;
       table.askedFor = staticLoaderKey(table.archives, liveStamps);
       try {

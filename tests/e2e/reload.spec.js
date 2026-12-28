@@ -16,6 +16,7 @@ const { advance, freeze, rawClock, settle, settleHolding } = require("./clock");
 
 const A = "a1a1a1a1a1a1a1a1";
 const B = "b2b2b2b2b2b2b2b2";
+const C = "c3c3c3c3c3c3c3c3";
 const ARCHIVES = ["subway", "railroad_LIRR", "railroad_MNR", "path", "ferry", "njt", "airtrain"];
 const STAMPED_A = Object.fromEntries(ARCHIVES.map((archive) => [archive, A]));
 const POLL_MS = 15_000;
@@ -1629,6 +1630,25 @@ for (const { name, routes, live } of [
     await advance(page, 6 * POLL_MS);
     expect(asks().length).toBe(asked);
     expect((await drawn(page, name)).lines).toEqual(lines);
+
+    // The next schedule starts damaged too, and so does the one after it, which is repaired under its own stamp:
+    // the asking begins again, and once.
+    const archive = { NJT: "njt", subway: "subway" }[name];
+    ctx.tables[routes] = () => [];
+    for (const stamp of [B, C]) {
+      ctx.stamps[archive] = stamp;
+      ctx.rows[archive] = stamp;
+      await advance(page, 3 * POLL_MS);
+      expect((await drawn(page, name)).lines, "the replaced schedule's lines go").toEqual([]);
+    }
+    const second = asks().length;
+    await advance(page, 4 * POLL_MS);
+    expect(asks().length - second, "one loop to a table: once a poll").toBe(4);
+    delete ctx.tables[routes];
+    await advance(page, POLL_MS);
+    await settle(page);
+    expect((await drawn(page, name)).lines).toEqual(lines);
+    expect((await drawn(page, name)).stamps[1]).toContain(C);
   });
 
   test(`R3r. ${name}: item 96: with its feed failing no poll names a stamp, and the lines come on the loader's own backoff, as on main`, async ({ page }) => {
@@ -1638,6 +1658,10 @@ for (const { name, routes, live } of [
     ctx.overrides[live] = (route) => json(route, { detail: "upstream" }, 502);
     await advance(page, 8 * POLL_MS);
     expect((await drawn(page, name)).lines).toEqual([]);
+    // Every other system goes on polling and naming its own schedule, which wakes none but its own tables.
+    const asked = ctx.urls[routes].length;
+    await advance(page, 4 * POLL_MS);
+    expect(ctx.urls[routes].length - asked, "asked every thirty seconds, and at no other system's poll").toBe(2);
     delete ctx.tables[routes];
     await advance(page, 30_000); // map.js's STATIC_RETRY_CAP_MS, the longest wait
     await settle(page);
@@ -1706,6 +1730,84 @@ test("R3x. item 96: an answer asked past an empty one before a swap never lands 
   expect((await njtStamps(page))[1], "and is, the moment it is answered").toEqual({ njt: B });
   expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
   expect(held).toBe(1);
+});
+
+test("R4b. item 96: a poll that names a swap asks for its table alone, and not past the nothing it replaces as well", async ({ page }) => {
+  // R3x's other order, and the usual one: the loop is waiting when the poll comes, and the one call both starts
+  // the refetch and would end the wait.
+  const ctx = await bootInto(page, (c) => {
+    c.tables.njtRoutes = () => [];
+  });
+  await advance(page, 4 * POLL_MS);
+  const gate = latch();
+  const asked = ctx.urls.njtRoutes.length;
+  ctx.overrides.njtRoutes = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures.njtRoutes(), 200, { "X-Static-Generations": `njt=${B}` });
+  };
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect(ctx.urls.njtRoutes.slice(asked).map((url) => new URL(url).search)).toEqual([`?g=${B}`]);
+  gate.release();
+  await settle(page);
+  expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
+  expect(ctx.urls.njtRoutes.length).toBe(asked + 1);
+});
+
+test("R4c. item 96: where the newest schedule draws no line and the rows' own does, the rows' is asked for, whichever came first, and its lines stay", async ({ page }) => {
+  // The rows are A's and trail; the server's newest is B, which draws nothing. A table that first loads after its
+  // system's rows is behind them with nothing yet having said so, and the loop, asking past B's nothing, once
+  // noted A as asked for when it never had been.
+  const gate = latch();
+  const ctx = await bootInto(page, (c) => {
+    // NJ Transit's routes are held at boot on purpose, until its rows are on the page: the rows first.
+    c.bootOrder = false;
+    c.stamps.njt = B;
+    c.overrides.njtRoutes = async (route, fixtures) => {
+      if (new URL(route.request().url()).searchParams.get("g") === A) {
+        return json(route, fixtures.njtRoutes(), 200, { "X-Static-Generations": `njt=${A}` });
+      }
+      if (c.counts.njtRoutes === 1) await gate.held;
+      return json(route, [], 200, { "X-Static-Generations": `njt=${B}` });
+    };
+    void page.waitForFunction(() => typeof njtTrainRecords !== "undefined" && njtTrainRecords.size > 0).then(gate.release);
+  });
+  await advance(page, 2 * POLL_MS);
+  await settle(page);
+  const asks = () => ctx.urls.njtRoutes.map((url) => new URL(url).search);
+  expect(asks()).toEqual(["", `?g=${A}`]);
+  expect((await njtStamps(page))[1]).toEqual({ njt: A });
+  const lines = (await drawn(page, "NJT")).lines;
+  expect(lines.length).toBeGreaterThan(0);
+  // The loop's own next turn finds a table that holds something, and asks nothing that would take it off.
+  await advance(page, 6 * POLL_MS);
+  expect((await drawn(page, "NJT")).lines).toEqual(lines);
+  expect(asks()).toEqual(["", `?g=${A}`]);
+});
+
+test("R4d. item 96: lines whose swap throws are asked for again: the table still holds nothing", async ({ page }) => {
+  const ctx = await bootInto(page, (c) => {
+    c.tables.njtRoutes = () => [];
+  });
+  await advance(page, 4 * POLL_MS);
+  await page.evaluate(() => {
+    const add = njtRouteLines.addLayer.bind(njtRouteLines);
+    window.__threw = 0;
+    njtRouteLines.addLayer = (layer) => {
+      if (window.__threw++ === 0) throw new Error("a swap that throws");
+      return add(layer);
+    };
+  });
+  delete ctx.tables.njtRoutes;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await page.evaluate(() => window.__threw), "the swap threw").toBe(1);
+  expect((await drawn(page, "NJT")).lines).toEqual([]);
+  await advance(page, 2 * POLL_MS);
+  await settle(page);
+  expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
 });
 
 /* ---------------- item 97: a loader asks with the stamps it has ---------------- */

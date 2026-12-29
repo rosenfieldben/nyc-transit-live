@@ -358,10 +358,11 @@ function stationTrunks(routes) {
    every caller that hands one meant: PATH's `[]` (no routes, so a dot either way), every caller
    written before complexes, and a station the payload gives no complex_id. THE LAST IS REAL FOR
    AN HOUR after a deploy, and this branch's review measured it (finding H1): /api/subway-stops
-   is served max-age=3600 while the scripts are revalidated, so a returning rider runs this code
-   on yesterday's payload. Read as "a stop alone", that payload rang 14 stations and named no
-   subway station in Manhattan at zoom 12 or 13 while Names read pressed; read as F9's answer, it
-   draws yesterday's map until the next fetch, which is the least a rider can be surprised by.
+   was served max-age=3600 while the scripts are revalidated, so a returning rider ran this code
+   on yesterday's payload (since Release 2, Step 4c the URL that names the publication alone is,
+   and an open page that follows a swap can still be handed it). Read as "a stop alone", that
+   payload rang 14 stations and named no subway station in Manhattan at zoom 12 or 13 while Names
+   read pressed; read as F9's answer, it draws yesterday's map until the next fetch, which is the least a rider can be surprised by.
    The backend keeps the same distinction on the wire (complex_id None is "no index loaded",
    never "a complex of one"). */
 const HUB_TRUNKS_AT_ONE_STOP = 3;
@@ -1705,8 +1706,8 @@ const FETCH_DEADLINE_MS = 15000;
 
    The deploy hazard systems/shared.js's fetchRoutesPayload exists for, as a pure predicate so it
    can be asked here rather than in a browser. /api/railroad-routes and /api/njt-routes are
-   static-derived and served under an hour-long cache, so a release that ADDS a field to one of
-   them ships a frontend reading that field against a response held from before the backend
+   static-derived and, at the URL that names their publication, served under an hour-long cache, so
+   a release that ADDS a field to one of them ships a frontend reading that field against a response held from before the backend
    rolled. Absent, not malformed: nothing errors, and every tag silently prints a fallback.
 
    "SOME ENTRY CARRIES IT", NOT "EVERY ENTRY DOES", and that is the whole subtlety. A payload
@@ -5652,6 +5653,11 @@ function shapeStationArrivals(kind, body, now, opts = {}) {
     }),
   }));
   return {
+    // THE SCHEDULE THE BOARD IS ANSWERED FROM, and whether its rows' route names could not be
+    // looked up (boardNamesOut), so that announcementWorthy knows what two boards' rows can be
+    // told apart by (rowsKnownBy; ruling 89).
+    stamp: opts.stamp ?? null,
+    namesOut: opts.namesOut === true,
     // THE BOARD'S SYSTEM LINE, which replaced ageSeconds (6.2). ageSeconds was
     // now - fetched_at, the age of our POLL, and it was the whole of the panel's age
     // judgement: silent while a provider served old content to a poll that kept
@@ -5725,25 +5731,42 @@ function arrivalSentence(row, noun = "train", timeZone = "America/New_York") {
 // live region becomes something a rider turns off.
 const ANNOUNCE_LEAD_SHIFT_S = 60;
 
+// WHAT A ROW IS TOLD APART BY, BETWEEN THE BOARD LAST SPOKEN AND THE NEXT (ruling 89, Release 2's
+// Step 4c), or the board since whose names were the first to be in (ruling 107, boardSpoken). The words, where both boards have them: the route's name, or the id where the schedule
+// names no such route, which is then what is said (arrivalSentence). A ROUTE ID IS NOT SAID WHERE A
+// NAME IS, so a publication that renumbers a route under the same departures changes nothing a
+// rider hears, and a route it renames is news.
+//
+// WHILE A SWAP IS UNDER WAY the names can be out for one poll: a board of the new schedule is on
+// screen before the routes table that names its routes has landed, or the table has moved ahead of
+// the board, and each name falls back to its id (boardNamesOut). That is not a change in what is
+// said, and neither is its return. So where either board's names are out the two are compared by
+// route id, which means the same route on both sides while they are of one schedule; and across two
+// schedules, where an id can mean another route, by the train numbers alone, the one thing said of
+// a row that no schedule's table supplies.
+function rowsKnownBy(prev, next) {
+  const by = (route) => (row) => `${route(row)}|${row.trainNum ?? ""}`;
+  if (!prev.namesOut && !next.namesOut) return by((row) => row.routeName || row.routeId || "?");
+  return sameStamp(prev.stamp, next.stamp) ? by((row) => row.routeId ?? "?") : by(() => "");
+}
+
 // A bucket's comparable signature: which routes are present (as a SORTED
 // multiset, so a reordered payload is not a change) and when the next one
 // arrives. Sorted rather than sequential is deliberate: the backends do not
 // promise a stable row order, and announcing on a reshuffle of the same trains
-// would be noise.
-function arrivalsSignature(shaped) {
+// would be noise. `known` is rowsKnownBy's.
+function arrivalsSignature(shaped, known) {
   const buckets = {};
   for (const bucket of (shaped && shaped.buckets) || []) {
     // THE IDENTITY IS WHAT THE RIDER CAN SEE, which is route plus train number
-    // where the feed carries one. That choice decides the swapped-lead case: a
+    // where the feed carries one (rowsKnownBy). That choice decides the swapped-lead case: a
     // railroad train 8412 replaced by 8414 at nearly the same minute changes the
     // rendered sentence, so it is news and this key changes with it. The same
     // swap on the subway, where no train number exists and every "1" train reads
     // identically, changes nothing a rider could perceive, so the key is stable
     // and the live region stays quiet. Announcing an invisible identity change
     // would be indistinguishable from noise to the person listening.
-    const routes = bucket.rows
-      .map((r) => `${r.routeId ?? "?"}|${r.trainNum ?? ""}`)
-      .sort();
+    const routes = bucket.rows.map(known).sort();
     // Lead arrival as the ABSOLUTE instant the shaped row already carries.
     // Comparing absolute times is what makes a tick a non-event: the same train
     // an hour from now is the same instant on every tick, while `seconds` counts
@@ -5772,7 +5795,8 @@ function arrivalsSignature(shaped) {
 // Announce when the ARRIVALS changed in a way a rider would care about:
 //   1. a bucket appeared or vanished (a direction started or stopped running),
 //   2. a bucket's set of routes changed (a train appeared, vanished, or the next
-//      one is on a different line),
+//      one is on a different line), as the rider hears them named and not as the schedule
+//      numbers them (rowsKnownBy),
 //   3. a bucket's next arrival moved by more than ANNOUNCE_LEAD_SHIFT_S (the
 //      wait got materially longer or shorter),
 //   4. (6.2) a bucket's set of qualifier KINDS changed, or the board's system line
@@ -5796,6 +5820,10 @@ function arrivalsSignature(shaped) {
 //
 // `prev` and `next` are shaped payloads. A first render (no prev) announces once,
 // because the arrivals appearing IS the news.
+//
+// `prev.named` (ruling 107), where it is there, is the first board since whose names were in, held by
+// boardSpoken: the ROWS are told apart from that one, and everything else is measured from the board
+// last spoken.
 function announcementWorthy(prev, next) {
   if (!next) return false;
   if (!prev) return true;
@@ -5805,16 +5833,20 @@ function announcementWorthy(prev, next) {
   // stays present, and a change of KIND is news exactly as it is for a row's qualifier. A
   // line that only counts up keeps its kind and stays quiet.
   if ((prev.systemLineKind ?? "") !== (next.systemLineKind ?? "")) return true; // clause 4
-  const before = arrivalsSignature(prev);
-  const after = arrivalsSignature(next);
+  const told = prev.named ?? prev;
+  const known = rowsKnownBy(told, next);
+  const before = arrivalsSignature(prev, known);
+  const rows = arrivalsSignature(told, known);
+  const after = arrivalsSignature(next, known);
   const names = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const name of names) {
     const a = before[name];
     const b = after[name];
     if (!a || !b) return true; // clause 1: a bucket came or went
-    if (a.routes.length !== b.routes.length) return true; // clause 2
-    for (let i = 0; i < a.routes.length; i++) {
-      if (a.routes[i] !== b.routes[i]) return true; // clause 2
+    const routes = rows[name] ? rows[name].routes : a.routes;
+    if (routes.length !== b.routes.length) return true; // clause 2
+    for (let i = 0; i < routes.length; i++) {
+      if (routes[i] !== b.routes[i]) return true; // clause 2
     }
     if ((a.kinds || []).join("|") !== (b.kinds || []).join("|")) return true; // clause 4
     if (a.lead == null !== (b.lead == null)) return true;
@@ -5823,6 +5855,18 @@ function announcementWorthy(prev, next) {
     }
   }
   return false;
+}
+
+// RULING 107 (Release 2's Step 4c): THE WEAKER COMPARISON LASTS NO LONGER THAN THE NAMES ARE OUT. The
+// memo moves only when a board is spoken, so one spoken with its names out went on being compared by
+// id, or across a swap by train number alone, for as long as nothing else was news, and a system whose
+// rows carry no train number (PATH) was never told that a departure's route had changed. So `spoken`,
+// which was compared with `board` on a render that may speak and found it no news, remembers the first
+// such board whose names are in. Only what the rows are told apart by moves to it: the lead's minute,
+// the kinds and the system line are still the spoken board's, and the names' return is itself no news.
+function boardSpoken(spoken, board) {
+  if (!spoken || !(spoken.named ?? spoken).namesOut || board.namesOut) return spoken;
+  return { ...spoken, named: board };
 }
 
 /* ---------------- A2: what a marker is called ---------------- */
@@ -6135,7 +6179,11 @@ function bannerAnnouncement(prev, next) {
 // incident it exists for. The FIRST observation seeds silently, so selecting a
 // station that already has alerts renders them without an interruption; the arrivals
 // announcement names the station on selection and this rides alongside it.
-function stationAlertAnnouncement(prev, next) {
+//
+// `left` is what is still at the station once `next` is taken in, `next` itself but where a swap has
+// alerts there that `next` does not speak for (stationAlertNews, item 106's seventh point): "have
+// cleared" is said of the station only when nothing is.
+function stationAlertAnnouncement(prev, next, left = next) {
   if (next == null || prev == null) return null;
   const before = new Set(prev);
   const appeared = next.filter((key) => !before.has(key));
@@ -6147,9 +6195,55 @@ function stationAlertAnnouncement(prev, next) {
   const after = new Set(next);
   const cleared = prev.filter((key) => !after.has(key));
   if (!cleared.length) return null;
-  return next.length
+  return left.length
     ? "A service alert for this station has cleared."
     : "Service alerts for this station have cleared.";
+}
+
+// The identities of every alert AlertFeed carries for one system that names a stop or a route, whichever
+// station it is on. An agency-wide one is the banner's and reaches no station.
+function alertsCarried(index, system) {
+  const found = new Set();
+  for (const map of [index.byStop, index.byRoute]) {
+    for (const [key, alerts] of map) if (key.startsWith(`${system}|`)) for (const alert of alerts) found.add(alert);
+  }
+  return [...new Set(alertIdentities([...found]))];
+}
+
+// ITEM 106: THE STATION'S ALERT ANNOUNCER ACROSS A SWAP. A swap moves three stamps one at a time, the
+// stations table's, AlertFeed's and the board's, and each move can put an alert on a station or take it
+// off without the alert having changed. So what is news is asked of AlertFeed, and not of the screen,
+// for as long as a stamp has moved since the last comparison or the board is of another stamp than
+// AlertFeed's: an alert that has come to the station is new only if AlertFeed did not carry it then, and
+// one that has left it has cleared only if AlertFeed does not carry it now. WITH NO STAMP MOVING NOTHING
+// IS DIFFERENT: the set shown is compared with the set shown.
+//
+// `memo` is what the last comparison left, or null before the first, which seeds in silence. `now` is
+// { stamp, behind, shown, viaBoard, carried }: AlertFeed's stamp, which is the table's wherever this is
+// asked (Q24's gate); whether a board is on the panel under another; the identities shown; those of them
+// that the board's rows bring, the table's bringing them too or not; and those carried. Returns
+// { speech, memo }.
+//
+// WHILE THE BOARD IS BEHIND, `shown` lacks whatever reaches the station through its rows, which is
+// neither forgotten nor said to have cleared; and an alert that is new to AlertFeed but waits on the
+// board to be shown is kept out of `carried`, so that it is news when it is.
+function stationAlertNews(memo, now) {
+  if (!memo) return { speech: null, memo: now };
+  if (memo.stamp === now.stamp && !memo.behind && !now.behind) {
+    return { speech: stationAlertAnnouncement(memo.shown, now.shown), memo: now };
+  }
+  const [was, knew, through] = [memo.shown, memo.carried, memo.viaBoard].map((keys) => new Set(keys));
+  const [shown, carries] = [new Set(now.shown), new Set(now.carried)];
+  const news = now.shown.filter((key) => !was.has(key) && !knew.has(key));
+  const uncleared = memo.shown.filter((key) => shown.has(key) || carries.has(key));
+  const held = now.behind ? uncleared.filter((key) => through.has(key)) : [];
+  // WHAT IS SPOKEN IS TRUE OF THE PANEL: a standing alert that the swap brought is news to nobody and is
+  // on the screen, so "have cleared" would be false beside it, as it would of one the board still holds.
+  const left = [...new Set([...now.shown, ...held])].sort();
+  const speech = stationAlertAnnouncement(memo.shown, [...uncleared, ...news], left);
+  if (!now.behind) return { speech, memo: now };
+  const carried = [...new Set([...memo.carried, ...left])].filter((key) => carries.has(key));
+  return { speech, memo: { stamp: now.stamp, behind: true, shown: left, viaBoard: held, carried } };
 }
 
 /* ---------------- A2: motion ---------------- */
@@ -6274,7 +6368,8 @@ const STATIC_GENERATIONS_HEADER = "X-Static-Generations";
 const STAMP_PATTERN = /^[0-9a-f]{16}$/;
 // Which archive a station-alert system's stations come from: static_archives' keys
 // (backend/static_shared.py), the one vocabulary AlertFeed's stamps use too (ruling 18).
-// The bus has none until Step 4 names the bus index's.
+// The server names all of these since Step 4c (static_generations.STAMPED_ALERT_ARCHIVES, the same
+// table there). The bus has none until Step 4d names the bus index's.
 const ALERT_SYSTEM_ARCHIVES = { subway: "subway", LIRR: "railroad_LIRR", MNR: "railroad_MNR", ferry: "ferry", njt: "njt" };
 
 // `X-Static-Generations: njt=0123456789abcdef, airtrain=...` as { archive: stamp }, or null
@@ -6335,9 +6430,11 @@ function staticLoaderKey(archives, live) {
 // A loader that has not taken its first answer is not behind (its boot retry is the request
 // in flight). An archive no live answer names is unchanged. A loader is behind when a named
 // stamp differs from its table's, a table with no stamp included. It asks only once per
-// envelope stamp, and never while a refetch is in flight. `g` is the loader's stamps in the
-// header's order, the envelope's where it names one and the table's otherwise, or null where
-// either is unknown, which asks for the bare URL.
+// envelope stamp, and never while a refetch is in flight. `g` is the stamps the loader has for its
+// archives, in the header's order: the envelope's where it names one, the table's otherwise, and
+// nothing for an archive neither names; null only where it has none (item 97). Until then one
+// archive's silence made it null, so a page holding one railroad's schedule could ask only for the
+// newest tables, and its boards were refused for as long as the rows trailed them.
 // ITEM 34: `forget` is true where the tables and the live stamps agree, and the memory of
 // what was asked (askedFor) is then cleared: an envelope stamp is not asked for again while
 // the mismatch it was asked under lasts, and is asked for again once it returns after the two
@@ -6353,8 +6450,8 @@ function staticLoaderDecision(loader, live) {
   if (loader.inFlight) return none("in flight");
   const key = staticLoaderKey(loader.archives, live);
   if (loader.askedFor === key) return none("asked");
-  const parts = loader.archives.map((archive) => (live[archive] != null ? live[archive] : table[archive] ?? null));
-  return { refetch: true, reason: "behind", g: parts.every((part) => part != null) ? parts.join("-") : null, key, forget: false };
+  const parts = loader.archives.map((archive) => (live[archive] != null ? live[archive] : table[archive])).filter((part) => part != null);
+  return { refetch: true, reason: "behind", g: parts.length ? parts.join("-") : null, key, forget: false };
 }
 
 // Ruling 26: an answer is the server's word on what it holds. The tables take it where its
@@ -6367,6 +6464,18 @@ function staticAnswerReplaces(loaded, tableStamps, answerStamps) {
   const archives = new Set([...Object.keys(a), ...Object.keys(b)]);
   for (const archive of archives) if (a[archive] !== b[archive]) return true;
   return false;
+}
+
+// RULING 87 (Step 4c): WHAT AN ANSWER'S LIST IS TO ITS LOADER, the list where the table takes it
+// and null where the loader asks again. An answer that names a stamp is the server's word for
+// every archive it names (ruling 26), an empty list included: that publication has none of these
+// (a schedule that draws no line), and the table that held another's lets them go. An empty list
+// that names no stamp is a load that failed and is being retried, or a server before the stamps,
+// and always means "ask again later"; anything that is not a list is a warming answer.
+function staticListTaken(answer) {
+  const rows = answer ? answer.body : null;
+  if (!Array.isArray(rows)) return null;
+  return rows.length || answer.stamps ? rows : null;
 }
 
 // A station URL that carries the stamp of the table its id came from (3.7, 4.7): `?g=` with
@@ -6408,14 +6517,37 @@ function stationTableOf(entry) {
   return Object.hasOwn(STATION_TABLES, key) ? STATION_TABLES[key] : null;
 }
 
+// THE LOADER WHOSE TABLE NAMES A BOARD'S ROUTES, by the entry's kind. The subway has none: its
+// route id is its name.
+const ROUTE_NAME_TABLES = { railroad: "railroadRoutes", path: "pathRoutes", ferry: "ferryRoutes", njt: "njtRoutes" };
+
+// RULING 89: the schedule a board names, for its own system's archive, or null.
+function boardStamp(entry, body) {
+  const table = stationTableOf(entry);
+  const named = body ? body.static_generations : null;
+  return (table && named && named[table.archive]) || null;
+}
+
+// RULING 89: whether a board's route names cannot be looked up now, so that each is shown and said
+// by its id: its system's names are in a routes table that has not loaded, or is of another
+// schedule than the board. Asked under the board's own stamp (withJoinStamps), as its names are.
+function boardNamesOut(entry) {
+  const loader = entry && Object.hasOwn(ROUTE_NAME_TABLES, entry.kind) ? ROUTE_NAME_TABLES[entry.kind] : null;
+  const table = loader ? staticTables.get(loader) : null;
+  if (!table) return false;
+  return !table.loaded || !staticJoin([loader], stationTableOf(entry).archive);
+}
+
 // RULING 28: the same station across a reload. Two entries are the same station when the
 // system matches and either the id and the served name both match, or exactly one station in
 // each table has that served name. NOT THE ID ALONE: in 2026-11-03's renumbering 101 of 172
-// ids named another station, so an id carried across tables is the incident.
+// ids named another station, so an id carried across tables is the incident. SO A STATION WITH NO
+// SERVED NAME IS THE SAME STATION AS NOTHING (ruling 89): its entry shows its id where a name goes,
+// and says so (`nameless`), and two such entries that share an id agree on that one fact alone.
 function sameStationEntry(oldEntry, oldEntries, newEntries) {
-  if (!oldEntry) return null;
+  if (!oldEntry || oldEntry.nameless) return null;
   const system = stationSystemOf(oldEntry);
-  const inSystem = (entry) => stationSystemOf(entry) === system;
+  const inSystem = (entry) => stationSystemOf(entry) === system && !entry.nameless;
   const byBoth = newEntries.find(
     (entry) => inSystem(entry) && entry.id === oldEntry.id && entry.name === oldEntry.name,
   );
@@ -6445,11 +6577,14 @@ function reloadedRowFocus(focusedKey, oldEntries, newEntries, rowKeys) {
    boards included, and those are driven in node without systems/shared.js loaded. No DOM, no
    Leaflet: the fetch, the swap and the reload are systems/shared.js's. */
 
-// loader name -> { name, archives, load, loaded, stamps, inFlight, askedFor, committing }: the
+// loader name -> { name, archives, load, redraw, loaded, stamps, inFlight, askedFor, committing, ... }: the
 // stamps its own last answer named (ruling 24, never the stamps its URL asked for), whether it
 // has taken a first answer, rulings 25 and 26's bookkeeping, and, while a swap commits, whether
 // that swap replaces a table (item 35). `load(g)` runs the loader again for a refetch; a loader
-// with none (AirTrain, which no live answer names) keeps its stamp and is never refetched.
+// with none (AirTrain, which no live answer names) keeps its stamp and is never refetched. `redraw`,
+// where a loader has one, draws again the marks its landing finds on screen (ruling 88). `empty`,
+// `asking` and `wake` are for a table whose answer carried nothing, which goes on being asked for
+// (item 96).
 const staticTables = new Map();
 // THE RELOAD TRIGGER (ruling 25): archive -> the stamp the latest live answer named, a vehicle
 // envelope, an arrivals envelope or a 409's header. It starts refetches and nothing else: no
@@ -6469,8 +6604,14 @@ const alertStamps = {};
 // so a board joins its rows within ITS stamp, not the vehicle poll's.
 let joinStampsOverride = null;
 
-function defineStaticTable(name, archives, load = null) {
-  const table = { name, archives, load, loaded: false, stamps: null, inFlight: false, askedFor: null, committing: null };
+function defineStaticTable(name, archives, load = null, redraw = null) {
+  const table = {
+    name, archives, load, redraw,
+    loaded: false, stamps: null, committing: null,
+    inFlight: false, askedFor: null,
+    // Whether the answer it last took carried nothing, and the loop that goes on asking (item 96).
+    empty: false, asking: false, wake: null,
+  };
   staticTables.set(name, table);
   return table;
 }
@@ -6601,7 +6742,7 @@ function stationAlertsJoin(system) {
 }
 
 // The archive a station-alert system's stations come from, or null (the bus, whose alerts no
-// archive's stamp names until Step 4).
+// archive's stamp names until Step 4d).
 function alertSystemArchive(system) {
   return Object.hasOwn(ALERT_SYSTEM_ARCHIVES, system) ? ALERT_SYSTEM_ARCHIVES[system] : null;
 }
@@ -6726,12 +6867,12 @@ if (typeof module !== "undefined" && module.exports) {
     countdownParts, spokenCountdown, STATION_RESULT_CAP, SUBWAY_BUCKET_ORDER,
     foldStationName, stationQueryTokens, stationMatchesTokens, searchStations,
     stationOverflowLine, shapeStationArrivals, arrivalSentence, clockTimeLabel,
-    ANNOUNCE_LEAD_SHIFT_S, arrivalsSignature, announcementWorthy,
+    ANNOUNCE_LEAD_SHIFT_S, arrivalsSignature, announcementWorthy, boardSpoken,
     // A2: map semantics and the interaction floor.
     joinName, subwayTrainName, railroadTrainName, pathTrainName, ferryBoatName,
     busName, compassPoint, airtrainStationName, COMPASS_POINTS, railroadSystemLabel,
     degradedIdentities, neverDecoded, describeIdentity, sentenceList, statusAnnouncement,
-    alertIdentities, bannerAnnouncement, shownAlerts,
+    alertIdentities, bannerAnnouncement, shownAlerts, alertsCarried, stationAlertNews,
     // F11: the station alert join, shared by the map popup and the station panel.
     stationArrivalsRows, stationAlertRouteIds, stationAlerts, stationAlertSystem,
     alertSourceNote, stationAlertAnnouncement,
@@ -6744,7 +6885,7 @@ if (typeof module !== "undefined" && module.exports) {
     // Release 2, Step 3: the static tables' stamps.
     STATIC_GENERATIONS_HEADER, STAMP_PATTERN, ALERT_SYSTEM_ARCHIVES, parseStaticGenerations,
     envelopeStamps, stampJoins, tablesJoin, staticLoaderKey, staticLoaderDecision,
-    staticAnswerReplaces, stampedUrl, tableG, stationSystemOf, sameStationEntry, reloadedRowFocus,
+    staticAnswerReplaces, staticListTaken, stampedUrl, tableG, stationSystemOf, boardStamp, boardNamesOut, sameStationEntry, reloadedRowFocus,
     STATION_TABLES, stationTableOf,
     staticTables, liveStamps, rowsStamps, alertStamps, defineStaticTable, noteRowsStamps, staticTableStamps,
     joinStamps, withJoinStamps, staticJoin, stationLinkStamp, stationLinkOpens, ALERT_SYSTEM_STATIONS,

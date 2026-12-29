@@ -81,8 +81,8 @@ THE CODE ABOVE IS ONE FOR ALL SIX: static-refresh-failing is raised where any ar
 holds, the five's own being the failures and the age at THEIR period, three hours
 (public_failing_arms). /api/status static_archives.<archive>.refresh_failing says whose.
 
-WHAT IS NOT HERE YET. The bus index is Step 4d's, and the page following a swap of one of the
-five is Step 4c's.
+WHAT IS NOT HERE YET. The bus index is Step 4d's. An open page follows a swap of any of the six
+since Step 4c, by the stamp each answer names (static_generations, and the page's own reload).
 """
 
 from __future__ import annotations
@@ -876,7 +876,9 @@ def assign_njt(app: FastAPI, generation: NjtGeneration, *, now: float) -> NjtGen
 
     Nothing is assigned beside it. Then the poll loop's sleep is cut short (3.1), so the
     next cycle decodes under the new generation at once; a cycle in flight is neither cut
-    short nor joined by a second NJ Transit poll (pollers._poll_feeds)."""
+    short nor joined by a second NJ Transit poll (pollers._poll_feeds). The alerts poll is woken
+    as well (static_generations.wake_the_alerts), and fetches at once where that can end before
+    its next scheduled fetch is due (pollers._poll_alerts)."""
     promoted = replace(generation, identity=replace(generation.identity, promoted_at=now))
     static = getattr(app.state, "static", None)
     if static is None:
@@ -886,6 +888,7 @@ def assign_njt(app: FastAPI, generation: NjtGeneration, *, now: float) -> NjtGen
     wake = getattr(app.state, "poll_wake", None)
     if wake is not None:
         wake.set()
+    static_generations.wake_the_alerts(app.state, (NJT,))
     return promoted
 
 

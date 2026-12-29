@@ -659,6 +659,19 @@ def subway_state(cache):
     return cache
 
 
+async def assert_the_hour_is_the_stamped_urls(client, path: str, bare) -> None:
+    """RELEASE 2, STEP 4c ("Open at the build" item 78): the bare URL is revalidated, by a
+    validator beside the stamps of what it was built from, and only the URL that names those
+    keeps the hour the bare one used to, for the same bytes."""
+    assert bare.headers["cache-control"] == "no-cache"
+    named = bare.headers["x-static-generations"].split(", ")
+    g = "-".join(pair.split("=")[1] for pair in named)
+    assert bare.headers["etag"].startswith(f'"{g}.')
+    stamped = await client.get(f"{path}?g={g}")
+    assert stamped.headers["cache-control"] == "public, max-age=3600"
+    assert stamped.content == bare.content
+
+
 async def test_subway_stops_lists_stations(client, subway_state):
     res = await client.get("/api/subway-stops")
     assert res.status_code == 200
@@ -673,7 +686,7 @@ async def test_subway_stops_lists_stations(client, subway_state):
             "complex_id": "A01",
         }
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/subway-stops", res)
 
 
 async def test_subway_stops_routes_default_empty_when_index_absent(client, subway_state):
@@ -823,7 +836,7 @@ async def test_railroad_stops_lists_stations_per_system(client, railroad_state):
             "routes": ["1"],
         },
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/railroad-stops", res)
 
 
 async def test_railroad_stops_skips_systems_without_static(client, cache):
@@ -1655,7 +1668,7 @@ async def test_railroad_routes_endpoint_flattens_and_caches(client):
             "polylines": [[[41.0, -73.0], [41.1, -73.1]]],
         },
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/railroad-routes", res)
 
 
 async def test_railroad_routes_endpoint_serves_both_colours_per_system_and_route(client):
@@ -1779,7 +1792,7 @@ async def test_path_stops_served_with_max_age_when_ready(client):
         {**PATH_STOPS["26733"], "routes": ["74320", "862"]},
         {**PATH_STOPS["26734"], "routes": ["862"]},
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/path-stops", res)
 
 
 async def test_path_stops_routes_default_empty_when_index_absent(client):
@@ -1826,7 +1839,7 @@ async def test_path_routes_served_with_branding_when_ready(client):
     res = await client.get("/api/path-routes")
     assert res.status_code == 200
     assert res.json() == PATH_ROUTES  # id/name/color/text_color/shape verbatim
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/path-routes", res)
 
 
 async def test_path_routes_no_cache_empty_when_failed(client):
@@ -1844,10 +1857,12 @@ async def test_path_routes_no_cache_empty_when_failed(client):
 async def test_path_routes_ready_but_empty_is_no_cache(client):
     # The warmup gates "ready" on parent stops, not on built geometry, so a
     # degraded feed (stops parse, shapes do not) can reach ready with empty
-    # routes. That empty list must be served no-cache, not under the ready
-    # max-age, so a browser does not pin empty geometry for an hour ("empty 200
-    # means ask again later"). Distinct from the failed case above: here the
-    # group really is ready, there is just nothing drawable this load.
+    # routes. Distinct from the failed case above: here the group really is
+    # ready, there is just nothing drawable this load, and the answer names the
+    # publication it is of. SINCE RELEASE 2, STEP 4c every ready table is under
+    # no-cache at this URL and not the empty one alone, so what keeps a browser
+    # from pinning empty geometry is that the page asks past an empty answer HERE:
+    # the URL that names the publication keeps its hour, an empty list included.
     hold(
         app_module.app.state,
         path_static_status="ready",
@@ -1857,6 +1872,15 @@ async def test_path_routes_ready_but_empty_is_no_cache(client):
     assert res.status_code == 200
     assert res.json() == []
     assert res.headers.get("cache-control") == "no-cache"
+    await _the_stamped_url_keeps_the_empty_list(client, "path", res)
+
+
+async def _the_stamped_url_keeps_the_empty_list(client, archive, bare):
+    named = bare.headers["x-static-generations"].removeprefix(f"{archive}=")
+    kept = await client.get(f"/api/{archive}-routes?g={named}")
+    assert kept.json() == []
+    assert kept.headers["cache-control"] == "public, max-age=3600"
+    assert kept.headers["etag"] == bare.headers["etag"]
 
 
 # ---------------- /api/ferry-stops and /api/ferry-routes (14a) ----------------
@@ -1937,7 +1961,7 @@ async def test_ferry_stops_served_with_max_age_when_ready(client):
         {**FERRY_STOPS["18"], "routes": ["ER", "SB"]},
         {**FERRY_STOPS["2"], "routes": ["ER"]},
     ]
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/ferry-stops", res)
 
 
 async def test_ferry_stops_routes_default_empty_when_index_absent(client):
@@ -1974,7 +1998,7 @@ async def test_ferry_routes_served_with_branding_when_ready(client):
     res = await client.get("/api/ferry-routes")
     assert res.status_code == 200
     assert res.json() == FERRY_ROUTES
-    assert "max-age" in res.headers.get("cache-control", "")
+    await assert_the_hour_is_the_stamped_urls(client, "/api/ferry-routes", res)
 
 
 async def test_ferry_routes_no_cache_empty_when_failed(client):
@@ -1990,8 +2014,8 @@ async def test_ferry_routes_no_cache_empty_when_failed(client):
 
 
 async def test_ferry_routes_ready_but_empty_is_no_cache(client):
-    # Same guard as /api/path-routes: ready is gated on stops, so a degraded
-    # feed can be ready with empty geometry; that empty list is served no-cache.
+    # Same as /api/path-routes: ready is gated on stops, so a degraded feed can be
+    # ready with empty geometry, which this URL serves no-cache and the stamped one keeps.
     hold(
         app_module.app.state,
         ferry_static_status="ready",
@@ -2001,6 +2025,7 @@ async def test_ferry_routes_ready_but_empty_is_no_cache(client):
     assert res.status_code == 200
     assert res.json() == []
     assert res.headers.get("cache-control") == "no-cache"
+    await _the_stamped_url_keeps_the_empty_list(client, "ferry", res)
 
 
 # ---------------- /api/ferry and /api/ferry-arrivals (14b realtime) ----------------
@@ -5827,7 +5852,8 @@ async def test_njt_routes_served_revalidated_bare_and_cached_stamped_when_ready(
     # with each other and NJ Transit's do not collide with themselves.
     assert "system" not in res.json()[0]
     # THE SHORT NAME IS SERVED AND IS ADDITIVE. A payload built before the field existed still
-    # validates and reads None, which matters because this answer is client-cached for an hour:
+    # validates and reads None, which matters because this answer is client-cached for an hour
+    # (at the URL that names its publication):
     # a browser holding yesterday's copy must not start failing on a field just added.
     assert [row["short_name"] for row in res.json()] == ["NEC", "NJCL"]
     before = {k: v for k, v in NJT_ROUTES[0].items() if k != "short_name"}

@@ -21,8 +21,13 @@ const pathRouteIndex = new Map();
 // glide uses PATH's own tolerances from helpers.js.
 const PATH_SLICE_OPTS = { maxSlice: PATH_ROUTE_MAX_SLICE, acceptDist: PATH_ROUTE_ACCEPT_DIST };
 
-// PATH's two tables' stamps (Release 2, Step 3). No server names PATH's until Step 4.
-defineStaticTable("pathRoutes", ["path"], (g) => loadPathRoutes(g));
+// PATH's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
+defineStaticTable("pathRoutes", ["path"], (g) => loadPathRoutes(g), () => {
+  // The diamond's gate below is its route id and its rows' stamp, neither of which a table's landing
+  // moves, so it is opened as a reload opens it: by forgetting what the diamond was drawn from.
+  for (const record of pathTrainRecords.values()) record.routeId = null;
+  applyRowsAgain(pathTrainRecords, applyPath);
+});
 defineStaticTable("pathStops", ["path"], (g) => loadPathStops(g));
 
 // The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
@@ -48,11 +53,9 @@ function pathNamesJoined(joined = pathRoutesJoined()) {
 
 async function loadPathRoutes(g = null) {
   const answer = await fetchStaticAnswer("/api/path-routes", { g });
-  const routes = answer ? answer.body : null;
-  if (!Array.isArray(routes)) return false; // warming 503 (or transient error): retry
-  // Same contract as the subway loaders: PATH is a single-system warmup group,
-  // so a failed-warmup [] (served no-cache) always means "ask again later".
-  if (!routes.length) return false;
+  // A warming 503, a transient error, or a failed warmup's unnamed []: retry (staticListTaken).
+  const routes = staticListTaken(answer);
+  if (!routes) return false;
   return takeStaticTable("pathRoutes", answer, () => buildPathRoutes(routes));
 }
 
@@ -120,9 +123,8 @@ function buildPathRoutes(routes) {
 
 async function loadPathStops(g = null) {
   const answer = await fetchStaticAnswer("/api/path-stops", { g });
-  const stations = answer ? answer.body : null;
-  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
-  if (!stations.length) return false; // failed-warmup []: retry until the backend heals
+  const stations = staticListTaken(answer);
+  if (!stations) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   const tableStamps = tableG(["path"], answer.stamps);
   return takeStaticTable("pathStops", answer, () => buildStationSet("pathStops", () => {
     for (const station of stations) buildPathStation(station, tableStamps);
@@ -195,6 +197,7 @@ function buildPathStation(station, g) {
       noun: "train",
       id: station.id,
       name: station.name ?? station.id,
+      nameless: station.name == null || undefined, // sameStationEntry
       lat: station.lat,
       lon: station.lon,
       routes: station.routes ?? [],
@@ -349,8 +352,8 @@ function applyPath(data) {
       // ITEM 33: RE-ICONED WHEN THE ROWS' STAMP MOVES TOO, not on the route id alone: the colour
       // was resolved under the stamp of the rows that drew it, and rows of another stamp with an
       // unchanged route id string would keep it, where it can be another line's. A routes table's
-      // reload nulls record.routeId, which re-icons as well. (A table's first load after a
-      // fallback colour is the 2026-10-12 audit's A12, recorded as it stands, not this.) Here, with
+      // landing nulls record.routeId, which re-icons as well: it finds the diamonds in the fallback
+      // colour, at a first load (the 2026-10-12 audit's A12) and at a swap (ruling 88). Here, with
       // the row it is resolved for, so a throw later in this train's apply never leaves a row under an
       // icon of another's rows (the sweep).
       const stamp = rowsStamps.path ?? null;
@@ -360,8 +363,8 @@ function applyPath(data) {
         record.rowsStamp = stamp;
       }
       // THE LABEL TRACKS THE DATA, AND IS NOT GATED ON route_id CHANGING. The re-icon
-      // above is gated that way, and the step-1 inventory proved what that costs: when
-      // the route table loads late, a diamond keeps the fallback colour permanently
+      // above is gated that way, and the step-1 inventory proved what that cost until Step 4c:
+      // when the route table loaded late, a diamond kept the fallback colour permanently
       // because route_id never changed. A name gated the same way would strand
       // "PATH route 862" forever after the real route name arrived. Recomputed every
       // poll instead, which is what ferry.js already does for its colour.

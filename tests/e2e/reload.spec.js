@@ -5,17 +5,18 @@
    a publication a loaded table does not hold, that loader alone refetches, at the stamped URL the
    answer named, and replaces its tables as a set, saying nothing.
 
-   ONLY NJ TRANSIT'S RELOAD CAN FIRE IN PRODUCTION UNTIL STEP 4: no server names the other archives'
-   stamps yet. A guard nobody has seen fire is indistinguishable from one that cannot, so each of the
-   others is driven here through fixtures that name a stamp and change it (mock.js's ctx.stamps,
-   ctx.rows and ctx.tables). */
+   EVERY ARCHIVE'S RELOAD CAN FIRE IN PRODUCTION SINCE STEP 4c, where the server names all six (NJ
+   Transit's alone until then). Each is driven here through fixtures that name a stamp and change it
+   (mock.js's ctx.stamps, ctx.rows and ctx.tables), and against the real server, one swap each, by
+   tests/contract/reload.contract.spec.js. */
 const { test, expect } = require("@playwright/test");
 const { installMocks, json, latch, STATIC_ARCHIVES: STATIC_ARCHIVES_OF } = require("./mock");
 const fx = require("./fixtures/api");
-const { advance, freeze, rawClock, settle, settleHolding } = require("./clock");
+const { advance, freeze, jump, rawClock, settle, settleHolding } = require("./clock");
 
 const A = "a1a1a1a1a1a1a1a1";
 const B = "b2b2b2b2b2b2b2b2";
+const C = "c3c3c3c3c3c3c3c3";
 const ARCHIVES = ["subway", "railroad_LIRR", "railroad_MNR", "path", "ferry", "njt", "airtrain"];
 const STAMPED_A = Object.fromEntries(ARCHIVES.map((archive) => [archive, A]));
 const POLL_MS = 15_000;
@@ -116,7 +117,7 @@ for (const sys of SYSTEMS) {
     const before = await drawn(page, sys.name);
     expect(before.keys.length, "the fixture draws this system's stations").toBeGreaterThan(0);
     expect(before.stamps).toEqual(Array(2).fill(JSON.stringify(sys.name === "LIRR" || sys.name === "MNR" ? { railroad_LIRR: A, railroad_MNR: A } : { [sys.archive]: A })));
-    expect(before.urls.every((url) => url.endsWith(`?g=${sys.name === "LIRR" || sys.name === "MNR" ? `${A}-${A}` : A}`))).toBe(true);
+    expect(before.urls.every((url) => url.endsWith(`?g=${A}`)), "each board's URL carries its own archive's stamp, and no other's").toBe(true);
 
     // The server swaps this archive's publication, and its rows come with it.
     const stops = renumbered(fx[sys.stops](), sys.keep);
@@ -143,7 +144,7 @@ for (const sys of SYSTEMS) {
     expect(after.lines.filter((p) => oldLines.has(String(p))), "no line of the replaced payload drawn").toEqual([]);
     expect(new Set(after.lines.map(String))).toEqual(new Set(newLines.map(String)));
     const g = sys.name === "LIRR" ? `${B}-${A}` : sys.name === "MNR" ? `${A}-${B}` : B;
-    expect(after.urls.every((url) => url.endsWith(`?g=${g}`)), "every arrivals URL carries the new table's stamp").toBe(true);
+    expect(after.urls.every((url) => url.endsWith(`?g=${B}`)), "every arrivals URL carries the new table's stamp").toBe(true);
     expect(after.stamps.every((s) => s.includes(B))).toBe(true);
 
     // One request per loader of this archive, at the stamped URL; none for any other archive.
@@ -487,8 +488,9 @@ test("R2i. while the tables trail the rows, a train is drawn where the server pl
 test("R2j. an empty answer replaces nothing: the old table stands until a usable one lands", async ({ page }) => {
   const ctx = await boot(page);
   const before = await drawn(page, "NJT");
-  // The server names B, and its stations endpoint answers B's stamp over an empty list.
-  ctx.overrides.njtStops = (route) => json(route, [], 200, { "X-Static-Generations": `njt=${B}` });
+  // The live answers name B, and the stations endpoint answers an empty list that names no stamp: a load that
+  // failed and is being retried. (One that names B's is B's answer, and is taken: ruling 87, R3i.)
+  ctx.overrides.njtStops = (route) => json(route, []);
   ctx.stamps.njt = B;
   ctx.rows.njt = B;
   await advance(page, POLL_MS);
@@ -562,13 +564,15 @@ test("R2n. a 409 on a board opened fresh is never printed either, on either surf
 });
 
 test("R2o. a publication with no shapes: NJ Transit's trains glide on the stops table alone, as on main", async ({ page }) => {
-  // The review round's F2. /api/njt-routes answers a ready [] for a publication with no shapes.txt,
-  // which its loader never takes, so the routes table never loads. The glide's target is a stop:
-  // it joins the stops table alone, and only its slice along the track needs the routes table.
+  // The review round's F2: a routes table that never loads, which a publication with no shapes.txt's
+  // did until its answer, naming its stamp, was taken for what it is (ruling 87; R3i reads its trains).
+  // Here the table is out for the other reason, a load that failed, answered [] with no stamp and retried.
+  // The glide's target is a stop: it joins the stops table alone, and only its slice along the track needs
+  // the routes table.
   const ctx = await installMocks(page);
   Object.assign(ctx.stamps, STAMPED_A);
   Object.assign(ctx.rows, STAMPED_A);
-  ctx.overrides.njtRoutes = (route) => json(route, [], 200, { "X-Static-Generations": `njt=${A}` });
+  ctx.overrides.njtRoutes = (route) => json(route, []);
   await freeze(page, fx.FROZEN_MS);
   await page.goto("/");
   await expect
@@ -1346,12 +1350,18 @@ test("R2x. item 38, the board's half: a kept board's route ids join no alert of 
   await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
   await expect.poll(() => njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
   await settleHolding(page, { fetches: 2 }); // the moved popup's board and the moved panel's
+  await watchRegions(page);
   await rawClock(page, "R2x").runFor(3_000);
   await settleHolding(page, { fetches: 2 });
   gate.release();
   gate = null;
   await settle(page);
   await advance(page, 1_000);
+  // The announcer takes the board's half too (owed to Step 4 by 6.3, a mutant of Claude's): with the kept
+  // board's route folded into its identities it would say a new alert for Hoboken, at the first render that may
+  // speak, though no surface ever showed one.
+  await advance(page, POLL_MS);
+  expect((await regionTexts(page))["stations-announce"].filter((text) => /alert/i.test(text)), "and none was said").toEqual([]);
   const seen = await watched(page);
   expect(seen.judged).toBeGreaterThan(5);
   expect(seen.violations, "the Northeast Corridor's suspension was never on Hoboken, at any write").toEqual([]);
@@ -1375,6 +1385,18 @@ test("R2y. items 33 and 38: a train's route id joins AlertFeed's route alerts on
   await advance(page, POLL_MS);
   expect(await page.evaluate(() => rowsStamps.railroad_LIRR)).toBe(A);
   expect(await popupText(page), "an A train's popup carries no B route alert").not.toContain(header);
+  // Nor when the tables alone move to B, as a board's 409 moves them, ahead of the rows (owed to Step 4 by 6.3, a
+  // mutant of Claude's): the tables and AlertFeed then agree, and the train's route id is still A's.
+  ctx.stamps.railroad_LIRR = B;
+  await page.evaluate((stamp) => noteLiveStamps({ railroad_LIRR: stamp }), B);
+  await expect.poll(() => page.evaluate(() => staticTableStamps("railroadRoutes").railroad_LIRR)).toBe(B);
+  await settle(page);
+  const ahead = await page.evaluate(() => {
+    const record = [...railroads.values()].find((r) => r.latest.system === "LIRR");
+    return { rows: rowsStamps.railroad_LIRR, popup: railroadPopup(record) };
+  });
+  expect(ahead.rows, "the rows have not moved").toBe(A);
+  expect(ahead.popup, "tables and alerts of B's, a row of A's").not.toContain("Hempstead Branch: buses");
   // The trains follow to B: their route 1 is B's, and the alert is theirs.
   ctx.stamps.railroad_LIRR = B;
   ctx.rows.railroad_LIRR = B;
@@ -1468,13 +1490,576 @@ test("R3a. item 39: a one-system railroad answer keeps the other system's stamp 
   const want = { railroad_LIRR: B, railroad_MNR: A };
   expect(await page.evaluate(() => staticTableStamps("railroadStops"))).toEqual(want);
   expect(await page.evaluate(() => staticTableStamps("railroadRoutes"))).toEqual(want);
-  // Metro-North's stations and lines stay under A, and its A trains still join them. The LIRR's new boards
-  // carry both stamps (at 027a787 the table named the LIRR's alone, and every railroad board went bare);
-  // Metro-North's kept boards keep the stamp of the answer their ids came from.
+  // Metro-North's stations and lines stay under A, and its A trains still join them. Each board carries its
+  // own system's stamp alone (item 86): the LIRR's new boards the new one, Metro-North's kept boards the stamp
+  // of the answer their ids came from.
   expect((await drawn(page, "MNR")).keys).toEqual(["MNR|1"]);
   expect(await page.evaluate(() => staticJoin(["railroadRoutes", "railroadStops"], "railroad_MNR"))).toBe(true);
-  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${B}-${A}`]);
-  expect((await drawn(page, "MNR")).urls.every((url) => url.endsWith(`?g=${A}-${A}`))).toBe(true);
+  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${B}`]);
+  expect((await drawn(page, "MNR")).urls.every((url) => url.endsWith(`?g=${A}`))).toBe(true);
+});
+
+test("R3h. item 86: a first railroad answer naming one system stamps that system's boards, and each board carries its own archive's stamp alone", async ({ page }) => {
+  // Metro-North held no schedule when the page booted: both answers carry the LIRR alone and name it alone, and
+  // so does the envelope. Before Step 4c a table that named one archive made no `g`, and every board was bare.
+  const only = (rows) => rows.filter((row) => row.system === "LIRR");
+  const ctx = await bootInto(page, (c) => {
+    delete c.stamps.railroad_MNR;
+    delete c.rows.railroad_MNR;
+    c.overrides.railroadStops = (route) => json(route, only(fx.railroadStops()), 200, { "X-Static-Generations": `railroad_LIRR=${A}` });
+    c.overrides.railroadRoutes = (route) => json(route, only(fx.railroadRoutes()), 200, { "X-Static-Generations": `railroad_LIRR=${A}` });
+  });
+  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${A}`]);
+  await registryOpen(page, "LIRR|12");
+  await settle(page);
+  expect(await popupText(page), "the server answers it").not.toMatch(LOADING);
+  expect((ctx.urls.railroadArrivals ?? []).map((u) => new URL(u).search)).toEqual([`?g=${A}`]);
+
+  // Metro-North loads, under a stamp of its own: the LIRR's boards are unmoved, and Metro-North's carry its own.
+  delete ctx.overrides.railroadStops;
+  delete ctx.overrides.railroadRoutes;
+  ctx.stamps.railroad_MNR = B;
+  ctx.rows.railroad_MNR = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await drawn(page, "LIRR")).urls).toEqual([`/api/railroad-arrivals/LIRR/12?g=${A}`]);
+  expect((await drawn(page, "MNR")).urls).toEqual([`/api/railroad-arrivals/MNR/1?g=${B}`]);
+  await registryOpen(page, "MNR|1");
+  await settle(page);
+  expect(await popupText(page)).not.toMatch(LOADING);
+});
+
+/* ---------------- ruling 87: an answer that names a stamp is taken, whatever it carries ---------------- */
+
+for (const sys of SYSTEMS) {
+  test(`R3i. ${sys.name}: ruling 87: a swap to a publication that draws no line lets the replaced one's lines go`, async ({ page }) => {
+    // The design's owed case (6.3, Known gaps: "a swap from shapes to none, reading the lines drawn"). As first
+    // built the empty answer replaced nothing: the old publication's lines stayed drawn.
+    const ctx = await boot(page);
+    const before = await drawn(page, sys.name);
+    expect(before.lines.length, "lines are drawn before the swap").toBeGreaterThan(0);
+    const other = { LIRR: "MNR", MNR: "LIRR" }[sys.name];
+    const beside = other && (await drawn(page, other));
+    ctx.tables[sys.routes] = () => fx[sys.routes]().filter((r) => !sys.line(r));
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    const asked = ctx.urls[sys.routes].length;
+    await advance(page, POLL_MS);
+    await settle(page);
+
+    const after = await drawn(page, sys.name);
+    expect(after.lines, "no line of the replaced publication").toEqual([]);
+    expect(after.stamps.every((s) => s.includes(B)), "both tables are the new publication's").toBe(true);
+    expect(after.keys, "its stations are drawn as they were").toEqual(before.keys);
+    if (other) expect((await drawn(page, other)).lines, `${other}'s lines stand`).toEqual(beside.lines);
+    if (sys.name === "NJT") {
+      // Its trains go on gliding from stop to stop, in a straight line where there is no track to follow (F2).
+      await advance(page, POLL_MS);
+      expect(await page.evaluate(() => {
+        const { glide } = njtTrainRecords.get("NJ_3800");
+        return { glides: !!glide, slice: !!(glide && glide._route) };
+      })).toEqual({ glides: true, slice: false });
+    }
+    // A wholly empty answer never settles its loader (item 96): it is asked past at every poll, at the bare URL.
+    // One system's empty half of a railroad answer that carries the other's does settle, as on main (a known gap).
+    await advance(page, 4 * POLL_MS);
+    const since = ctx.urls[sys.routes].slice(asked).map((url) => new URL(url).search);
+    if (other) expect(since.length, "one request, whose answer was taken").toBe(1);
+    else {
+      expect(since[0]).toBe(`?g=${B}`);
+      expect(since.slice(1).every((search) => search === ""), "asked past at the bare URL alone").toBe(true);
+      await advance(page, 2 * POLL_MS);
+      expect(ctx.urls[sys.routes].length - asked - since.length, "once a poll, its own waits by now the longer").toBe(2);
+    }
+    expect((await drawn(page, sys.name)).lines).toEqual([]);
+  });
+}
+
+test("R3j. ruling 87: a first load of publications that draw no line is taken at its first answer, and an unnamed empty one is taken as nothing", async ({ page }) => {
+  const NAMES = ["subwayRoutes", "railroadRoutes", "pathRoutes", "njtRoutes"];
+  let empties = 0;
+  const ctx = await installMocks(page);
+  Object.assign(ctx.stamps, STAMPED_A);
+  Object.assign(ctx.rows, STAMPED_A);
+  for (const name of NAMES) ctx.tables[name] = () => [];
+  // The ferry's load failed and is being retried: [] with no stamp twice, then its table.
+  ctx.overrides.ferryRoutes = (route, fixtures) =>
+    empties++ < 2 ? json(route, []) : json(route, fixtures.ferryRoutes(), 200, { "X-Static-Generations": `ferry=${A}` });
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await settle(page);
+  const loaded = () => page.evaluate(() => [...staticTables.values()].filter((t) => !t.loaded).map((t) => t.name));
+  expect(await loaded(), "all but the ferry's are taken").toEqual(["ferryRoutes"]);
+  await advance(page, 4 * POLL_MS);
+  expect(await loaded()).toEqual([]);
+  expect(ctx.urls.ferryRoutes.length, "the ferry's was asked again until it named a schedule, and no more").toBe(3);
+  expect((await drawn(page, "ferry")).lines.length).toBeGreaterThan(0);
+});
+
+/* ---------------- item 96: an empty answer under a stamp is taken, and asked for again ---------------- */
+
+for (const { name, routes, live } of [
+  { name: "NJT", routes: "njtRoutes", live: "njt" },
+  { name: "subway", routes: "subwayRoutes", live: "subways" },
+]) {
+  test(`R3q. ${name}: item 96: lines that come under the stamp an empty answer named are drawn at the system's next poll`, async ({ page }) => {
+    // Two builds of one publication carry one stamp and can differ in body (item 31): the server started on a
+    // damaged copy, whose build draws no line, and repairs it later under the stamp it named all along. No
+    // stamp will ever move, so a loader that settled on the first answer would never draw a line.
+    const ctx = await bootInto(page, (c) => {
+      c.tables[routes] = () => [];
+    });
+    const asks = () => ctx.urls[routes].map((url) => new URL(url).search);
+    await advance(page, 4 * POLL_MS + 1_000);
+    expect((await drawn(page, name)).lines, "nothing to draw yet").toEqual([]);
+    expect(asks().every((search) => search === ""), "at the bare URL, which the server revalidates").toBe(true);
+
+    // Repaired a second after a poll: nothing until the next one, which draws them, well inside the thirty
+    // seconds main's own backoff has reached by now.
+    delete ctx.tables[routes];
+    await advance(page, POLL_MS - 2_000);
+    expect((await drawn(page, name)).lines).toEqual([]);
+    await advance(page, 1_000);
+    await settle(page);
+    const lines = (await drawn(page, name)).lines;
+    expect(lines.length, "drawn at the next poll").toBeGreaterThan(0);
+    expect((await drawn(page, name)).stamps[1], "under the stamp the empty answer named").toContain(A);
+
+    // And settled: an answer that carried something ends the asking.
+    const asked = asks().length;
+    await advance(page, 6 * POLL_MS);
+    expect(asks().length).toBe(asked);
+    expect((await drawn(page, name)).lines).toEqual(lines);
+
+    // The next schedule starts damaged too, and so does the one after it, which is repaired under its own stamp:
+    // the asking begins again, and once.
+    const archive = { NJT: "njt", subway: "subway" }[name];
+    ctx.tables[routes] = () => [];
+    for (const stamp of [B, C]) {
+      ctx.stamps[archive] = stamp;
+      ctx.rows[archive] = stamp;
+      await advance(page, 3 * POLL_MS);
+      expect((await drawn(page, name)).lines, "the replaced schedule's lines go").toEqual([]);
+    }
+    const second = asks().length;
+    await advance(page, 4 * POLL_MS);
+    expect(asks().length - second, "one loop to a table: once a poll").toBe(4);
+    delete ctx.tables[routes];
+    await advance(page, POLL_MS);
+    await settle(page);
+    expect((await drawn(page, name)).lines).toEqual(lines);
+    expect((await drawn(page, name)).stamps[1]).toContain(C);
+  });
+
+  test(`R3r. ${name}: item 96: with its feed failing no poll names a stamp, and the lines come on the loader's own backoff, as on main`, async ({ page }) => {
+    const ctx = await bootInto(page, (c) => {
+      c.tables[routes] = () => [];
+    });
+    ctx.overrides[live] = (route) => json(route, { detail: "upstream" }, 502);
+    await advance(page, 8 * POLL_MS);
+    expect((await drawn(page, name)).lines).toEqual([]);
+    // Every other system goes on polling and naming its own schedule, which wakes none but its own tables.
+    const asked = ctx.urls[routes].length;
+    await advance(page, 4 * POLL_MS);
+    expect(ctx.urls[routes].length - asked, "asked every thirty seconds, and at no other system's poll").toBe(2);
+    delete ctx.tables[routes];
+    await advance(page, 30_000); // map.js's STATIC_RETRY_CAP_MS, the longest wait
+    await settle(page);
+    expect((await drawn(page, name)).lines.length).toBeGreaterThan(0);
+  });
+}
+
+test("R3s. item 96: lines of a newer publication than the rows' are kept while the rows' own publication draws none", async ({ page }) => {
+  // The rows trail: they were decoded under A, which draws no line, and the server's newest is B, which draws
+  // some. The page follows its rows to A's nothing, asks past it and is given B's lines, which it keeps: were
+  // the envelopes' A asked for again, the lines would come and go at every poll for as long as the rows trail.
+  const ctx = await bootInto(page, (c) => {
+    c.stamps.njt = B;
+    c.rowsTables.njtRoutes = () => [];
+  });
+  await advance(page, POLL_MS);
+  await settle(page);
+  const seen = await page.evaluate(() => {
+    window.__lineCounts = [];
+    for (const name of ["addLayer", "removeLayer"]) {
+      const was = njtRouteLines[name].bind(njtRouteLines);
+      njtRouteLines[name] = (layer) => {
+        const result = was(layer);
+        window.__lineCounts.push(njtRouteLines.getLayers().length);
+        return result;
+      };
+    }
+    return njtRouteLines.getLayers().length;
+  });
+  expect(seen, "the newest publication's lines").toBeGreaterThan(0);
+  expect((await njtStamps(page))[1]).toEqual({ njt: B });
+  const asked = ctx.urls.njtRoutes.length;
+  await advance(page, 4 * POLL_MS);
+  expect(await page.evaluate(() => window.__lineCounts), "no line taken off or put on").toEqual([]);
+  expect(ctx.urls.njtRoutes.length, "and nothing asked").toBe(asked);
+});
+
+test("R3x. item 96: an answer asked past an empty one before a swap never lands on the swap's tables", async ({ page }) => {
+  // The page holds A's nothing and is asking past it when the server moves to B, which draws lines. The two asks
+  // are never out together: the answer the first is waiting for was made before the swap, and taken after B's it
+  // would take B's lines off again until the next poll.
+  const gate = latch();
+  const ctx = await bootInto(page, (c) => {
+    c.tables.njtRoutes = () => [];
+  });
+  await advance(page, 4 * POLL_MS);
+  let held = 0;
+  ctx.overrides.njtRoutes = async (route, fixtures) => {
+    if (new URL(route.request().url()).searchParams.has("g")) {
+      return json(route, fixtures.njtRoutes(), 200, { "X-Static-Generations": `njt=${B}` });
+    }
+    held += 1;
+    await gate.held;
+    return json(route, [], 200, { "X-Static-Generations": `njt=${A}` });
+  };
+  await page.evaluate(() => void refreshAll());
+  // The count is this side's, kept by the route handler, which runs after the page has the fetch out: so it is waited
+  // for, and not read (item 109: read, it was 0 in 3 runs of 30).
+  await expect.poll(() => held, "asking past A's nothing").toBe(1);
+  await settleHolding(page, { fetches: 1 });
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect((await njtStamps(page))[1], "B's is not asked for beside it").toEqual({ njt: A });
+  gate.release();
+  await settle(page);
+  expect((await njtStamps(page))[1], "and is, the moment it is answered").toEqual({ njt: B });
+  expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
+  expect(held).toBe(1);
+});
+
+test("R4b. item 96: a poll that names a swap asks for its table alone, and not past the nothing it replaces as well", async ({ page }) => {
+  // R3x's other order, and the usual one: the loop is waiting when the poll comes, and the one call both starts
+  // the refetch and would end the wait.
+  const ctx = await bootInto(page, (c) => {
+    c.tables.njtRoutes = () => [];
+  });
+  await advance(page, 4 * POLL_MS);
+  const gate = latch();
+  const asked = ctx.urls.njtRoutes.length;
+  ctx.overrides.njtRoutes = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures.njtRoutes(), 200, { "X-Static-Generations": `njt=${B}` });
+  };
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate(() => void refreshAll());
+  await expect.poll(() => ctx.urls.njtRoutes.length, "the held ask is in the mock's list (item 109)").toBeGreaterThan(asked);
+  await settleHolding(page, { fetches: 1 });
+  expect(ctx.urls.njtRoutes.slice(asked).map((url) => new URL(url).search)).toEqual([`?g=${B}`]);
+  gate.release();
+  await settle(page);
+  expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
+  expect(ctx.urls.njtRoutes.length).toBe(asked + 1);
+});
+
+test("R4c. item 96: where the newest schedule draws no line and the rows' own does, the rows' is asked for, whichever came first, and its lines stay", async ({ page }) => {
+  // The rows are A's and trail; the server's newest is B, which draws nothing. A table that first loads after its
+  // system's rows is behind them with nothing yet having said so, and the loop, asking past B's nothing, once
+  // noted A as asked for when it never had been.
+  const gate = latch();
+  const ctx = await bootInto(page, (c) => {
+    // NJ Transit's routes are held at boot on purpose, until its rows are on the page: the rows first.
+    c.bootOrder = false;
+    c.stamps.njt = B;
+    c.overrides.njtRoutes = async (route, fixtures) => {
+      if (new URL(route.request().url()).searchParams.get("g") === A) {
+        return json(route, fixtures.njtRoutes(), 200, { "X-Static-Generations": `njt=${A}` });
+      }
+      if (c.counts.njtRoutes === 1) await gate.held;
+      return json(route, [], 200, { "X-Static-Generations": `njt=${B}` });
+    };
+    void page.waitForFunction(() => typeof njtTrainRecords !== "undefined" && njtTrainRecords.size > 0).then(gate.release);
+  });
+  await advance(page, 2 * POLL_MS);
+  await settle(page);
+  const asks = () => ctx.urls.njtRoutes.map((url) => new URL(url).search);
+  expect(asks()).toEqual(["", `?g=${A}`]);
+  expect((await njtStamps(page))[1]).toEqual({ njt: A });
+  const lines = (await drawn(page, "NJT")).lines;
+  expect(lines.length).toBeGreaterThan(0);
+  // The loop's own next turn finds a table that holds something, and asks nothing that would take it off.
+  await advance(page, 6 * POLL_MS);
+  expect((await drawn(page, "NJT")).lines).toEqual(lines);
+  expect(asks()).toEqual(["", `?g=${A}`]);
+});
+
+test("R4d. item 96: lines whose swap throws are asked for again: the table still holds nothing", async ({ page }) => {
+  const ctx = await bootInto(page, (c) => {
+    c.tables.njtRoutes = () => [];
+  });
+  await advance(page, 4 * POLL_MS);
+  await page.evaluate(() => {
+    const add = njtRouteLines.addLayer.bind(njtRouteLines);
+    window.__threw = 0;
+    njtRouteLines.addLayer = (layer) => {
+      if (window.__threw++ === 0) throw new Error("a swap that throws");
+      return add(layer);
+    };
+  });
+  delete ctx.tables.njtRoutes;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await page.evaluate(() => window.__threw), "the swap threw").toBe(1);
+  expect((await drawn(page, "NJT")).lines).toEqual([]);
+  await advance(page, 2 * POLL_MS);
+  await settle(page);
+  expect((await drawn(page, "NJT")).lines.length).toBeGreaterThan(0);
+});
+
+/* ---------------- item 97: a loader asks with the stamps it has ---------------- */
+
+for (const lone of [
+  { system: "LIRR", archive: "railroad_LIRR", other: "railroad_MNR", station: "LIRR|12", board: fx.railroadArrivalsLirr, says: /8412|Babylon/ },
+  { system: "MNR", archive: "railroad_MNR", other: "railroad_LIRR", station: "MNR|1", board: fx.railroadArrivals, says: /795|Hudson/ },
+]) {
+  test(`R3t. ${lone.system}: item 97: with one railroad held and its rows trailing its swap, the page asks for the rows' tables by the one stamp it has, and a board shows its rows`, async ({ page }) => {
+    // The other railroad holds no schedule and is named by nothing. This one's archive was swapped to B while
+    // its feed was held, so its rows are A's, and the page opened then loads B's tables. It asked for the rows'
+    // by a `g` of both archives' stamps or by none, so it could only ask for B's again, and every board, asked
+    // under B, was refused and said it was loading for as long as the rows trailed.
+    const only = (rows) => rows.filter((row) => row.system === lone.system);
+    const ctx = await bootInto(page, (c) => {
+      delete c.stamps[lone.other];
+      delete c.rows[lone.other];
+      c.stamps[lone.archive] = B;
+      for (const key of ["railroadStops", "railroadRoutes"]) {
+        c.overrides[key] = (route) => {
+          // The server's rule (items 32 and 80), with one railroad held: its `g` is one stamp.
+          const rows = new URL(route.request().url()).searchParams.get("g") === A;
+          return json(route, only(fx[key]()), 200, { "X-Static-Generations": `${lone.archive}=${rows ? A : B}` });
+        };
+      }
+    });
+    await advance(page, POLL_MS);
+    await settle(page);
+    for (const key of ["railroadStops", "railroadRoutes"]) {
+      expect(ctx.urls[key].map((url) => new URL(url).search), `${key}: the newest, then the rows'`).toEqual(["", `?g=${A}`]);
+      expect(await page.evaluate((name) => staticTableStamps(name), key)).toEqual({ [lone.archive]: A });
+    }
+    await registryOpen(page, lone.station);
+    await settle(page);
+    const text = await popupText(page);
+    expect(text).not.toMatch(LOADING);
+    expect(text).toMatch(lone.says);
+    expect(ctx.urls.railroadArrivals.map((url) => new URL(url).search)).toEqual([`?g=${A}`]);
+  });
+}
+
+/* ---------------- ruling 89: a station with no served name, and a route the next schedule renumbers ---------------- */
+
+for (const sys of SYSTEMS) {
+  test(`R3l. ${sys.name}: ruling 89: a station with no served name is carried across a swap to no other, whichever surface has it open`, async ({ page }) => {
+    // Two publications that each serve a station with no name under one id, at two different places. As first
+    // built both entries were named by the id, so each read as the other and the board went along.
+    const NAMELESS = "990";
+    const prefix = { subway: "subway", PATH: "PATH", ferry: "ferry" }[sys.name] ?? sys.name;
+    const withNameless = (lat) => () => {
+      const stations = fx[sys.stops]();
+      return [...stations, { ...stations.find(sys.keep), id: NAMELESS, name: null, lat, lon: -73.9 }];
+    };
+    const ctx = await bootInto(page, (c) => {
+      c.tables[sys.stops] = withNameless(40.61);
+    });
+    await registryOpen(page, `${prefix}|${NAMELESS}`);
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, `${prefix}|${NAMELESS}`);
+    await settle(page);
+    expect((await panel(page)).detail, "shown by its id").toContain(NAMELESS);
+    expect(await page.evaluate(() => openPopupsOnMap().length)).toBe(1);
+
+    ctx.tables[sys.stops] = withNameless(40.71);
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    await advance(page, POLL_MS);
+    await settle(page);
+    const moved = await page.evaluate((key) => stationRegistry.find((entry) => entry.key === key).lat, `${prefix}|${NAMELESS}`);
+    expect(moved, "the new publication's own is in the registry").toBe(40.71);
+    expect(await panel(page), "the panel let the replaced one go").toEqual({ key: null, url: null, detail: "" });
+    expect(await page.evaluate(() => openPopupsOnMap().length), "and so did its popup").toBe(0);
+  });
+}
+
+for (const sys of ROUTE_EXCHANGES) {
+  test(`R3m. ${sys.name}: ruling 89: the announcer says nothing of a route renumbered under the same departures, and says a renamed one once`, async ({ page }) => {
+    const [C, OLD] = ["c3c3c3c3c3c3c3c3", sys.ids[0]];
+    const NEW = `${OLD}77`;
+    const renumbering = (id) => (id === OLD ? NEW : id);
+    const routes = (rename = (name) => name) => () =>
+      fx[sys.routes]().map((r) => (sys.inSystem(r) && r[sys.idField] === OLD ? { ...r, [sys.idField]: NEW, name: rename(r.name) } : r));
+    let boardRoute = OLD;
+    // The rows are dated as the clock moves, so that no row's age becomes news of its own on the way.
+    let elapsed = 0;
+    const move = async (ms) => {
+      await advance(page, ms);
+      elapsed += ms / 1_000;
+    };
+    const dated = (body) => JSON.parse(JSON.stringify(body), (key, value) => (key === "observed_at" && value != null ? value + elapsed : value));
+    const ctx = await bootInto(page, (c) => {
+      c.overrides[sys.arrivals] = (route) =>
+        json(route, { ...dated(sys.board(boardRoute)), static_generations: { [sys.archive]: c.rows[sys.archive] } });
+    });
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, sys.key);
+    await settle(page);
+    const name = fx[sys.routes]().find((r) => sys.inSystem(r) && r[sys.idField] === OLD).name;
+    const firstRow = () => page.evaluate(() => document.querySelector("#stations-detail ul.station-arrivals li").textContent);
+    expect((await regions(page)).stationsAnnounce, "the board was spoken when it was opened").toContain(name);
+    await watchRegions(page);
+
+    // B renumbers the route. Its routes table answers 503 at first, so the board of B's schedule is on screen
+    // with the name out, shown by the id.
+    ctx.overrides[sys.routes] = (route) => json(route, { detail: "warming" }, 503);
+    ctx.tables[sys.routes] = routes();
+    ctx.tables[sys.stops] = () => fx[sys.stops]().map((s) => (sys.inSystem(s) ? { ...s, routes: (s.routes ?? []).map(renumbering) } : s));
+    boardRoute = NEW;
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    await move(POLL_MS);
+    expect(await firstRow(), "the name is out while the routes table is").toContain(NEW);
+    expect(await firstRow()).not.toContain(name);
+    expect((await regionTexts(page))["stations-announce"], "a name fallen back to its id is no news").toEqual([]);
+    delete ctx.overrides[sys.routes];
+    await move(2 * POLL_MS);
+    expect(await page.evaluate(([n, a]) => staticTableStamps(n)[a], [sys.routes, sys.archive]), "the routes table followed").toBe(B);
+    expect(await firstRow(), "the name is back").toContain(name);
+    expect((await regionTexts(page))["stations-announce"], "and neither is its return, nor the id's own change").toEqual([]);
+
+    // C names the same route otherwise: what the announcer would say has changed.
+    ctx.tables[sys.routes] = routes((was) => `${was} Express`);
+    ctx.stamps[sys.archive] = C;
+    ctx.rows[sys.archive] = C;
+    await move(POLL_MS);
+    await move(POLL_MS);
+    const said = (await regionTexts(page))["stations-announce"].filter(Boolean);
+    expect(said, "spoken once").toEqual([expect.stringContaining(`${name} Express`)]);
+  });
+}
+
+/* ---------------- ruling 95: a reload's marks, between its landing and the next poll ---------------- */
+
+const vehicleMarks = (page) =>
+  page.evaluate(() => {
+    const registries = { LIRR: railroads, PATH: pathTrainRecords, ferry: ferryBoatRecords, NJT: njtTrainRecords };
+    const firsts = { LIRR: "LIRR|lirr-placed-1", PATH: "p-1", ferry: "H1", NJT: "NJ_3800" };
+    return Object.fromEntries(
+      Object.entries(firsts).map(([system, key]) => {
+        const el = registries[system].get(key).marker.getElement();
+        const [fill] = [...el.innerHTML.matchAll(/fill(?:="|: )(#[0-9a-fA-F]{3,6})/g)].map((m) => m[1]);
+        return [system, `${el.getAttribute("aria-label").split(", ")[0]} ${fill}`];
+      }),
+    );
+  });
+
+const MARK_TABLES = ["railroadRoutes", "pathRoutes", "ferryRoutes", "njtRoutes"];
+
+test("R3k. item 99: a reloaded routes table redraws its system's marks when it lands, not at that system's next poll", async ({ page }) => {
+  // The rows come first: the poll that names B draws its rows while the tables are A's, so nothing joins, and
+  // only then are B's tables asked for. As found, and on main for NJ Transit, a reload redrew no mark: each wore
+  // its route's id on the neutral colour, a boat no route at all, for the whole of the next poll interval.
+  const ctx = await boot(page);
+  const NAMED = {
+    LIRR: "LIRR Babylon Branch #00985F",
+    PATH: "Newark - World Trade Center #d93a30",
+    ferry: "East River #00839c",
+    NJT: "Northeast Corridor #DD3439",
+  };
+  const FALLBACK = { LIRR: "LIRR route 1 #6d6e71", PATH: "PATH route 862 #546e7a", ferry: "Unassigned route #78909c", NJT: "NJ Transit route 9 #6d6e71" };
+  expect(await vehicleMarks(page)).toEqual(NAMED);
+  // The four tables' answers are held, so the moment between the rows and the tables can be read.
+  const gate = latch();
+  for (const key of MARK_TABLES) {
+    const header = STATIC_ARCHIVES_OF[key].map((archive) => `${archive}=${B}`).join(", ");
+    ctx.overrides[key] = async (route) => {
+      await gate.held;
+      return json(route, fx[key](), 200, { "X-Static-Generations": header });
+    };
+  }
+  Object.assign(ctx.stamps, Object.fromEntries(Object.keys(STAMPED_A).map((archive) => [archive, B])));
+  Object.assign(ctx.rows, ctx.stamps);
+  // The next poll, with no clock moved: a clock move waits for every fetch, and four are held.
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: MARK_TABLES.length });
+  const stamps = () => page.evaluate((names) => names.map((name) => Object.values(staticTableStamps(name))), MARK_TABLES);
+  expect(await stamps(), "the rows are B's and the tables are not yet").toEqual([[A, A], [A], [A], [A]]);
+  expect(await vehicleMarks(page), "nothing is joined across the two").toEqual(FALLBACK);
+  const polls = () => ["railroads", "path", "ferry", "njt"].map((key) => ctx.counts[key]);
+  const before = polls();
+  gate.release();
+  await settle(page);
+  expect(await stamps(), "every table has landed").toEqual([[B, B], [B], [B], [B]]);
+  expect(await vehicleMarks(page), "named by it, the clock not moved").toEqual(NAMED);
+  expect(polls(), "and no poll made").toEqual(before);
+});
+
+test("R3u. item 99: a reload's redraw is guarded as a first load's: one that throws leaves the new table standing, and the next poll draws the marks", async ({ page }) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const ctx = await boot(page);
+  await page.evaluate(() => {
+    const { redraw } = staticTables.get("njtRoutes");
+    staticTables.get("njtRoutes").redraw = () => {
+      window.__redraws = (window.__redraws ?? 0) + 1;
+      if (window.__redraws > 1) return redraw();
+      throw new Error("a redraw that throws");
+    };
+  });
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await page.evaluate(() => window.__redraws)).toBe(1);
+  expect((await njtStamps(page))[1], "the table stands, under its own stamp").toEqual({ njt: B });
+  expect((await vehicleMarks(page)).NJT, "the redraw could not run").toBe("NJ Transit route 9 #6d6e71");
+  const asked = ctx.urls.njtRoutes.length;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await vehicleMarks(page)).NJT).toBe("Northeast Corridor #DD3439");
+  expect(ctx.urls.njtRoutes.length, "a loader that took its answer asks no more").toBe(asked);
+  expect(errors).toEqual([]);
+});
+
+test("R3v. item 99: a popup open on a train across a swap is named by the new table when it lands, focus kept and nothing said", async ({ page }) => {
+  const ctx = await boot(page);
+  await page.evaluate(() => railroads.get("LIRR|lirr-placed-1").marker.openPopup());
+  await page.locator(".leaflet-popup-close-button").focus();
+  await settle(page);
+  expect(await popupText(page)).toContain("Babylon Branch");
+  await watchRegions(page);
+  ctx.tables.railroadRoutes = () => fx.railroadRoutes().map((r) => (r.name === "Babylon Branch" ? { ...r, name: "Babylon Line" } : r));
+  ctx.stamps.railroad_LIRR = B;
+  ctx.rows.railroad_LIRR = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await popupText(page)).toContain("Babylon Line");
+  expect(await page.evaluate(() => document.activeElement.className)).toBe("leaflet-popup-close-button");
+  expect(Object.values(await regionTexts(page)).flat(), "nothing said").toEqual([]);
+});
+
+test("R3w. item 99: rows of another stamp than the reloaded table's keep the marks they were drawn with: neither its names nor the fallback", async ({ page }) => {
+  // A 409's header moves the tables to B while the trains on screen are A's (item 33). Applied again they would
+  // join nothing and lose the names A's table gave them, so they are left as drawn until a poll brings B's.
+  const ctx = await boot(page);
+  ctx.tables.njtRoutes = () => fx.njtRoutes().map((r) => ({ ...r, name: `Another ${r.name}` }));
+  ctx.stamps.njt = B;
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
+  await settle(page);
+  expect((await njtStamps(page))[1]).toEqual({ njt: B });
+  expect((await vehicleMarks(page)).NJT).toBe("Northeast Corridor #DD3439");
+  ctx.rows.njt = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await vehicleMarks(page)).NJT).toBe("Another Northeast Corridor #DD3439");
 });
 
 test("R3b. item 39: a subway routes reload tags its new ribbons from its own answer, never the old table's route ids", async ({ page }) => {
@@ -1585,6 +2170,102 @@ test("R3d. item 33: rows of two envelopes, left by an apply that threw part way,
   const back = await page.evaluate(() => [rowsStamps.njt, njtTrainPopup(njtTrainRecords.get("NJ_6633"))]);
   expect(back[0]).toBe(B);
   expect(back[1]).toContain("Also here: Newark Penn Station");
+});
+
+test("R3n. item 33: an empty poll that keeps the last rows keeps the stamp they came with", async ({ page }) => {
+  // Owed to Step 4 (6.3). A railroads poll answers no train under B's stamp: the reload starts, the last trains
+  // stay on screen for the grace, and they are still A's. B gives the LIRR's route 1 to another branch.
+  const ctx = await bootInto(page, (c) => {
+    c.tables.railroadRoutes = () => [...fx.railroadRoutes(), { ...fx.railroadRoutes().find((r) => r.system === "LIRR"), route: "2", name: "Hempstead Branch" }];
+  });
+  const name = () => page.evaluate(() => railroads.get("LIRR|lirr-placed-1").marker.getElement().getAttribute("aria-label"));
+  expect(await name()).toContain("Babylon Branch");
+  const both = ctx.tables.railroadRoutes;
+  ctx.tables.railroadRoutes = () => both().map((r) => (r.system === "LIRR" ? { ...r, route: exchange(["1", "2"])(r.route) } : r));
+  ctx.stamps.railroad_LIRR = B;
+  ctx.overrides.railroads = (route, fixtures) =>
+    json(route, { ...fixtures.railroads(), data: [], static_generations: { railroad_LIRR: B, railroad_MNR: A } });
+  await advance(page, POLL_MS);
+  await advance(page, 1_000);
+  expect(await page.evaluate(() => [staticTableStamps("railroadRoutes").railroad_LIRR, rowsStamps.railroad_LIRR])).toEqual([B, A]);
+  expect(await page.evaluate(() => railroads.size), "the last trains are kept").toBe(2);
+  // Drawn as it was, and whatever words it anew (its popup, a second's render) joins A's route 1 to no table of B's.
+  expect(await name()).toContain("Babylon Branch");
+  const popup = await page.evaluate(() => railroadPopup(railroads.get("LIRR|lirr-placed-1")));
+  expect(popup, "A's route 1 is not B's").not.toContain("Hempstead Branch");
+  // The control: rows of B's, and its route 1 is the Hempstead Branch.
+  delete ctx.overrides.railroads;
+  ctx.rows.railroad_LIRR = B;
+  await advance(page, POLL_MS);
+  expect(await name()).toContain("Hempstead Branch");
+});
+
+test("R3o. item 35: a first load whose commit throws is a first load still: nothing of it stands, and its retry draws the table", async ({ page }) => {
+  // Owed to Step 4 (6.3). The transaction undoes the steps made; `loaded` goes back with the stamp.
+  const gate = latch();
+  const ctx = await installMocks(page);
+  // PATH's routes are held at boot on purpose, until the page can be made to throw at them.
+  ctx.bootOrder = false;
+  Object.assign(ctx.stamps, STAMPED_A);
+  Object.assign(ctx.rows, STAMPED_A);
+  ctx.overrides.pathRoutes = async (route, fixtures) => {
+    await gate.held;
+    return json(route, fixtures.pathRoutes(), 200, { "X-Static-Generations": `path=${A}` });
+  };
+  await freeze(page, fx.FROZEN_MS);
+  await page.goto("/");
+  await settleHolding(page, { fetches: 1 });
+  await page.evaluate(() => {
+    const real = swapLayerSet;
+    window.__threw = 0;
+    window.swapLayerSet = (...args) => {
+      const out = real(...args);
+      if (window.__threw++ === 0) throw new Error("the first load's commit failed");
+      return out;
+    };
+  });
+  gate.release();
+  await expect.poll(() => page.evaluate(() => window.__threw)).toBe(1);
+  await settle(page);
+  const now = () =>
+    page.evaluate(() => {
+      const table = staticTables.get("pathRoutes");
+      const diamond = pathTrainRecords.get("p-1").marker.getElement();
+      return { loaded: table.loaded, stamps: table.stamps, names: pathRouteNames.size, lines: pathRouteLines.getLayers().length > 0, red: diamond.innerHTML.includes("#d93a30") };
+    });
+  expect(await now()).toEqual({ loaded: false, stamps: null, names: 0, lines: false, red: false });
+  await advance(page, 5_000);
+  expect(ctx.urls.pathRoutes.length, "asked once more").toBe(2);
+  const after = await now();
+  expect(after).toMatchObject({ loaded: true, stamps: { path: A }, lines: true, red: true });
+  expect(after.names).toBeGreaterThan(0);
+});
+
+test("R3p. item 33: an apply that throws under an envelope naming no stamp leaves the kept rows joined to nothing", async ({ page }) => {
+  // Owed to Step 4 (6.3, choice 32): the rows of two envelopes mark every archive either of them named, and here
+  // only the kept rows' did.
+  const ctx = await boot(page);
+  const crosslinks = () => page.evaluate(() => njtTrainPopup(njtTrainRecords.get("NJ_6633")).includes("Also here"));
+  expect(await crosslinks(), "a train at Hoboken links the station").toBe(true);
+  await page.evaluate(() => {
+    const real = njtMarkerName;
+    let thrown = false;
+    window.njtMarkerName = (train, ...rest) => {
+      if (!thrown && train.id === "NJ_3800") {
+        thrown = true;
+        throw new Error("the trains' apply failed part way");
+      }
+      return real(train, ...rest);
+    };
+  });
+  delete ctx.rows.njt;
+  await advance(page, POLL_MS);
+  expect(await page.evaluate(() => rowsStamps.njt), "marked, though the envelope that threw named nothing").toBe(await page.evaluate(() => ROWS_OF_TWO_ENVELOPES));
+  expect(await crosslinks()).toBe(false);
+  // An apply that succeeds under no stamp joins as before the stamps (item 19).
+  await advance(page, POLL_MS);
+  expect(await page.evaluate(() => rowsStamps.njt ?? null)).toBe(null);
+  expect(await crosslinks()).toBe(true);
 });
 
 test("R3e. item 39: the marker an open popup keeps across a swap takes the new entry's ring and label, never the old table's", async ({ page }) => {
@@ -1731,4 +2412,1217 @@ test("R2m. AS BUILT (a known gap): after a swap, the alerts stay off until the n
   await advance(page, 60_000);
   await advance(page, 1_000);
   await expect.poll(async () => (await panel(page)).detail).toContain("platforms closed");
+});
+
+/* ---------------- items 101 and 102: the subway's key and its trains' track, across a swap ---------------- */
+
+// The subway's routes endpoint answering B's table, held until released.
+function heldSubwayRoutes(ctx, body = fx.subwayRoutes) {
+  const gate = latch();
+  ctx.overrides.subwayRoutes = async (route) => {
+    await gate.held;
+    return json(route, body(), 200, { "X-Static-Generations": `subway=${ctx.stamps.subway}` });
+  };
+  return gate;
+}
+const subwayMoves = (ctx, stamp) => {
+  ctx.stamps.subway = stamp;
+  ctx.rows.subway = stamp;
+};
+
+// The page with route 2 pressed and keyboard focus on it: a route only a train names, on the 1's trunk, so pressing
+// it lights the 1's line. `trains.body` is what the subway's poll carries.
+async function bootPressing2(page) {
+  const trains = { body: subwaysWithA2 };
+  const ctx = await bootInto(page, (c) => {
+    c.overrides.subways = (route) => json(route, { ...trains.body(), static_generations: { subway: c.rows.subway } });
+  });
+  await advance(page, POLL_MS);
+  await page.evaluate(() => {
+    window.__two = subwayKeyBullets.get("2");
+    window.__two.focus();
+    window.__two.click();
+  });
+  await settle(page);
+  return { ctx, trains };
+}
+const press2 = (page) => page.evaluate(() => subwayKeyBullets.get("2").click());
+const keyAndLines = (page) =>
+  page.evaluate(() => ({
+    key: [...subwayKeyBullets.keys()],
+    pressed: [...document.querySelectorAll("#subway-key [aria-pressed='true']")].map((el) => el.textContent),
+    focus: document.activeElement.closest("#subway-key") ? document.activeElement.textContent : document.activeElement.tagName,
+    sameButton: subwayKeyBullets.get("2") === window.__two,
+    // The routes whose lines are lit, each once.
+    lit: [...new Set(subwayRibbons.filter((r) => r.part === "line" && r.layer.options.opacity === focusOpacity([], r.routes, "line")).map((r) => r.route))].sort(),
+  }));
+
+test("R4e. item 101: the subway's key keeps the pressed route and keyboard focus across a swap, and says nothing", async ({ page }) => {
+  // Route 2 is one only a train names: no line of its own, on the 1's trunk. While the trains are B's and the
+  // table A's nothing joins (item 33), so the key's model was the table's alone: 2 left the key, the rider's
+  // choice was cleared and said to be, and keyboard focus fell to the page.
+  const { ctx, trains } = await bootPressing2(page);
+  const look = () => keyAndLines(page);
+  const before = await look();
+  expect(before).toMatchObject({ pressed: ["2"], focus: "2", sameButton: true });
+  expect(before.key).toContain("2");
+  expect(before.lit, "2 lights the 1's line, and no other").toEqual(["1"]);
+  await watchRegions(page);
+
+  subwayMoves(ctx, B);
+  const gate = heldSubwayRoutes(ctx);
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([B, A]);
+  expect(await look(), "the poll that names B, its table not landed").toEqual(before);
+  gate.release();
+  await settle(page);
+  expect(await page.evaluate(() => staticTableStamps("subwayRoutes").subway)).toBe(B);
+  expect(await look(), "and landed: the new ribbons lit as the old were").toEqual(before);
+
+  // A schedule that adds a route rebuilds the key: the choice is on the new key's 2, and keyboard focus on the
+  // bullet that had it, which need not be the pressed one.
+  await page.evaluate(() => subwayKeyBullets.get("A").focus());
+  delete ctx.overrides.subwayRoutes;
+  ctx.tables.subwayRoutes = () => [...fx.subwayRoutes(), { ...moved(fx.subwayRoutes()[0]), route: "7" }];
+  subwayMoves(ctx, A);
+  await advance(page, POLL_MS);
+  await settle(page);
+  const rebuilt = await look();
+  expect(rebuilt.key).toContain("7");
+  expect(rebuilt).toMatchObject({ pressed: ["2"], focus: "A", sameButton: false, lit: before.lit });
+  // And one that takes it away again, with the rider elsewhere: a rebuild fetches nobody back to the key.
+  await page.evaluate(() => document.getElementById("stations-toggle").focus());
+  delete ctx.tables.subwayRoutes;
+  subwayMoves(ctx, B);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await look()).key).not.toContain("7");
+  expect(await page.evaluate(() => document.activeElement.id)).toBe("stations-toggle");
+  expect((await look()).pressed).toEqual(["2"]);
+  expect(await regionTexts(page), "nothing said").toMatchObject({ "page-announce": [], "stations-announce": [] });
+
+  // The control: the last 2 train leaves, which is a change, and is said.
+  trains.body = fx.subways;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await look()).pressed).toEqual([]);
+  expect((await regionTexts(page))["page-announce"]).toEqual(["Route focus cleared."]);
+});
+
+test("R4l. item 101: a routes table that lands ahead of the trains leaves the pressed route its lines, then and after", async ({ page }) => {
+  // R4e's other order: a station board is first to name B, so B's table lands while the trains on screen are A's. The
+  // new ribbons then know no route that only a train names, and no poll after repainted them: the key said 2 and
+  // every line on the map was dim until the rider pressed something.
+  const { ctx } = await bootPressing2(page);
+  expect((await keyAndLines(page)).lit).toEqual(["1"]);
+  ctx.stamps.subway = B;
+  await page.evaluate((stamp) => noteLiveStamps({ subway: stamp }), B);
+  await settle(page);
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
+  expect(await keyAndLines(page), "landed, the trains still A's").toMatchObject({ pressed: ["2"], focus: "2", sameButton: true, lit: ["1"] });
+  // A press in that window lights what it always did.
+  await press2(page);
+  expect((await keyAndLines(page)).lit).toEqual(["1", "A"]);
+  await press2(page);
+  expect(await keyAndLines(page)).toMatchObject({ pressed: ["2"], lit: ["1"] });
+  ctx.rows.subway = B;
+  await advance(page, 2 * POLL_MS);
+  await settle(page);
+  expect(await keyAndLines(page), "and with B's trains").toMatchObject({ pressed: ["2"], focus: "2", sameButton: true, lit: ["1"] });
+
+  // C draws the 2 a line of its own, in the same order: the key's routes are the same ones, and what 2 lights is not.
+  ctx.tables.subwayRoutes = () => [...fx.subwayRoutes(), { ...moved(fx.subwayRoutes()[0]), route: "2" }];
+  ctx.stamps.subway = C;
+  await page.evaluate((stamp) => noteLiveStamps({ subway: stamp }), C);
+  await settle(page);
+  ctx.rows.subway = C;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await keyAndLines(page)).toMatchObject({ pressed: ["2"], sameButton: true, lit: ["2"] });
+});
+
+test("R4m. item 101: a tab whose trains come before a routes table of another schedule draws that table's key all the same", async ({ page }) => {
+  // There is nothing drawn to keep yet. The rows' own table cannot be had, so the two go on differing.
+  const gate = latch();
+  const ctx = await bootInto(page, (c) => {
+    // The subway's routes are held at boot on purpose, until its trains are on the page: a key drawn before them
+    // would be one to keep.
+    c.bootOrder = false;
+    c.stamps.subway = B;
+    c.overrides.subwayRoutes = async (route, fixtures) => {
+      if (new URL(route.request().url()).searchParams.has("g")) return json(route, { detail: "warming" }, 503);
+      await gate.held;
+      return json(route, fixtures.subwayRoutes(), 200, { "X-Static-Generations": `subway=${B}` });
+    };
+    void page.waitForFunction(() => typeof trains !== "undefined" && trains.size > 0).then(async () => {
+      expect((await keyAndLines(page)).key, "no key before the table").toEqual([]);
+      gate.release();
+    });
+  });
+  await advance(page, POLL_MS);
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
+  expect((await keyAndLines(page)).key).toEqual(expect.arrayContaining(["1", "A"]));
+  expect(ctx.leaks).toEqual([]);
+});
+
+test("R4f. item 102: the subway's trains keep to their track when a reloaded routes table lands, not from the next poll", async ({ page }) => {
+  const ctx = await bootInto(page, () => {});
+  await advance(page, POLL_MS);
+  // The latitudes of the track each train is gliding along, or null where it cuts straight from stop to stop.
+  const tracks = () => page.evaluate(() => [...trains.values()].map((r) => (r.latest._route ? r.latest._route.points.map(([lat]) => lat) : null)));
+  const of = (payload) => new Set(payload.flatMap((r) => r.polylines.flat().map(([lat]) => lat)));
+  const before = await tracks();
+  expect(before.length).toBeGreaterThan(0);
+  expect(before.every(Boolean), "on A's track").toBe(true);
+
+  const gate = heldSubwayRoutes(ctx, () => moved(fx.subwayRoutes()));
+  subwayMoves(ctx, B);
+  await page.evaluate(() => void refreshAll());
+  await settleHolding(page, { fetches: 1 });
+  expect((await tracks()).every((track) => track === null), "no B train on A's track").toBe(true);
+  const polls = ctx.counts.subways;
+  gate.release();
+  await settle(page);
+  const after = await tracks();
+  expect(after.every(Boolean), "on B's track, the clock not moved").toBe(true);
+  expect(after.flat().some((lat) => of(moved(fx.subwayRoutes())).has(lat)), "and it is B's").toBe(true);
+  expect(ctx.counts.subways, "and no poll made").toBe(polls);
+});
+
+test("R4g. item 102: trains whose rows are not of the landed table's stamp stay on the track they had", async ({ page }) => {
+  // A 409 moves the subway's tables to B while the trains on screen are A's. Worked out again they would join
+  // nothing and leave the track; as drawn, they glide on along A's.
+  const ctx = await bootInto(page, () => {});
+  await advance(page, POLL_MS);
+  const onTrack = () => page.evaluate(() => [...trains.values()].map((r) => !!r.latest._route));
+  const before = await onTrack();
+  expect(before.every(Boolean) && before.length > 0).toBe(true);
+  ctx.stamps.subway = B;
+  await page.evaluate((stamp) => noteLiveStamps({ subway: stamp }), B);
+  await settle(page);
+  expect(await page.evaluate(() => [rowsStamps.subway, staticTableStamps("subwayRoutes").subway])).toEqual([A, B]);
+  expect(await onTrack()).toEqual(before);
+});
+
+/* ---------------- item 98: Q24's window where something else is failing ----------------
+
+   The three lengths past a minute that Step 4c's record accepts, each pinned as built and owed to the branch
+   that re-rules Q24's join. One stop alert a system, each on the station it means while everything agrees; and
+   an agency-wide one a system, which the banner carries throughout, since the banner joins nothing to a table. */
+const ALERT_STATIONS = { subway: "subway|127", LIRR: "LIRR|12", MNR: "MNR|1", ferry: "ferry|18", njt: "NJT|109" };
+const ALERT_ARCHIVES = { subway: "subway", LIRR: "railroad_LIRR", MNR: "railroad_MNR", ferry: "ferry", njt: "njt" };
+const AGENCY_ALERTS = Object.keys(ALERT_STATIONS).map((system) => ({ ...NJT_AGENCY_ALERT, id: `${system}-agency`, system, header: `${system} runs a holiday schedule today` }));
+const oneAlertASystem = () => [
+  ...AGENCY_ALERTS,
+  ...Object.entries(ALERT_STATIONS).map(([system, key]) => ({
+    id: `${system}-stop`, system, header: `${system} platforms closed`, description: null, effect: "NO_SERVICE",
+    cause: "MAINTENANCE", routes: [], stops: [key.split("|")[1]], starts_at: fx.FROZEN_S - 600, ends_at: null,
+  })),
+];
+// The systems whose alert is on its station's popup, each station opened in turn.
+async function alertedSystems(page) {
+  const on = [];
+  for (const [system, key] of Object.entries(ALERT_STATIONS)) {
+    await registryOpen(page, key);
+    await settle(page);
+    if ((await popupText(page)).includes(`${system} platforms closed`)) on.push(system);
+  }
+  return on;
+}
+// The same, asked of the one function the popups and the panel both draw a station's alerts by: every minute of an
+// outage is read this way, and the popups themselves at its first and last.
+const alertBlocks = (page) =>
+  page.evaluate((stations) => Object.entries(stations)
+    .filter(([system, key]) => stationAlertsBlock(system, stationRegistry.find((e) => e.key === key), null).includes(`${system} platforms closed`))
+    .map(([system]) => system), ALERT_STATIONS);
+async function bootAlerted(page) {
+  const ctx = await boot(page, { alerts: oneAlertASystem });
+  for (const archive of Object.values(ALERT_ARCHIVES)) ctx.alertStamps[archive] = A;
+  await advance(page, 61_000); // an alerts poll that names them
+  expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
+  return ctx;
+}
+// A minute of an outage is one jump of the clock, here and in the tests below that last as long: each timer fires
+// once at its end, a poll and an alerts poll, where every tick of ten minutes with a popup open costs a busy machine
+// most of a test's thirty seconds.
+async function expectAlertsOffFor(page, minutes, off) {
+  const on = Object.keys(ALERT_STATIONS).filter((system) => !off.includes(system));
+  for (let minute = 1; minute <= minutes; minute++) {
+    await jump(page, 60_000);
+    expect(await alertBlocks(page), `minute ${minute}`).toEqual(on);
+    if (minute === 1 || minute === minutes) expect(await alertedSystems(page), `the popups, minute ${minute}`).toEqual(on);
+    const banner = await bannerText(page);
+    for (const { header } of AGENCY_ALERTS) expect(banner, "the banner is not a join").toContain(header);
+  }
+}
+
+test("R3y. AS BUILT (a known gap): a server restarted while a system's publisher is down leaves that system's alerts off an open tab's stations until its schedule loads", async ({ page }) => {
+  // The new process holds no Metro-North schedule, so /api/alerts serves Metro-North's alerts and names no
+  // schedule for them, while the tab's stations are of the one it was given before. A stamped table joins no feed
+  // that names none (item 38): the feed's ids cannot be told to be that table's.
+  const ctx = await bootAlerted(page);
+  const lirr = (rows) => rows.filter((row) => row.system === "LIRR");
+  for (const named of [ctx.stamps, ctx.rows, ctx.alertStamps]) delete named.railroad_MNR;
+  ctx.tables.railroadStops = () => lirr(fx.railroadStops());
+  ctx.tables.railroadRoutes = () => lirr(fx.railroadRoutes());
+  await expectAlertsOffFor(page, 10, ["MNR"]);
+  expect((await drawn(page, "MNR")).stamps[0], "the tab keeps the stations it was given").toContain(A);
+  // The publisher answers: the schedule loads, and the next alerts fetch and the page's next alerts poll name it.
+  for (const named of [ctx.stamps, ctx.rows, ctx.alertStamps]) named.railroad_MNR = A;
+  delete ctx.tables.railroadStops;
+  delete ctx.tables.railroadRoutes;
+  await advance(page, 60_000);
+  expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
+});
+
+test("R3z. AS BUILT (a known gap): while a system's train or boat feed fails after a swap of its archive, its alerts stay off its stations", async ({ page }) => {
+  // R2l for the four systems this step stamps. The envelopes go on serving, and naming, the rows decoded under A,
+  // so the page keeps A's tables; the alerts were fetched under B, and /api/alerts says so.
+  const FOUR = ["subway", "LIRR", "MNR", "ferry"];
+  const ctx = await bootAlerted(page);
+  for (const system of FOUR) {
+    ctx.stamps[ALERT_ARCHIVES[system]] = B;
+    ctx.alertStamps[ALERT_ARCHIVES[system]] = B;
+  }
+  await expectAlertsOffFor(page, 10, FOUR);
+  for (const system of FOUR) expect((await drawn(page, system)).stamps[0], "the tables follow the rows").toContain(A);
+  // The feeds are back: the tables follow the rows to B at the next poll, and the alerts, B's already, return with them.
+  for (const system of FOUR) ctx.rows[ALERT_ARCHIVES[system]] = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await alertedSystems(page)).toEqual(Object.keys(ALERT_STATIONS));
+});
+
+test("R4a. AS BUILT (a known gap): after a rollback to a server that names NJ Transit's schedule alone, the other systems' alerts are off a tab's stations until it is reloaded", async ({ page }) => {
+  // main at 6224bd2 names no schedule but NJ Transit's, on any answer. The tab's tables keep the stamps Step 4c's
+  // server gave them (an envelope that names nothing starts no reload), and join no feed that names none, for ever.
+  const FOUR = ["subway", "LIRR", "MNR", "ferry"];
+  const ctx = await bootAlerted(page);
+  for (const named of [ctx.stamps, ctx.rows, ctx.alertStamps]) {
+    for (const archive of Object.keys(named)) if (archive !== "njt") delete named[archive];
+  }
+  await expectAlertsOffFor(page, 10, FOUR);
+  await page.reload();
+  await expect.poll(async () => page.evaluate(() => [...staticTables.values()].filter((t) => t.loaded).length), { timeout: 15_000 }).toBe(11);
+  await settle(page);
+  await advance(page, 61_000);
+  expect(await alertedSystems(page), "reloading the tab ends it").toEqual(Object.keys(ALERT_STATIONS));
+});
+
+/* ---------------- item 103: three more cases in which this page does worse than main's, as found ----------------
+
+   Each needs something besides a swap to go wrong, or lasts one poll. Recorded by Claude's ruling on the
+   third stop, and owed to a later page branch. */
+
+test("R4h. AS BUILT (a known gap): one railroad's lines are gone while its rows are of a damaged build that draws none and a good schedule has replaced it", async ({ page }) => {
+  // The LIRR's rows are A's, a build that draws no line; its newest is B, which draws them; its feed is down, so
+  // the rows trail. The page follows its rows to A's tables, which carry Metro-North's lines and none of the
+  // LIRR's: not an empty answer, so nothing asks past it (item 96). main's page follows no railroad rows, and keeps
+  // the newest schedule's lines.
+  const ctx = await bootInto(page, (c) => {
+    c.stamps.railroad_LIRR = B;
+    for (const key of ["railroadStops", "railroadRoutes"]) {
+      c.overrides[key] = (route) => {
+        const rows = c.rows.railroad_LIRR === A && new URL(route.request().url()).searchParams.get("g") === `${A}-${A}`;
+        const body = rows && key === "railroadRoutes" ? fx[key]().filter((r) => r.system !== "LIRR") : fx[key]();
+        return json(route, body, 200, { "X-Static-Generations": `railroad_LIRR=${rows ? A : B}, railroad_MNR=${A}` });
+      };
+    }
+  });
+  for (let minute = 1; minute <= 10; minute++) {
+    await jump(page, 60_000);
+    expect((await drawn(page, "LIRR")).lines, `minute ${minute}`).toEqual([]);
+    expect((await drawn(page, "MNR")).lines.length).toBeGreaterThan(0);
+  }
+  // The feed is back: the rows are B's, and the lines come with their tables.
+  ctx.rows.railroad_LIRR = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await drawn(page, "LIRR")).lines.length).toBeGreaterThan(0);
+});
+
+// Every mark's accessible name up to its first comma, for one mark of each system whose sweep words its route.
+const routeNames = (page) =>
+  page.evaluate(() => {
+    const firsts = { LIRR: [railroads, "LIRR|lirr-placed-1"], MNR: [railroads, "MNR|mnr-gps-1"], PATH: [pathTrainRecords, "p-1"], ferry: [ferryBoatRecords, "H1"] };
+    return Object.fromEntries(Object.entries(firsts).map(([s, [records, key]]) => [s, records.get(key)?.marker.getElement().getAttribute("aria-label").split(",")[0] ?? null]));
+  });
+const NAMED_ROUTES = { LIRR: "LIRR Babylon Branch", MNR: "Metro-North Hudson", PATH: "Newark - World Trade Center", ferry: "East River" };
+const UNNAMED_ROUTES = { LIRR: "LIRR route 1", MNR: "Metro-North route 1", PATH: "PATH route 862", ferry: "Unassigned route" };
+
+test("R4i. AS BUILT (a known gap): while the tables are ahead of the rows on screen, the age check takes the route's name from a mark's accessible name", async ({ page }) => {
+  // A 409 moves the tables to B; the marks stay as drawn (item 99's third guard, R3w). The sweep that words each
+  // mark's age (applyStaleTreatment: a prediction crossing 90 s, or a poll round's end) words its name whole, from
+  // tables its row does not join. What the map shows of it, its colour and its code, does not move.
+  const ctx = await boot(page);
+  expect(await routeNames(page)).toEqual(NAMED_ROUTES);
+  const archives = ["railroad_LIRR", "railroad_MNR", "path", "ferry"];
+  for (const archive of archives) ctx.stamps[archive] = B;
+  await page.evaluate((stamps) => noteLiveStamps(stamps), Object.fromEntries(archives.map((archive) => [archive, B])));
+  await settle(page);
+  expect(await routeNames(page), "as drawn").toEqual(NAMED_ROUTES);
+  const tags = () => page.evaluate(() => [railroads.get("LIRR|lirr-placed-1"), pathTrainRecords.get("p-1"), ferryBoatRecords.get("H1")].map((r) => r.marker.getElement().innerHTML));
+  const shown = await tags();
+  await page.evaluate(() => applyStaleTreatment());
+  expect(await routeNames(page)).toEqual(UNNAMED_ROUTES);
+  expect(await tags(), "and nothing a sighted rider sees").toEqual(shown);
+  // The next poll brings B's rows, and the names with them.
+  for (const archive of archives) ctx.rows[archive] = B;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await routeNames(page)).toEqual(NAMED_ROUTES);
+});
+
+test("R4j. AS BUILT (a known gap): and where the polls come back empty, until the empty run ends and the marks leave the map", async ({ page }) => {
+  // The railroads' answer names B and carries no train, so the last ones stay on screen, A's, for the grace an empty
+  // run is given, 90 s. The first round's end words them before B's tables land; every later round's, after.
+  const ctx = await boot(page);
+  let elapsed = 0;
+  const poll = async () => {
+    elapsed += POLL_MS / 1_000;
+    await advance(page, POLL_MS);
+    await settle(page);
+    return (await routeNames(page)).LIRR;
+  };
+  ctx.stamps.railroad_LIRR = B;
+  ctx.overrides.railroads = (route, fixtures) =>
+    json(route, { ...fixtures.railroads(), data: [], fetched_at: fx.FROZEN_S + elapsed, served_at: fx.FROZEN_S + elapsed, static_generations: { railroad_LIRR: B, railroad_MNR: A } });
+  const heard = [];
+  for (let n = 0; n < 8; n++) heard.push(await poll());
+  expect(heard).toEqual([NAMED_ROUTES.LIRR, ...Array(5).fill(UNNAMED_ROUTES.LIRR), null, null]);
+});
+
+test("R4k. AS BUILT (a known gap): a tab asleep across a restart that left one railroad unloaded cannot ask for the other's rows' tables, and its boards stay on their loading line", async ({ page }) => {
+  // The tab holds both railroads under A. The server restarts while Metro-North's publisher is down and holds the
+  // LIRR alone, decodes its rows under B, and swaps it to C as its feed fails. The tab wakes: its g is the LIRR's
+  // live stamp and the stamp Metro-North's table still has, which names nothing this server holds, so it is given
+  // C's tables, and every board asked under C is refused. main asks its railroad boards with no g.
+  const only = (rows) => rows.filter((row) => row.system === "LIRR");
+  const ctx = await boot(page);
+  delete ctx.stamps.railroad_MNR;
+  delete ctx.rows.railroad_MNR;
+  ctx.stamps.railroad_LIRR = C;
+  ctx.rows.railroad_LIRR = B;
+  for (const key of ["railroadStops", "railroadRoutes"]) {
+    ctx.overrides[key] = (route) => {
+      const rows = ctx.rows.railroad_LIRR === B && new URL(route.request().url()).searchParams.get("g") === B;
+      return json(route, only(fx[key]()), 200, { "X-Static-Generations": `railroad_LIRR=${rows ? B : C}` });
+    };
+  }
+  const asked = ctx.urls.railroadStops.length;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(ctx.urls.railroadStops.slice(asked).map((url) => new URL(url).search)).toEqual([`?g=${B}-${A}`]);
+  await registryOpen(page, "LIRR|12");
+  await settle(page);
+  for (let minute = 1; minute <= 10; minute++) {
+    await jump(page, 60_000);
+    expect(await popupText(page), `minute ${minute}`).toMatch(LOADING);
+  }
+  // The feed is back: the rows are C's, as the tables are.
+  ctx.rows.railroad_LIRR = C;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await popupText(page)).not.toMatch(LOADING);
+});
+
+test("R4n. AS BUILT (a known gap, item 104): while the subway's routes endpoint fails after a swap, its key goes on as drawn: a pressed route stays pressed when its last train leaves, and a new one has no bullet", async ({ page }) => {
+  // The trains are B's and the table stays A's, so the key cannot say what the map now draws. main's key follows
+  // its trains at every poll, a swap or none.
+  const { ctx, trains } = await bootPressing2(page);
+  ctx.overrides.subwayRoutes = (route) => json(route, { detail: "warming" }, 503);
+  subwayMoves(ctx, B);
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect((await keyAndLines(page)).lit, "what 2 lights is unmoved").toEqual(["1"]);
+  // The last 2 train leaves, and a first 5 arrives.
+  trains.body = () => ({ ...fx.subways(), data: fx.subways().data.map((train, n) => (n === 0 ? { ...train, trip_id: "sub-5", route_id: "5" } : train)) });
+  for (let minute = 1; minute <= 5; minute++) {
+    await jump(page, 60_000);
+    const now = await keyAndLines(page);
+    expect(now.pressed, `minute ${minute}`).toEqual(["2"]);
+    expect(now.key).not.toContain("5");
+  }
+  // The endpoint answers: the key is the trains' and the table's again.
+  delete ctx.overrides.subwayRoutes;
+  await advance(page, 31_000);
+  await settle(page);
+  const after = await keyAndLines(page);
+  expect(after.pressed).toEqual([]);
+  expect(after.key).toContain("5");
+  expect(after.key).not.toContain("2");
+});
+
+test("R4o. AS BUILT (a known gap, item 104): a page behind on one railroad, the other's stamp in its table swapped away with no train of its own to say so, cannot ask for the rows' tables", async ({ page }) => {
+  // No poll has decoded a Metro-North train since its schedule loaded, so the railroads' answer names the LIRR
+  // alone. Metro-North's archive has been swapped to B since this tab's last poll, and the LIRR's to B, decoded, and
+  // then to C as its feed fails. The rows' tables are the LIRR's B and Metro-North's live B; the page asks by the
+  // LIRR's B and the A its table has for Metro-North, and is given the newest. main asks its boards with no g.
+  const ctx = await bootInto(page, (c) => {
+    delete c.rows.railroad_MNR;
+  });
+  Object.assign(ctx.stamps, { railroad_LIRR: C, railroad_MNR: B });
+  ctx.rows.railroad_LIRR = B;
+  for (const key of ["railroadStops", "railroadRoutes"]) {
+    ctx.overrides[key] = (route) => {
+      const rows = ctx.rows.railroad_LIRR === B && new URL(route.request().url()).searchParams.get("g") === `${B}-${B}`;
+      return json(route, fx[key](), 200, { "X-Static-Generations": `railroad_LIRR=${rows ? B : C}, railroad_MNR=${B}` });
+    };
+  }
+  const asked = ctx.urls.railroadStops.length;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(ctx.urls.railroadStops.slice(asked).map((url) => new URL(url).search)).toEqual([`?g=${B}-${A}`]);
+  await registryOpen(page, "LIRR|12");
+  await settle(page);
+  for (let minute = 1; minute <= 5; minute++) {
+    await jump(page, 60_000);
+    expect(await popupText(page), `minute ${minute}`).toMatch(LOADING);
+  }
+  ctx.rows.railroad_LIRR = C;
+  await advance(page, POLL_MS);
+  await settle(page);
+  expect(await popupText(page)).not.toMatch(LOADING);
+});
+
+/* ---------------- items 106 and 107: what the panel's two announcers say of a swap ---------------- */
+
+const ALERTED = [
+  { name: "subway", system: "subway", archive: "subway", key: "subway|127", stops: "subwayStops", routes: "subwayRoutes", board: "subwayArrivals", viaBoard: "7", standingRoute: "1",
+    body: () => fx.subwayArrivals(), withRoute: (body, id) => ({ ...body, directions: { ...body.directions, Southbound: [{ ...body.directions.Southbound[0], route_id: id }] } }) },
+  { name: "NJT", system: "njt", archive: "njt", key: "NJT|109", stops: "njtStops", routes: "njtRoutes", board: "njtArrivals", viaBoard: "17", standingRoute: "9",
+    body: () => fx.njtArrivals(), withRoute: (body, id) => ({ ...body, arrivals: [...body.arrivals, { ...body.arrivals[0], route_id: id, train_num: "1717" }] }) },
+];
+const STOP_ONLY = [
+  { name: "LIRR", system: "LIRR", archive: "railroad_LIRR", key: "LIRR|12", routes: "railroadRoutes", board: "railroadArrivals", body: () => fx.railroadArrivalsLirr() },
+  { name: "Metro-North", system: "MNR", archive: "railroad_MNR", key: "MNR|1", routes: "railroadRoutes", board: "railroadArrivals", body: () => fx.railroadArrivals() },
+  { name: "ferry", system: "ferry", archive: "ferry", key: "ferry|18", routes: "ferryRoutes", board: "ferryArrivals", body: () => fx.ferryArrivals() },
+];
+const stopAlert = (sys, id) => alertOf({ id, system: sys.system, header: `${id} at this station`, stops: [sys.key.split("|")[1]] });
+const D = "d4d4d4d4d4d4d4d4";
+const alertWords = async (page) => (await regionTexts(page))["stations-announce"].flatMap((text) => text.match(/[^.]*service alerts? [^.]*\./gi) ?? []).map((s) => s.trim());
+
+/* One station in the panel, and a swap of its system whose three answers land in the order a test asks for: the
+   stations and routes tables together (`table`), AlertFeed's (`feed`) and the open station's board (`board`), which is
+   asked for as its table lands and is held until its turn. `refused` ends that one ask with a 409, and `failed` with a
+   503, so that the board on the panel is the replaced schedule's until `board` asks again, as the next poll would. */
+async function openForSwaps(page, sys, standing) {
+  const world = { alerts: standing, board: sys.body, gate: null };
+  const ctx = await boot(page, { alerts: () => world.alerts });
+  for (const archive of Object.values(ALERT_ARCHIVES)) ctx.alertStamps[archive] = A;
+  ctx.overrides[sys.board] = async (route) => {
+    const gate = world.gate;
+    if (gate) await gate.held;
+    if (gate && gate.status === "abort") return route.abort();
+    if (gate && gate.status) return json(route, { detail: "not this one" }, gate.status, { "X-Static-Generations": `${sys.archive}=${ctx.rows[sys.archive]}` });
+    return json(route, { ...world.board(), static_generations: { [sys.archive]: ctx.rows[sys.archive] } });
+  };
+  await page.evaluate((key) => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation(key);
+  }, sys.key);
+  await advance(page, 61_000); // an alerts poll that names A, and a render that takes it in
+  await watchRegions(page);
+  world.ctx = ctx;
+  world.stamp = (stamp) => [ctx.stamps, ctx.rows, ctx.alertStamps].forEach((named) => (named[sys.archive] = stamp));
+  const render = () => page.evaluate(() => renderStationDetail({ tick: true }));
+  const turnedAway = async (status) => {
+    world.gate.status = status;
+    world.gate.release();
+    world.gate = null;
+    await settle(page);
+    expect(await page.evaluate((archive) => panelBody.static_generations[archive], sys.archive), "the board is behind").not.toBe(ctx.rows[sys.archive]);
+  };
+  world.swap = async (stamp, order, { alerts = world.alerts, between = async () => {} } = {}) => {
+    const moves = {
+      table: async () => {
+        ctx.stamps[sys.archive] = stamp;
+        ctx.rows[sys.archive] = stamp;
+        world.gate = latch();
+        await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+        await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.routes, sys.archive])).toBe(stamp);
+        await settleHolding(page, { fetches: 2 }); // the board, held: the panel's, and the popup's the selection opened
+      },
+      feed: async () => {
+        world.alerts = alerts;
+        ctx.alertStamps[sys.archive] = stamp;
+        await page.evaluate(() => void loadAlerts());
+        await settleHolding(page, { fetches: world.gate ? 2 : 0 });
+      },
+      board: async () => {
+        if (world.gate) world.gate.release();
+        else await page.evaluate(() => refreshPanelArrivals());
+        world.gate = null;
+        await settle(page);
+      },
+      refused: () => turnedAway(409),
+      failed: () => turnedAway(503),
+    };
+    for (const step of order) {
+      await moves[step]();
+      await render();
+      await between(step);
+    }
+  };
+  return { ctx, world };
+}
+
+const LANDINGS = [["table", "board", "feed"], ["table", "feed", "board"], ["feed", "table", "board"]];
+// And with the board that the table's landing asks for not given, so that the alerts are compared while it is behind.
+const BEHIND = [["table", "feed", "refused", "board"], ["feed", "table", "failed", "board"]];
+for (const sys of ALERTED) {
+  for (const order of [...LANDINGS, ...BEHIND]) {
+    test(`R5a. ${sys.name}, ${order.join(" then ")}: item 106: across a swap an alert new to the feed is spoken once, a standing one never, and one that has left is cleared once`, async ({ page }) => {
+      // `standing` is on the station for its stop, and `through` through a route only its board's rows carry, so it
+      // leaves the station while the board is behind and comes back with it, unchanged.
+      const standing = stopAlert(sys, "standing");
+      const through = alertOf({ id: "through", system: sys.system, header: "through the board", routes: [sys.viaBoard] });
+      const arrives = stopAlert(sys, "arrives");
+      const { ctx, world } = await openForSwaps(page, sys, [standing]);
+      world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+      world.alerts = [standing, through];
+      await advance(page, 61_000);
+      expect((await panel(page)).detail).toContain("through the board");
+      expect(await alertWords(page), "and it was said when it came").toEqual(["New service alert for this station."]);
+      const since = async () => (await alertWords(page)).slice(1);
+
+      await world.swap(B, order, { alerts: [standing, through, arrives] });
+      expect((await panel(page)).detail).toContain("arrives at this station");
+      expect(await since(), "the one that came with the swap").toEqual(["New service alert for this station."]);
+      await advance(page, 61_000);
+      expect((await since()).length, "and once").toBe(1);
+
+      await world.swap(C, order);
+      await advance(page, 61_000);
+      expect((await panel(page)).detail).toContain("through the board");
+      expect((await since()).slice(1), "a swap that changes no alert").toEqual([]);
+
+      await world.swap(D, order, { alerts: [standing, through] });
+      await advance(page, 61_000);
+      expect((await panel(page)).detail).not.toContain("arrives at this station");
+      expect((await since()).slice(1), "the one that left, the others standing").toEqual(["A service alert for this station has cleared."]);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+}
+
+for (const sys of STOP_ONLY) {
+  test(`R5b. ${sys.name}: item 106: an alert AlertFeed brings before the swap's stations land is spoken once they have`, async ({ page }) => {
+    const { world } = await openForSwaps(page, sys, []);
+    await world.swap(B, ["feed", "table", "board"], { alerts: [stopAlert(sys, "arrives")] });
+    expect((await panel(page)).detail).toContain("arrives at this station");
+    await advance(page, 61_000);
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+  });
+}
+
+for (const sys of ALERTED) {
+  test(`R5c. ${sys.name}: item 106: with no stamp moving, a board row that brings a standing alert to the station is news, and so is its leaving`, async ({ page }) => {
+    const through = alertOf({ id: "through", system: sys.system, header: "through the board", routes: [sys.viaBoard] });
+    const { world } = await openForSwaps(page, sys, [through]);
+    expect((await panel(page)).detail).not.toContain("through the board");
+    world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+    await advance(page, POLL_MS);
+    expect((await panel(page)).detail).toContain("through the board");
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+    world.board = sys.body;
+    await advance(page, POLL_MS);
+    expect(await alertWords(page)).toEqual(["New service alert for this station.", "Service alerts for this station have cleared."]);
+  });
+
+  for (const first of ["AlertFeed", "the stations table"]) {
+    test(`R5d. ${sys.name}, ${first} first: item 106: an alert that comes with a swap while the panel is closed is spoken when it is opened`, async ({ page }) => {
+      const { ctx, world } = await openForSwaps(page, sys, []);
+      await page.evaluate(() => closeStationsPanel());
+      // A closed panel asks for no board, so its table and AlertFeed are all that land. With AlertFeed first the
+      // landing table renders the closed panel with the alert on it (stationsReplaced), and that render uses up nothing.
+      world.alerts = [stopAlert(sys, "arrives")];
+      world.stamp(B);
+      if (first === "AlertFeed") {
+        await page.evaluate(() => void loadAlerts());
+        await settle(page);
+        expect(await page.evaluate((name) => alertStamps[name], sys.archive), "AlertFeed is ahead").toBe(B);
+        expect(await page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(A);
+        await advance(page, POLL_MS);
+        expect((await panel(page)).detail, "drawn while closed").toContain("arrives at this station");
+      } else {
+        await advance(page, 61_000);
+      }
+      expect(await page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(B);
+      expect(await alertWords(page), "a region nobody can hear is not written").toEqual([]);
+      expect(await page.evaluate(() => panelTimer), "and no board was asked for, whose landing would start the panel's seconds").toBe(null);
+      await page.evaluate(() => openStationsPanel({ focusSearch: false }));
+      await settle(page);
+      expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+      await advance(page, 61_000);
+      expect((await alertWords(page)).length, "once").toBe(1);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+
+  for (const order of [...LANDINGS, ...BEHIND]) {
+    test(`R5g. ${sys.name}, ${order.join(" then ")}: item 106: a standing alert the new table brings or takes says nothing, and a clearance beside it is true of the panel`, async ({ page }) => {
+      // An alert on a route the station is not on, standing throughout. The new schedule puts the station on the route.
+      const NEW = "New service alert for this station.";
+      const elsewhere = alertOf({ id: "elsewhere", system: sys.system, header: "standing elsewhere", routes: [sys.viaBoard] });
+      const { ctx, world } = await openForSwaps(page, sys, [elsewhere]);
+      const onTheRoute = (on) => {
+        ctx.tables[sys.stops] = () => fx[sys.stops]().map((s) => (on && s.id === sys.key.split("|")[1] ? { ...s, routes: [...s.routes, sys.viaBoard] } : s));
+      };
+      const shown = async () => (await panel(page)).detail.includes("standing elsewhere");
+      let heard = 0;
+      const since = async () => {
+        const words = await alertWords(page);
+        return words.slice(heard, (heard = words.length));
+      };
+      expect(await shown()).toBe(false);
+      onTheRoute(true);
+      await world.swap(B, order);
+      expect(await shown(), "the new table brought it").toBe(true);
+      expect(await since()).toEqual([]);
+      onTheRoute(false);
+      await world.swap(C, order);
+      expect(await shown(), "and the next took it").toBe(false);
+      expect(await since()).toEqual([]);
+
+      // Point 7. One alert leaves AlertFeed with a swap that brings the standing one: that is not all of them.
+      world.alerts = [elsewhere, stopAlert(sys, "leaves")];
+      await advance(page, 61_000);
+      expect(await since()).toEqual([NEW]);
+      onTheRoute(true);
+      await world.swap(D, order, { alerts: [elsewhere] });
+      expect(await shown()).toBe(true);
+      expect(await since()).toEqual(["A service alert for this station has cleared."]);
+      // And with a swap that takes the standing one too, nothing is left on the panel.
+      world.alerts = [elsewhere, stopAlert(sys, "leaves as well")];
+      await advance(page, 61_000);
+      expect(await since()).toEqual([NEW]);
+      onTheRoute(false);
+      await world.swap("e5e5e5e5e5e5e5e5", order, { alerts: [elsewhere] });
+      expect(await shown()).toBe(false);
+      expect(await since()).toEqual(["Service alerts for this station have cleared."]);
+      await advance(page, 61_000);
+      expect(await since()).toEqual([]);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+}
+
+for (const sys of ALERTED) {
+  for (const outcome of ["lands", "lands with news of its own", "fails", "is refused", "breaks off"]) {
+    test(`R5h. ${sys.name}, the board ${outcome}: item 106: what a swap brought or took is said once the board it asked for has settled, and is not written over`, async ({ page }) => {
+      const arrives = stopAlert(sys, "arrives");
+      const { ctx, world } = await openForSwaps(page, sys, []);
+      const region = () => page.locator("#stations-announce").textContent();
+      const written = async () => (await regionTexts(page))["stations-announce"].filter(Boolean);
+      // A fetch that breaks off rejects, as one does that has run into its deadline (FETCH_DEADLINE_MS).
+      const status = { fails: 503, "is refused": 409, "breaks off": "abort" }[outcome];
+      const news = outcome === "lands with news of its own";
+      const name = await page.evaluate((key) => stationRegistry.find((entry) => entry.key === key).name, sys.key);
+      let extra = false;
+      // One swap, AlertFeed's answer first and the table after it, the board held for three of the panel's repaints.
+      const swap = async (stamp, alerts, sentence) => {
+        const before = (await written()).length;
+        const since = async () => (await written()).slice(before);
+        world.alerts = alerts;
+        ctx.alertStamps[sys.archive] = stamp;
+        await page.evaluate(() => void loadAlerts());
+        await settle(page);
+        expect(await since(), "the stamps differ").toEqual([]);
+        world.gate = latch();
+        world.gate.status = status;
+        if (news) {
+          extra = !extra;
+          const [row, body] = [extra ? sys.viaBoard : sys.standingRoute, sys.body];
+          world.board = () => sys.withRoute(body(), row);
+        }
+        ctx.stamps[sys.archive] = stamp;
+        ctx.rows[sys.archive] = stamp;
+        await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+        await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(stamp);
+        await settleHolding(page, { fetches: 2 });
+        for (let second = 0; second < 3; second++) await page.evaluate(() => renderStationDetail({ tick: true })); // the panel's own
+        expect((await panel(page)).detail.includes("arrives at this station"), "drawn at once").toBe(alerts.length > 0);
+        expect(await since(), "and not yet said").toEqual([]);
+        world.gate.release();
+        world.gate = null;
+        await settle(page);
+        // A refusal draws nothing, so the panel's own second says it.
+        if (outcome === "is refused") await advance(page, 1_000);
+        const texts = await since();
+        expect(texts.length, "one write").toBe(1);
+        if (news) expect(texts[0].startsWith(`${sentence} ${name}`), `the alert first and the board after it: ${texts[0].slice(0, 90)}`).toBe(true);
+        else expect(texts[0]).toBe(sentence);
+        expect(await region(), "and it is what the region holds").toBe(texts[0]);
+        await advance(page, 1_000);
+        expect((await since()).length, "once").toBe(1);
+      };
+      await swap(B, [arrives], "New service alert for this station.");
+      await advance(page, 2 * POLL_MS); // the board is owed again after an alert, on its own cadence, as ever
+      await swap(C, [], "Service alerts for this station have cleared.");
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+
+  test(`R5l. ${sys.name}: item 106: an alert the station's table and its board both brought is not counted cleared while the board is behind`, async ({ page }) => {
+    const both = alertOf({ id: "both", system: sys.system, header: "on both halves", routes: [sys.viaBoard] });
+    const { ctx, world } = await openForSwaps(page, sys, []);
+    const onTheRoute = (on) => {
+      ctx.tables[sys.stops] = () => fx[sys.stops]().map((s) => (on && s.id === sys.key.split("|")[1] ? { ...s, routes: [...s.routes, sys.viaBoard] } : s));
+    };
+    world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+    onTheRoute(true);
+    await world.swap(B, LANDINGS[0], { alerts: [both, stopAlert(sys, "leaves")] });
+    expect(await alertWords(page)).toEqual(["2 new service alerts for this station."]);
+    // The next schedule's table leaves the route out and its board does not. The board is refused once, and the other
+    // alert is gone.
+    onTheRoute(false);
+    await world.swap(C, ["feed", "table", "refused"], { alerts: [both] });
+    expect((await panel(page)).detail).not.toContain("on both halves");
+    expect((await alertWords(page)).slice(1), "not all of them").toEqual(["A service alert for this station has cleared."]);
+    await page.evaluate(() => refreshPanelArrivals());
+    await settle(page);
+    expect((await panel(page)).detail, "back with the board").toContain("on both halves");
+    await advance(page, 1_000);
+    expect((await alertWords(page)).length, "unsaid, since it had not cleared").toBe(2);
+  });
+
+  test(`R5m. ${sys.name}: item 106: what waits for a swap's board waits for that one, and nothing else is held to it`, async ({ page }) => {
+    const NEW = "New service alert for this station.";
+    const { ctx, world } = await openForSwaps(page, sys, []);
+    const tick = () => page.evaluate(() => renderStationDetail({ tick: true }));
+    let said = 0;
+    const since = async () => {
+      const words = await alertWords(page);
+      return words.slice(said, (said = words.length));
+    };
+    const land = async (stamp, alerts, out) => {
+      world.alerts = alerts;
+      world.stamp(stamp);
+      await page.evaluate(() => void loadAlerts());
+      await settleHolding(page, { fetches: out });
+      const gate = (world.gate = latch());
+      await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+      await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(stamp);
+      await settleHolding(page, { fetches: out + 2 });
+      return gate;
+    };
+    // The same poll's refresh finds the swap's ask out, and makes none of its own to take its place: the page has the two
+    // held fetches out, the panel's and the popup's, and a third would keep this wait from ending. (Not the route handler's
+    // count, which would itself have to be waited for: item 109.)
+    const first = await land(B, [stopAlert(sys, "one")], 0);
+    await page.evaluate(() => refreshPanelArrivals());
+    await settleHolding(page, { fetches: 2 });
+    await tick();
+    expect(await since()).toEqual([]);
+
+    // A second swap lands with the first one's board still out. The first board's end is not the second's.
+    const second = await land(C, [stopAlert(sys, "one"), stopAlert(sys, "two")], 2);
+    first.release();
+    await settleHolding(page, { fetches: 2 });
+    await tick();
+    expect(await since(), "the second swap's board is out").toEqual([]);
+    second.release();
+    world.gate = null;
+    await settle(page);
+    expect(await since(), "both, in the write its board makes").toEqual(["2 new service alerts for this station."]);
+
+    // Closed and opened again with the board out, the panel compares at once.
+    const third = await land(D, [stopAlert(sys, "one"), stopAlert(sys, "two"), stopAlert(sys, "three")], 0);
+    await page.evaluate(() => {
+      closeStationsPanel();
+      openStationsPanel({ focusSearch: false });
+    });
+    expect(await since()).toEqual([NEW]);
+    third.release();
+    world.gate = null;
+    await settle(page);
+
+    // And another station picked with the board out is not held to it: an alert on it is said as it comes.
+    await advance(page, 1_000);
+    await since();
+    const fourth = await land("e5e5e5e5e5e5e5e5", world.alerts, 0);
+    const other = await page.evaluate(([key, system]) => stationRegistry.find((entry) => entry.key !== key && stationAlertSystem(entry) === system).key, [sys.key, sys.system]);
+    await page.evaluate((key) => selectStation(key), other);
+    world.alerts = [...world.alerts, alertOf({ id: "elsewhere", system: sys.system, header: "at the other", stops: [other.split("|")[1]] })];
+    await page.evaluate(() => void loadAlerts());
+    await expect.poll(async () => (await tick(), (await panel(page)).detail)).toContain("at the other");
+    expect(await since()).toEqual([NEW]);
+    fourth.release();
+    world.gate = null;
+    await settle(page);
+    expect(ctx.leaks).toEqual([]);
+  });
+
+  test(`R5i. ${sys.name}: AS BUILT (item 114, a known gap, main's too): a sentence said on a tick is written over by a board refresh that lands just after it`, async ({ page }) => {
+    // No swap. An alerts poll brings an alert while a board refresh is out; a second of the panel's says it, and the
+    // refresh lands. The board is owed again after an alert, so its whole text takes the sentence's place.
+    const { world } = await openForSwaps(page, sys, []);
+    world.gate = latch();
+    await page.evaluate(() => refreshPanelArrivals());
+    await settleHolding(page, { fetches: 1 });
+    world.alerts = [stopAlert(sys, "arrives")];
+    await page.evaluate(() => void loadAlerts());
+    await settleHolding(page, { fetches: 1 });
+    await page.evaluate(() => renderStationDetail({ tick: true })); // a second of the panel's, the refresh out
+    const region = () => page.locator("#stations-announce").textContent();
+    expect(await region()).toBe("New service alert for this station.");
+    world.gate.release();
+    world.gate = null;
+    await settle(page);
+    expect(await region(), "the board, and not the alert").not.toContain("service alert");
+    expect((await alertWords(page)).length, "which was said once").toBe(1);
+  });
+
+  test(`R5k. ${sys.name}: item 106: with no swap, a station's first board that brings a standing alert says so`, async ({ page }) => {
+    const through = alertOf({ id: "through", system: sys.system, header: "through the board", routes: [sys.viaBoard] });
+    const { world } = await openForSwaps(page, sys, [through]);
+    world.board = () => sys.withRoute(sys.body(), sys.viaBoard);
+    await page.evaluate((key) => selectStation(key), sys.key);
+    await settle(page);
+    expect((await panel(page)).detail).toContain("through the board");
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+  });
+}
+
+for (const sys of [...ALERTED, ...STOP_ONLY]) {
+  test(`R5n. ${sys.name}: item 106: at a station picked while the stamps differ, an alert that comes with AlertFeed's answer is spoken and a standing one is not`, async ({ page }) => {
+    // The new stations are in and AlertFeed's answer that names them is not, which after a swap is up to about a minute.
+    const { ctx, world } = await openForSwaps(page, sys, [stopAlert(sys, "standing")]);
+    const table = async (stamp) => {
+      ctx.stamps[sys.archive] = stamp;
+      ctx.rows[sys.archive] = stamp;
+      await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+      await settle(page);
+    };
+    const feed = async (stamp, alerts) => {
+      world.alerts = alerts;
+      ctx.alertStamps[sys.archive] = stamp;
+      await page.evaluate(() => void loadAlerts());
+      await settle(page);
+    };
+    const pick = async () => {
+      await page.evaluate((key) => selectStation(key), sys.key);
+      await settle(page);
+      expect((await panel(page)).detail, "no alert across the two").not.toContain("at this station");
+    };
+    const [standing, arrives, later] = ["standing", "arrives", "later"].map((id) => stopAlert(sys, id));
+    await page.evaluate(() => {
+      closeStationsPanel();
+      openStationsPanel({ focusSearch: false });
+    });
+    await table(B);
+    await pick();
+    await feed(B, [standing, arrives]);
+    await advance(page, 1_000);
+    for (const text of ["standing at this station", "arrives at this station"]) expect((await panel(page)).detail).toContain(text);
+    expect(await alertWords(page), "the one that is new").toEqual(["New service alert for this station."]);
+
+    // And picked with AlertFeed ahead of the stations: all it carries then stood when the rider came.
+    await feed(C, [standing, arrives]);
+    await pick();
+    await table(C);
+    await advance(page, 1_000);
+    for (const text of ["standing at this station", "arrives at this station"]) expect((await panel(page)).detail).toContain(text);
+    expect((await alertWords(page)).slice(1)).toEqual([]);
+    await feed(C, [standing, arrives, later]);
+    await advance(page, 1_000);
+    expect((await alertWords(page)).slice(1), "and what comes after is news").toEqual(["New service alert for this station."]);
+  });
+}
+
+for (const sys of [ALERTED[0], ...STOP_ONLY]) {
+  test(`R5j. ${sys.name}: AS BUILT (item 114, an exception): an alert the feed carried already, edited to name the station in the poll that carries a swap, is shown and not spoken`, async ({ page }) => {
+    // Identities are not told apart by the stops an alert names, since a swap can renumber those of every alert.
+    const elsewhere = alertOf({ id: "edited", system: sys.system, header: "an edited alert", stops: ["no stop of this page's"] });
+    const { world } = await openForSwaps(page, sys, [elsewhere]);
+    await world.swap(B, ["table", "board", "feed"], { alerts: [{ ...elsewhere, stops: [sys.key.split("|")[1]] }] });
+    expect((await panel(page)).detail).toContain("an edited alert");
+    await advance(page, 61_000);
+    expect(await alertWords(page), "and it is not spoken later").toEqual([]);
+  });
+}
+
+for (const sys of ROUTE_EXCHANGES.filter((s) => ["PATH", "NJT"].includes(s.name))) {
+  test(`R5e. ${sys.name}: item 107: a board first spoken with its names out is compared by what is said once they are in, so a departure's change of route after a swap is told`, async ({ page }) => {
+    // The routes table is out when the board is spoken, and lands; the schedule swaps, and the new board settles.
+    // Nothing in that is news. Then the same departure is on another route: PATH's rows carry no train number, and
+    // compared by that alone the change was never said.
+    const [was, now] = sys.ids;
+    let boardRoute = was;
+    let elapsed = 0;
+    const move = async (ms) => {
+      await advance(page, ms);
+      elapsed += ms / 1_000;
+    };
+    const dated = (body) => JSON.parse(JSON.stringify(body), (key, value) => (key === "observed_at" && value != null ? value + elapsed : value));
+    const ctx = await installMocks(page);
+    Object.assign(ctx.stamps, STAMPED_A);
+    Object.assign(ctx.rows, STAMPED_A);
+    ctx.overrides[sys.arrivals] = (route) => json(route, { ...dated(sys.board(boardRoute)), static_generations: { [sys.archive]: ctx.rows[sys.archive] } });
+    ctx.overrides[sys.routes] = (route) => json(route, { detail: "warming" }, 503);
+    await freeze(page, fx.FROZEN_MS);
+    await page.goto("/");
+    await settle(page);
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, sys.key);
+    await settle(page);
+    const nameOf = (id) => fx[sys.routes]().find((r) => sys.inSystem(r) && r[sys.idField] === id).name;
+    expect((await regions(page)).stationsAnnounce, "spoken with the name out").not.toContain(nameOf(was));
+    await watchRegions(page);
+    const said = async () => (await regionTexts(page))["stations-announce"].filter(Boolean);
+
+    delete ctx.overrides[sys.routes];
+    await move(3 * POLL_MS);
+    expect((await panel(page)).detail, "the names are in").toContain(nameOf(was));
+    ctx.stamps[sys.archive] = B;
+    ctx.rows[sys.archive] = B;
+    await move(2 * POLL_MS);
+    expect(await said(), "the names' return, and the swap").toEqual([]);
+
+    boardRoute = now;
+    await move(POLL_MS);
+    expect(await said()).toEqual([expect.stringContaining(nameOf(now))]);
+    await move(2 * POLL_MS);
+    expect((await said()).length, "once").toBe(1);
+  });
+}
+
+/* ---------------- items 116 and 117: before AlertFeed has answered, and after a repaint that throws ---------------- */
+
+const REPAINT_THROWS_ONCE = () => {
+  const real = renderStationDetail;
+  let thrown = false;
+  window.renderStationDetail = (...args) => {
+    if (!thrown) {
+      thrown = window.__repaintThrew = true;
+      throw new Error("the panel's repaint failed");
+    }
+    return real(...args);
+  };
+};
+
+for (const sys of [...ALERTED, ...STOP_ONLY]) {
+  /* The page, its first /api/alerts answer `first`: held until `answer` is released, a failure, or in before the station
+     is picked. `board` holds the station's own answers as well, until `rows` is released. */
+  const openedBeforeAlerts = async (page, first, alerts, { board = false } = {}) => {
+    const [answer, rows] = [latch(), latch()];
+    const held = first === "is held" ? 1 : 0;
+    let asked = 0;
+    const ctx = await bootInto(
+      page,
+      (c) => {
+        if (held) {
+          // The alerts are held at boot on purpose: a station picked before their first answer is what is tested.
+          c.bootOrder = false;
+        }
+        for (const archive of Object.values(ALERT_ARCHIVES)) c.alertStamps[archive] = A;
+        c.overrides.alerts = async (route, fixtures) => {
+          asked += 1;
+          if (asked === 1 && first === "fails") return json(route, { detail: "warming" }, 503);
+          if (asked === 1 && held) await answer.held;
+          return json(route, { ...fixtures.alerts(), alerts, static_generations: { ...c.alertStamps } });
+        };
+        if (board) {
+          c.overrides[sys.board] = async (route) => {
+            await rows.held;
+            return json(route, { ...sys.body(), static_generations: { [sys.archive]: A } });
+          };
+        }
+      },
+      { held },
+    );
+    await watchRegions(page);
+    await page.evaluate((key) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      selectStation(key);
+    }, sys.key);
+    await settleHolding(page, { fetches: held + (board ? 2 : 0) }); // the panel's board and the popup's
+    expect(await page.evaluate(() => panelBody !== null), "its board is drawn").toBe(!board);
+    return { ctx, answer, rows };
+  };
+  const tick = (page) => page.evaluate(() => renderStationDetail({ tick: true }));
+
+  for (const first of ["is held", "fails"]) {
+    test(`R5o. ${sys.name}, whose first alerts answer ${first}: item 116: a station picked before it speaks what it brings, once`, async ({ page }) => {
+      const { ctx, answer } = await openedBeforeAlerts(page, first, [stopAlert(sys, "closed"), stopAlert(sys, "and more")]);
+      for (let second = 0; second < 3; second++) await tick(page);
+      expect((await panel(page)).detail).not.toContain("at this station");
+      expect(await alertWords(page)).toEqual([]);
+      if (first === "is held") {
+        answer.release();
+        await settle(page);
+        await tick(page);
+      } else {
+        await advance(page, 61_000); // the next alerts poll
+      }
+      expect((await panel(page)).detail).toContain("closed at this station");
+      expect(await alertWords(page)).toEqual(["2 new service alerts for this station."]);
+      await advance(page, 61_000);
+      expect((await alertWords(page)).length, "and not again").toBe(1);
+      expect(ctx.leaks).toEqual([]);
+    });
+  }
+
+  test(`R5o. ${sys.name}, whose first alerts answer comes before its board: item 116: the board's own first write says them`, async ({ page }) => {
+    const { answer, rows } = await openedBeforeAlerts(page, "is held", [stopAlert(sys, "closed")], { board: true });
+    answer.release();
+    await settleHolding(page, { fetches: 2 });
+    rows.release();
+    await settle(page);
+    expect((await panel(page)).detail).toContain("closed at this station");
+    const written = (await regionTexts(page))["stations-announce"].filter(Boolean);
+    expect(written.filter((text) => text.includes("service alert"))).toEqual([expect.stringMatching(/^New service alert for this station\. ./)]);
+    await advance(page, 61_000);
+    expect((await alertWords(page)).length, "once").toBe(1);
+  });
+
+  test(`R5o. ${sys.name}, whose alerts were answered first: item 116: a station picked then speaks none of them`, async ({ page }) => {
+    await openedBeforeAlerts(page, "is answered", [stopAlert(sys, "closed")]);
+    expect((await panel(page)).detail).toContain("closed at this station");
+    await advance(page, 61_000);
+    expect(await alertWords(page)).toEqual([]);
+  });
+}
+
+for (const sys of ALERTED) {
+  test(`R5p. ${sys.name}: item 117: a repaint that throws at a swap leaves nothing waiting: the panel's board is the new schedule's, and what came with it is said`, async ({ page }) => {
+    const { ctx, world } = await openForSwaps(page, sys, []);
+    await page.evaluate(REPAINT_THROWS_ONCE);
+    world.alerts = [stopAlert(sys, "arrives")];
+    world.stamp(B);
+    await page.evaluate(() => void loadAlerts());
+    await settle(page);
+    const asked = ctx.urls[sys.board].length;
+    await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: B });
+    await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys.stops, sys.archive])).toBe(B);
+    await settle(page);
+    expect(await page.evaluate(() => window.__repaintThrew), "the repaint threw").toBe(true);
+    expect(await page.evaluate(() => panelSwapBoard), "no wait outlives its fetch").toBe(null);
+    await advance(page, POLL_MS);
+    const rows = await page.evaluate((archive) => panelBody.static_generations[archive], sys.archive);
+    expect(rows, "the board's rows are B's").toBe(B);
+    // The panel and the popup each, at the swap and at the poll after it.
+    expect(ctx.urls[sys.board].slice(asked).map((url) => new URL(url).search)).toEqual(Array(4).fill(`?g=${B}`));
+    expect((await panel(page)).detail).toContain("arrives at this station");
+    await advance(page, 61_000);
+    expect(await alertWords(page)).toEqual(["New service alert for this station."]);
+    expect(ctx.leaks).toEqual([]);
+  });
+}
+
+/* ---------------- item 110: the search rows' route chips ---------------- */
+
+// Not the ferry's: its entries name no colour for a route (no `colorFor`), so its chips are the fallback always, as on
+// main.
+for (const sys of [
+  { name: "LIRR", archive: "railroad_LIRR", stops: "railroadStops", routes: "railroadRoutes", query: "Jamaica", key: "LIRR|12" },
+  { name: "Metro-North", archive: "railroad_MNR", stops: "railroadStops", routes: "railroadRoutes", query: "Grand Central", key: "MNR|1" },
+  { name: "PATH", archive: "path", stops: "pathStops", routes: "pathRoutes", query: "World Trade", key: "PATH|26734", two: true, fallback: "rgb(84, 110, 122)" },
+  { name: "NJT", archive: "njt", stops: "njtStops", routes: "njtRoutes", query: "New York", key: "NJT|109", two: true },
+]) {
+  test(`R5f. ${sys.name}: item 110: a search row's route chips take their colours when the routes table lands, the row and focus left where they were`, async ({ page }) => {
+    const ctx = await installMocks(page);
+    Object.assign(ctx.stamps, STAMPED_A);
+    Object.assign(ctx.rows, STAMPED_A);
+    ctx.overrides[sys.routes] = (route) => json(route, { detail: "warming" }, 503);
+    await freeze(page, fx.FROZEN_MS);
+    await page.goto("/");
+    await settle(page);
+    await page.evaluate((query) => {
+      if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+      stationsSearch.value = query;
+      renderStationResults();
+    }, sys.query);
+    const chips = () =>
+      page.evaluate((key) => [...document.querySelectorAll(`[data-station-key="${key}"] .station-chip`)].map((el) => `${el.style.background} on ${el.style.color}`), sys.key);
+    const before = await chips();
+    expect(before.length, "the row has chips").toBeGreaterThan(sys.two ? 1 : 0);
+    expect(new Set(before), "and they all wear the fallback").toEqual(new Set([`${sys.fallback ?? "rgb(109, 110, 113)"} on rgb(255, 255, 255)`]));
+    await page.evaluate((key) => {
+      window.__row = document.querySelector(`[data-station-key="${key}"]`);
+      window.__row.focus();
+    }, sys.key);
+    await watchRegions(page);
+    const kept = () => page.evaluate((key) => [window.__row === document.querySelector(`[data-station-key="${key}"]`), document.activeElement === window.__row], sys.key);
+
+    delete ctx.overrides[sys.routes];
+    await page.waitForFunction((name) => typeof staticTables !== "undefined" && staticTables.has(name), sys.routes);
+    await advance(page, POLL_MS);
+    const landed = await chips();
+    expect(landed.filter((chip, i) => chip === before[i]), "every one coloured").toEqual([]);
+    expect(new Set(landed).size, "each in its own route's").toBe(landed.length);
+    expect(await kept(), "the same row, and focus on it").toEqual([true, true]);
+    expect((await regionTexts(page))["stations-status"], "nothing said of it").toEqual([]);
+    // What a row built now would wear.
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      renderStationResults();
+    });
+    expect(await chips()).toEqual(landed);
+
+    // A swap, in each order its two tables can land. The routes first: they join no row until the stations follow,
+    // and a chip is not made to forget its colour. The stations first: their rows are built with the fallback.
+    for (const [stamp, first, second] of [[B, "routes", "stops"], [C, "stops", "routes"]]) {
+      const gate = latch();
+      const header = STATIC_ARCHIVES_OF[sys.routes].map((archive) => `${archive}=${archive === sys.archive ? stamp : ctx.stamps[archive]}`).join(", ");
+      ctx.overrides[sys[second]] = async (route) => {
+        await gate.held;
+        return json(route, fx[sys[second]](), 200, { "X-Static-Generations": header });
+      };
+      ctx.stamps[sys.archive] = stamp;
+      ctx.rows[sys.archive] = stamp;
+      await page.evaluate((named) => noteLiveStamps(named), { [sys.archive]: stamp });
+      await expect.poll(() => page.evaluate(([name, archive]) => staticTableStamps(name)[archive], [sys[first], sys.archive])).toBe(stamp);
+      await settleHolding(page, { fetches: 1 });
+      if (first === "routes") expect(await chips(), "the routes table alone").toEqual(landed);
+      gate.release();
+      await settle(page);
+      expect(await chips(), `${first} then ${second}`).toEqual(landed);
+      delete ctx.overrides[sys[second]];
+    }
+  });
+}
+
+test("R5q. item 118: a search row that a swap left on screen keeps the colours it was drawn with when the new routes table lands", async ({ page }) => {
+  // B trades route ids 9 and 2, the Northeast Corridor's and Montclair-Boonton's, as it trades the two Penns' own. The
+  // panel's repaint throws once, so A's rows are not rebuilt: a chip that says 9 is the Northeast Corridor's there.
+  const ctx = await boot(page);
+  await page.evaluate(() => {
+    if (!stationsPanelOpen()) openStationsPanel({ focusSearch: false });
+    selectStation("NJT|12");
+    stationsSearch.value = "Penn";
+    renderStationResults();
+  });
+  await settle(page);
+  const chips = () =>
+    page.evaluate(() => {
+      const row = [...document.querySelectorAll("#stations-results [data-station-key]")].find((b) => b.textContent.includes("New York Penn"));
+      return Object.fromEntries([...row.querySelectorAll(".station-chip")].map((el) => [el.textContent, el.style.background]));
+    });
+  const drawnUnderA = await chips();
+  expect(Object.keys(drawnUnderA).sort()).toEqual(["2", "9"]);
+  expect(drawnUnderA["2"]).not.toBe(drawnUnderA["9"]);
+  await page.evaluate(REPAINT_THROWS_ONCE);
+  const gate = latch();
+  const swap = exchange(["9", "2"]);
+  ctx.tables.njtStops = NJT_PENNS_EXCHANGED;
+  ctx.overrides.njtRoutes = async (route) => {
+    await gate.held;
+    return json(route, fx.njtRoutes().map((r) => ({ ...r, route: swap(r.route) })), 200, { "X-Static-Generations": `njt=${B}` });
+  };
+  ctx.stamps.njt = B;
+  ctx.rows.njt = B;
+  await page.evaluate((stamp) => noteLiveStamps({ njt: stamp }), B);
+  await expect.poll(() => njtStamps(page)).toEqual([{ njt: B }, { njt: A }]);
+  expect(await page.evaluate(() => window.__repaintThrew), "the repaint threw").toBe(true);
+  gate.release();
+  await settle(page);
+  expect(await njtStamps(page)).toEqual([{ njt: B }, { njt: B }]);
+  expect(await chips(), "A's row, in A's colours").toEqual(drawnUnderA);
+  await page.evaluate(() => renderStationResults());
+  expect(await chips(), "a row drawn now, in B's").toEqual({ 2: drawnUnderA["9"], 9: drawnUnderA["2"] });
 });

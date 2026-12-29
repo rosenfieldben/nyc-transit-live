@@ -472,6 +472,13 @@ async def test_acceptance_old_valid_feed_rows_are_dated_stale_and_healthy_rows_s
     # THE HANDOFF. Last, so a regeneration can only ever write a board that passed every
     # assertion above. Compared as parsed JSON: the browser half reads values, not
     # whitespace.
+    #
+    # WITHOUT THE SCHEDULE THE BOARD NAMES, the one member Release 2's Step 4c adds to it (ruling
+    # 82 of docs/design/static-refresh.md, "Open at the build"), checked here for what it is: the
+    # stamp of the generation this world's poll decoded under. The browser half draws the board
+    # in a page whose mock names no schedule, and the rest of it is what it was, value for value.
+    held_under = app_module.app.state.static["subway"].identity.content[:16]
+    assert board.pop("static_generations") == {"subway": held_under}
     if os.environ.get(REGENERATE_VAR) == "1":
         GOLDEN.write_text(json.dumps(board, indent=2) + "\n")
     assert board == json.loads(GOLDEN.read_text()), (

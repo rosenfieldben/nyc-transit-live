@@ -661,11 +661,22 @@ function refreshSubwayKey() {
   // this file and owns the marks.
   if (typeof retagSubwayRibbons === "function") retagSubwayRibbons();
   if (!subwayKeyEl) return;
+  /* ITEM 101 (Release 2, Step 4c): THE KEY KEEPS WHAT THE RIDER CHOSE ACROSS A SWAP. From the poll that
+     names a new schedule until its routes table lands, the trains join no table (item 33), so the model
+     would be the table's alone: every bullet only a train names (W, Z) would leave the key, the pressed
+     one with it and "Route focus cleared." said, for a change the rider did not make. So the key stands
+     as drawn until the two agree; the landing calls this again (buildRouteLines). A key not drawn yet has
+     nothing to keep. */
+  if (subwayKeyUniverse && !staticJoin(["subwayRoutes"], "subway")) return;
   const model = subwayKeyModel(subwayRouteList(), subwayTrainRoutes());
   const signature = model.map((g) => g.bullets.map((b) => b.id).join("")).join("|");
   if (signature !== subwayKeyUniverse) {
     subwayKeyUniverse = signature;
+    // Keyboard focus stays on the bullet it was on where the new key has it (item 101): a schedule that
+    // adds a route or drops one replaces every bullet.
+    const held = [...subwayKeyBullets].find(([, bullet]) => bullet === document.activeElement);
     buildSubwayKey(model);
+    if (held) subwayKeyBullets.get(held[0])?.focus();
     // A rebuild can take the focused bullet away with it; if it does, the focus goes too
     // rather than being held by an id nothing draws.
     if (focusedBullet && !subwayKeyBullets.has(focusedBullet)) clearRouteFocus();
@@ -673,6 +684,9 @@ function refreshSubwayKey() {
     return;
   }
   paintSubwayKeyState(model);
+  // The same bullets can light other ribbons: a landed table may give a route a line of its own, or take
+  // it (item 101), and the refresh above has just told the ribbons so.
+  if (focusedBullet && typeof applySubwayFocus === "function") applySubwayFocus();
 }
 
 /* ----- MR2: route focus ------------------------------------------------------------------
@@ -2128,7 +2142,8 @@ function observationCrossed(now) {
 /* ---------------- MR3 (R-d): ONE RE-READ OF A STATIC PAYLOAD THAT IS MISSING A FIELD -------
 
    THE PROBLEM, which is a deploy problem rather than a code one. /api/railroad-routes and
-   /api/njt-routes are static-derived and served under an hour-long cache. A release that adds a
+   /api/njt-routes are static-derived and served under an hour-long cache (since Release 2's Steps
+   3 and 4c at the URL that names their publication, and no longer at the bare one). A release that adds a
    FIELD to one of them (this stage needs route_short_name on the NJT payload; the branch before
    it added color and text_color to the railroad one) ships a frontend that reads the new field
    against a response the browser or an intermediary may hold from before the backend rolled. The
@@ -2164,8 +2179,8 @@ async function fetchRoutesPayload(url, field) {
 
 // ONE STATIC ANSWER: the parsed body and the stamps its own response named (Release 2, Step 3;
 // ruling 24: a table takes the stamps its answer named, never the ones its URL asked for), or
-// null for a state the caller retries (a warming 503, a network error; an empty payload is
-// the caller's own judgement). `g` asks for the stamped URL a live envelope named; with none
+// null for a state the caller retries (a warming 503, a network error; what an empty payload is
+// to its loader is helpers.js's staticListTaken). `g` asks for the stamped URL a live envelope named; with none
 // the bare URL is asked, which the server revalidates. `field` is fetchRoutesPayload's R-d
 // re-read, unchanged: once past the HTTP cache, only when the field is absent from every entry.
 async function fetchStaticAnswer(url, { g = null, field = null } = {}) {
@@ -2184,6 +2199,9 @@ async function fetchStaticAnswer(url, { g = null, field = null } = {}) {
   }
   if (answer == null) return null;
   if (!field || staticPayloadHasField(answer.body, field)) return answer;
+  // An empty list a stamp stands behind has no entry for the field to be absent from (ruling 87):
+  // a second read would only be handed the same publication's nothing.
+  if (answer.stamps && Array.isArray(answer.body) && !answer.body.length) return answer;
   /* THE ONE RE-READ. A failure here keeps the payload we already have rather than discarding it:
      a cached response missing one field still draws every line, every colour and every station,
      and throwing it away to retry the whole loader would trade a fallback code for no map. */
@@ -2212,9 +2230,10 @@ function staticAnswerStamps(res) {
    (rulings 25 and 26), builds the new set from a usable payload, and swaps it in in one
    synchronous block (ruling 27). Saying nothing (Q7, ruling 29).
 
-   ONLY NJ TRANSIT'S CAN FIRE IN PRODUCTION UNTIL STEP 4: no server names the other archives'
-   stamps yet, and an archive no live answer names is unchanged. Each of the others is driven
-   through fixtures that name a stamp and change it (tests/e2e/reload.spec.js). */
+   THE SERVER NAMES EVERY ARCHIVE SINCE STEP 4c, where it named NJ Transit's alone: a swap of the
+   subway's, a railroad's, PATH's or the ferry's is followed as NJ Transit's is. An archive no live
+   answer names is unchanged, which is AirTrain's case, a stamp the server could not make, and a
+   system whose feed has decoded nothing under a schedule yet. */
 
 // A live answer named these stamps: note them, and start every refetch rulings 25 and 26 call
 // for. Called with a vehicle envelope's or an arrivals envelope's `static_generations`, and
@@ -2222,8 +2241,59 @@ function staticAnswerStamps(res) {
 // THE RELOAD TRIGGER AND NOTHING ELSE (item 33): no row is joined under these stamps; a vehicle
 // row is joined under its own envelope's (map.js, noteRowsStamps).
 function noteLiveStamps(raw) {
-  Object.assign(liveStamps, envelopeStamps(raw));
-  for (const table of staticTables.values()) reloadStaticIfBehind(table);
+  const named = envelopeStamps(raw);
+  Object.assign(liveStamps, named);
+  for (const table of staticTables.values()) {
+    reloadStaticIfBehind(table);
+    // A table that holds a publication's nothing asks again now, and not when its wait is out.
+    if (table.wake && table.archives.some((archive) => named[archive] != null)) table.wake();
+  }
+}
+
+// RULING 87 AND ITEM 96: A TABLE THAT TOOK AN EMPTY ANSWER GOES ON ASKING UNTIL ONE CARRIES SOMETHING.
+// Two builds of one publication carry one stamp and can differ in body (item 31): a server that started
+// on a damaged copy answers [] under the stamp it answers with once the copy is repaired, so no stamp
+// will ever tell this page that the lines have come. It asks as a loader always has after an empty
+// answer, on retryUntil's backoff, AND AT ITS SYSTEM'S NEXT POLL, which ends the wait (noteLiveStamps):
+// the backoff's longest is two polls. One loop to a table, whichever answer was the empty one.
+//
+// AT THE BARE URL, which the server revalidates: the stamped one is answered from the browser's own
+// cache for an hour, with the very [] this asks past. AND NEVER BESIDE A REFETCH: this keeps a refetch's
+// two notes while it asks. `inFlight`, so neither one's answer lands on the other's; `askedFor`, so lines
+// that came from a newer publication than the rows' are not given up for the rows' own nothing, which the
+// envelopes go on naming for as long as the rows trail. THE ROWS' OWN TABLES ARE ASKED FOR FIRST, where
+// they have not been: a table that first loads after its system's rows is behind them with nothing yet
+// having said so, and noting them as asked here would leave them unasked.
+function askWhileEmpty(table) {
+  if (table.asking || typeof table.load !== "function") return;
+  table.asking = true;
+  let taken = true; // the first turn is the empty answer just taken: it asks nothing
+  const sleep = (ms) => new Promise((resolve) => {
+    table.wake = resolve;
+    setTimeout(resolve, ms);
+  });
+  retryUntil(async () => {
+    table.wake = null;
+    if (table.empty && !taken) reloadStaticIfBehind(table);
+    if (table.empty && !taken && !table.inFlight) {
+      table.inFlight = true;
+      table.askedFor = staticLoaderKey(table.archives, liveStamps);
+      try {
+        await table.load(null);
+      } finally {
+        table.inFlight = false;
+        reloadStaticIfBehind(table);
+      }
+    }
+    taken = false;
+    table.asking = table.empty;
+    return !table.empty;
+  }, { ...staticRetryOptions(), sleep });
+}
+
+// The backoff every static loader retries on: map.js's, or its defaults where that has not run.
+function staticRetryOptions() {
+  return typeof staticRetryOpts === "object" ? staticRetryOpts : { baseMs: 1000, capMs: 30000 };
 }
 
 function reloadStaticIfBehind(table) {
@@ -2236,7 +2306,6 @@ function reloadStaticIfBehind(table) {
   if (!decision.refetch) return;
   table.inFlight = true;
   table.askedFor = decision.key;
-  const options = typeof staticRetryOpts === "object" ? staticRetryOpts : { baseMs: 1000, capMs: 30000 };
   // ON retryUntil's OWN BACKOFF, and abandoned the moment the envelope's stamp moves on
   // (ruling 26): the attempt then answers "done" without asking, and the next decision is
   // made against the stamp the envelopes name now.
@@ -2247,7 +2316,7 @@ function reloadStaticIfBehind(table) {
       return true;
     }
     return table.load(decision.g);
-  }, options).finally(() => {
+  }, staticRetryOptions()).finally(() => {
     table.inFlight = false;
     // AN ABANDONED ATTEMPT GAVE THE TABLES NO ANSWER, so its stamp was never the server's word
     // (ruling 26 counts an answer, not an ask) and is asked again if the envelopes name it
@@ -2289,7 +2358,8 @@ function keepStaticStamps(name, archives, stamps) {
 // A table that takes an answer (rulings 24 and 26): an answer naming the stamps the table
 // already holds replaces nothing; otherwise `build` makes the new set and its commit swaps it
 // in. A build or a commit that throws leaves the old set standing, and the loader's retry
-// asks again.
+// asks again. ONE ANSWER IS TAKEN UNDER THE STAMP THE TABLE HOLDS: something, where what it took
+// under that stamp was nothing (item 96).
 //
 // ITEM 35: THE TABLE'S STAMP IS PART OF THE SWAP. It is set before the commit runs, so every
 // render the swap causes (the panel's, a moved popup's, an open vehicle popup's) joins the new
@@ -2303,7 +2373,9 @@ function keepStaticStamps(name, archives, stamps) {
 // before it, so a first load is still read as a first load.
 function takeStaticTable(name, answer, build) {
   const table = staticTables.get(name);
-  if (table && !staticAnswerReplaces(table.loaded, table.stamps, answer.stamps)) return true;
+  const empty = Array.isArray(answer.body) && !answer.body.length;
+  const fills = table && table.empty && !empty;
+  if (table && !fills && !staticAnswerReplaces(table.loaded, table.stamps, answer.stamps)) return true;
   const staged = build();
   if (!table) {
     staged.commit();
@@ -2322,7 +2394,55 @@ function takeStaticTable(name, answer, build) {
   } finally {
     table.committing = null;
   }
+  table.empty = empty;
+  redrawAtLanding(table, was.loaded);
+  if (empty) askWhileEmpty(table);
   return true;
+}
+
+// RULING 88 (Step 4c): A ROUTES TABLE'S LANDING REDRAWS ITS SYSTEM'S MARKS. A page's rows and its
+// tables race, and a train or a boat drawn before its routes table landed wears the fallback: its
+// route's id where the name and the code go, on the neutral colour. Until Step 4c it wore it until
+// its system's next poll, and a PATH diamond's fill for good (the 2026-10-12 audit's A12), since
+// nothing told the marks that the table had come. So the rows on screen are applied again, by the
+// function every poll applies them by: name, tag and fill are resolved once more, now that they can
+// be, and an open popup with them. ONE WAY FOR EVERY SYSTEM WITH A ROUTES TABLE. The subway's marks take
+// no name or colour from theirs; what its landing works out again is each train's path along its track
+// (item 102), without which every train cuts straight from stop to stop until the next poll.
+//
+// AT A FIRST LOAD AND AT A RELOAD ALIKE (item 99). A swap has the same race: the poll that names the
+// new stamp draws its rows first, while the table is still the replaced one's and joins none of them,
+// and only then asks for the new. AFTER THE TRANSACTION AND GUARDED, as every tail is (item 35): the
+// table stands whatever a redraw does, and a mark that could not follow is drawn again at the next
+// poll, as before.
+//
+// NEVER OVER ROWS OF ANOTHER STAMP. The tables can move ahead of the rows on screen (a 409, a board's
+// envelope, an empty poll that keeps the last rows), and those rows join nothing they hold (item 33).
+// At a first load that costs their marks nothing, being the fallback already; at a reload it would take
+// off the names the replaced table gave them, so they are left as drawn until a poll applies rows.
+//
+// THE PANEL'S ROUTE CHIPS FIRST (item 110), which are the stations' and not the rows', so no stamp of the
+// rows' decides them.
+function redrawAtLanding(table, reloading) {
+  if (typeof table.redraw !== "function") return;
+  try {
+    if (typeof recolorStationChips === "function") recolorStationChips();
+  } catch {
+    /* the next build of the rows paints them */
+  }
+  if (reloading && !table.archives.every((archive) => staticJoin([table.name], archive))) return;
+  try {
+    table.redraw();
+  } catch {
+    /* the next poll draws them again */
+  }
+}
+
+// The rows a system's records hold on screen, applied again as they were served. No row is new, so
+// none leaves; and no envelope is named, so each is joined under the stamp it came with (item 33).
+function applyRowsAgain(records, apply) {
+  const rows = [...records.values()].map((record) => record.latest).filter(Boolean);
+  if (rows.length) apply(rows);
 }
 
 // One group's layers from one loader, replaced as a set inside the transaction: the old set's
@@ -2355,9 +2475,9 @@ function stagedLayers(draw) {
 }
 
 // Whether a table is being replaced rather than filled for the first time: a reload drops the
-// vehicle records' cached slices and skins so the next poll remakes them from the new tables,
-// and a first load leaves them exactly as before Step 3. While a swap commits, the table holds
-// its new stamp already (item 35), so this reads whether it was loaded before the swap.
+// vehicle records' cached slices and skins, made from the old tables, so whatever applies the rows
+// next (redrawAtLanding, or the next poll) remakes them from the new. While a swap commits, the table
+// holds its new stamp already (item 35), so this reads whether it was loaded before the swap.
 function staticReloading(name) {
   const table = staticTables.get(name);
   if (!table) return false;
@@ -2526,7 +2646,9 @@ function adoptStationLook(kept, built, undo) {
 // AFTER THE TRANSACTION, the surfaces that hold a station: the panel (its open station and its
 // rows, stations.js), every open vehicle popup whose "Also here" link reads the registry, and
 // the open station popup's repaint from its last body. Each in its own guard, so one cannot
-// cost the others; none says anything (ruling 29).
+// cost the others; none says anything of the swap (ruling 29). An alert new to the feed that is shown
+// at the open station, or one that was shown there and has left the feed, is said, once, by the
+// panel's own announcer (item 106).
 function afterStationsReplaced(replaced) {
   const steps = [
     () => {

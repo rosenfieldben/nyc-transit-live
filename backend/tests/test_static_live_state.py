@@ -1,6 +1,7 @@
 """The reader rule and the live-state rule for the subway, the railroads, PATH and the ferry
 (Release 2, Step 4a; docs/design/static-refresh.md 3.1, "Open at the build" items 50 and 51,
-and 70 and 76).
+and 70 and 76); and what their envelopes and boards name of it, and what a board asked under
+another generation's stamp is answered (Step 4c, items 81, 82 and 94).
 
 Two editions of each archive with the same ids and different names, coordinates, stop orders
 and route names, the second assigned while a poll is held at its request or between two polls.
@@ -20,6 +21,7 @@ import asyncio
 import threading
 import types
 from collections.abc import Callable
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -35,9 +37,17 @@ from test_static_builders import (
     caches,  # noqa: F401
 )
 from test_static_stability import REFRESHERS, URLS, under_way
+from test_static_stamp import (  # noqa: F401  (rows_world is a fixture)
+    STAMP_A,
+    STAMP_B,
+    TU_NOW,
+    _generation_b,
+    rows_world,
+)
 
 import feeds
 import main
+import njt_auth
 import pollers
 import static_generations
 import static_refresh
@@ -858,3 +868,375 @@ def test_no_rows_held_is_not_another_generation():
     state = types.SimpleNamespace(rows_generations={})
     assert not static_generations.rows_are_of_another(state, "subway", object())
     assert not static_generations.rows_are_of_another(types.SimpleNamespace(), "path", object())
+
+
+# ---------------------------------------------------------------------------
+# What an envelope and a board name (Release 2, Step 4c; items 81, 82 and 94)
+# ---------------------------------------------------------------------------
+
+# Each archive's envelope.
+ENVELOPES = {
+    "subway": "/api/subways",
+    LIRR: "/api/railroads",
+    MNR: "/api/railroads",
+    "path": "/api/path",
+    "ferry": "/api/ferry",
+}
+OTHER = {LIRR: MNR, MNR: LIRR}
+SENTENCE = (
+    "This board's station id is from a schedule other than the one this board is answered from."
+)
+# A stamp of no edition's, and in no other way wrong.
+NOBODYS = "0123456789abcdef"
+
+
+def stamp(generation) -> str:
+    """The first 16 digits of a generation's content digest, sliced here and not by the app."""
+    return generation.identity.content[:16]
+
+
+async def named_by(archive: str) -> dict[str, str] | None:
+    return (await get(ENVELOPES[archive])).json().get("static_generations")
+
+
+async def asked(archive: str, station: str, g: str | None = None) -> httpx.Response:
+    """A station's board, asked with this `g` (a query's text, so it can repeat itself)."""
+    return await get(board_of(archive, station) + (f"?g={g}" if g is not None else ""))
+
+
+def refused(answer: httpx.Response, archive: str, generation) -> None:
+    """The 409, whole: under no-store, naming the generation the board would have been answered
+    from and no other, with the fixed sentence and nothing else."""
+    assert answer.status_code == 409
+    assert answer.headers["cache-control"] == "no-store"
+    assert answer.headers["x-static-generations"] == f"{archive}={stamp(generation)}"
+    assert answer.json() == {"detail": SENTENCE}
+
+
+def served(answer: httpx.Response, archive: str, generation) -> dict:
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["static_generations"] == {archive: stamp(generation)}
+    return body
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_an_envelope_names_the_generation_its_rows_were_decoded_under(stage, archive):
+    """Item 81. A swap held at the poll's fetch: the poll finishes under the generation it took,
+    and the envelope names that one, before the swap, after it and once the poll has landed; the
+    next poll's rows and stamp are the new one's together. Mutant: the live one's named."""
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    one = stage.live(archive)
+    others = {k: v for k, v in (await named_by(archive)).items() if k != archive}
+    assert await named_by(archive) == {**others, archive: stamp(one)}
+    await stage.poll(FAMILY[archive], during=lambda: stage.assign("two", archive))
+    two = stage.live(archive)
+    assert two is not one and stage.rows(archive) is one
+    assert await named_by(archive) == {**others, archive: stamp(one)}
+    await stage.poll(FAMILY[archive], 20, failing=WHOLE)
+    assert await named_by(archive) == {**others, archive: stamp(one)}, "kept with the rows"
+    await stage.poll(FAMILY[archive], 40)
+    assert await named_by(archive) == {**others, archive: stamp(two)}
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_an_envelope_with_no_rows_generation_names_none(stage, archive):
+    """The field is off the wire, not null; and so where the stamp cannot be made, which costs
+    the envelope nothing else (item 30)."""
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    body = (await get(ENVELOPES[archive])).json()
+    held = dict(stage.state.rows_generations)
+    stage.state.rows_generations = {}
+    assert "static_generations" not in (await get(ENVELOPES[archive])).json()
+    broken = replace(held[archive], identity=replace(held[archive].identity, content="no digest"))
+    stage.state.rows_generations = {**held, archive: broken}
+    faulted = (await get(ENVELOPES[archive])).json()
+    left = {k: v for k, v in body.pop("static_generations").items() if k != archive}
+    assert faulted.pop("static_generations", {}) == left
+    assert faulted == body
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_a_board_names_what_it_is_answered_from_and_refuses_any_other_g(stage, archive):
+    """Item 82, in both directions across a swap. While the rows are one's the board is one's and
+    two's `g` is refused; once a poll decodes under two it is two's and one's is. So is a `g`
+    that is no stamp, that is repeated, and that is a pair, but for the pair of a railroad's
+    (below). With no `g` a board is answered whatever is held. Mutants: a board judged against
+    the live generation; one asked with no `g` refused."""
+    station = FIRST_STATION[archive]
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    one = stage.live(archive)
+    stage.assign("two", archive)
+    two = stage.live(archive)
+    for at, now, other in ((None, one, two), (40, two, one)):
+        if at is not None:
+            await stage.poll(FAMILY[archive], at)
+        own = stamp(now)
+        body = served(await asked(archive, station, own), archive, now)
+        bare = served(await asked(archive, station), archive, now)
+        assert body == bare
+        for g in (
+            stamp(other),
+            NOBODYS,
+            "",
+            own.upper(),
+            own[:-1],
+            f"{own}0",
+            f"{own}&g={own}",
+            f"{own}-{own}-{own}",
+            f"{own}-",
+            f"-{own}",
+            *([f"{own}-{own}"] if archive not in OTHER else []),
+        ):
+            refused(await asked(archive, station, g), archive, now)
+        reflected = await asked(archive, station, "REFLECTED")
+        refused(reflected, archive, now)
+        assert "REFLECTED" not in reflected.text + str(dict(reflected.headers))
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_a_new_ids_board_names_the_live_generation_and_is_judged_by_it(stage, archive):
+    """Item 82 in item 76's case: the station only the live generation names is answered from it
+    with none of the rows, so it names THAT one, and the rows' `g` is the one refused. The board
+    beside it, for a station both name, goes on naming the rows'. Mutant: the rows' stamp named."""
+    _, new = RENUMBERED[archive]
+    stage.assign("one")
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    one = stage.live(archive)
+    # Under one's schedule the id is no station: the 409 comes first, then the 404.
+    refused(await asked(archive, new, NOBODYS), archive, one)
+    assert (await asked(archive, new, stamp(one))).status_code == 404
+
+    stage.assign("renumbered", archive)
+    live = stage.live(archive)
+    body = served(await asked(archive, new, stamp(live)), archive, live)
+    assert body == served(await asked(archive, new), archive, live)
+    refused(await asked(archive, new, stamp(one)), archive, live)
+    served(await asked(archive, FIRST_STATION[archive], stamp(one)), archive, one)
+    refused(await asked(archive, FIRST_STATION[archive], stamp(live)), archive, one)
+    # An id neither names is judged by the rows', then is no station.
+    refused(await asked(archive, "99", stamp(live)), archive, one)
+    assert (await asked(archive, "99", stamp(one))).status_code == 404
+
+
+@pytest.mark.parametrize("archive", FAMILY)
+async def test_what_answers_before_a_filled_cache_is_known_comes_before_the_g(stage, archive):
+    """The never-filled 503 first, whatever is asked; and with no rows' generation recorded there
+    is nothing for a `g` to be stale against: no 409, and no stamp named."""
+    stage.assign("one")
+    station = FIRST_STATION[archive]
+    never = await asked(archive, station, NOBODYS)
+    assert never.status_code == 503 and "x-static-generations" not in never.headers
+    await stage.poll(FAMILY[archive], **two_calls(300, 600))
+    refused(await asked(archive, station, NOBODYS), archive, stage.live(archive))
+    stage.state.rows_generations = {}
+    answer = await asked(archive, station, NOBODYS)
+    assert answer.status_code == 200 and "static_generations" not in answer.json()
+    # Nor where the generation's stamp cannot be made (item 30).
+    live = stage.live(archive)
+    broken = replace(live, identity=replace(live.identity, content="no digest"))
+    stage.state.rows_generations = {archive: broken}
+    answer = await asked(archive, station, NOBODYS)
+    assert answer.status_code == 200 and "static_generations" not in answer.json()
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_an_unknown_railroad_is_no_system_whatever_is_asked(stage, archive):
+    """The railroads' 404 for a system that is not one, before the 503 and before the `g`."""
+    assert (await get(f"/api/railroad-arrivals/NJT/8?g={NOBODYS}")).status_code == 404
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    assert (await get(f"/api/railroad-arrivals/NJT/8?g={NOBODYS}")).status_code == 404
+
+
+async def test_the_railroads_envelope_names_each_system_by_itself(stage):
+    """Item 81: one system on a new schedule beside the other's old rows, and a system whose
+    trains were decoded under no schedule left out."""
+    stage.assign("one", *(archive for archive in FAMILY if archive != MNR))
+    await stage.poll("railroads", **two_calls(300, 600))
+    lirr = stage.live(LIRR)
+    assert await named_by(LIRR) == {LIRR: stamp(lirr)}
+    stage.assign("one", MNR)
+    assert await named_by(LIRR) == {LIRR: stamp(lirr)}, "assigned, and no row decoded under it"
+    await stage.poll("railroads", 20)
+    mnr = stage.live(MNR)
+    assert await named_by(LIRR) == {LIRR: stamp(lirr), MNR: stamp(mnr)}
+    stage.assign("two", LIRR, MNR)
+    await stage.poll("railroads", 40, failing=("MNR",))
+    assert await named_by(LIRR) == {LIRR: stamp(stage.live(LIRR)), MNR: stamp(mnr)}
+
+
+def pair(archive: str, own: str, other: str) -> str:
+    """The pair the page before Step 4c asks a railroad board by, the LIRR's stamp first."""
+    return f"{own}-{other}" if archive == LIRR else f"{other}-{own}"
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_a_railroad_board_takes_the_pair_an_open_tab_from_before_the_deploy_asks_by(
+    stage, archive
+):
+    """Item 94. That page puts both systems' stamps on every railroad board, and a tab goes on
+    running it until it is reloaded, so the pair passes where the half in the board's own
+    system's place is the stamp it is answered from: across a swap of its own archive, in both
+    directions, and whatever well-formed stamp the other half is. Everything else is 409.
+    Mutants: the pair refused; accepted whatever its halves; judged by the other's half."""
+    other, station = OTHER[archive], FIRST_STATION[archive]
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    one, beside = stage.live(archive), stamp(stage.live(other))
+    stage.assign("two", archive)
+    two = stage.live(archive)
+    assert len({stamp(one), stamp(two), beside}) == 3
+    for at, now, was in ((None, one, two), (40, two, one)):
+        if at is not None:
+            await stage.poll("railroads", at)
+        own = stamp(now)
+        alone = served(await asked(archive, station, own), archive, now)
+        for half in (beside, NOBODYS, own, stamp(was)):
+            answer = await asked(archive, station, pair(archive, own, half))
+            assert served(answer, archive, now) == alone
+        for g in (
+            pair(archive, stamp(was), beside),  # its own half another's, the other's right
+            pair(archive, NOBODYS, own),
+            pair(archive, beside, own),  # exchanged
+            beside,  # the other system's alone
+            f"{pair(archive, own, beside)}-{beside}",
+            f"{pair(archive, own, beside)}-",
+            pair(archive, own, ""),
+            pair(archive, own, beside.upper()),
+            pair(archive, own, beside[:-1]),
+            pair(archive, own, "g" * 16),
+            pair(archive, own.upper(), beside),
+            f"{pair(archive, own, beside)}&g={pair(archive, own, beside)}",
+        ):
+            refused(await asked(archive, station, g), archive, now)
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_the_pair_is_unmoved_by_the_other_systems_swap(stage, archive):
+    """Its other half names a table the board's id did not come from: a tab whose tables trail
+    the OTHER railroad's swap keeps this one's boards."""
+    other, station = OTHER[archive], FIRST_STATION[archive]
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    own, before = stage.live(archive), stamp(stage.live(other))
+    stage.assign("two", other)
+    for at in (None, 40):
+        if at is not None:
+            await stage.poll("railroads", at)
+        for half in (before, stamp(stage.live(other))):
+            served(await asked(archive, station, pair(archive, stamp(own), half)), archive, own)
+
+
+@pytest.mark.parametrize("archive", OTHER)
+async def test_the_pair_at_a_new_ids_board_is_judged_by_the_live_generation(stage, archive):
+    """Item 76's case asked with the pair: the live generation's stamp in its own place passes,
+    and the rows' does not."""
+    other = OTHER[archive]
+    _, new = RENUMBERED[archive]
+    stage.assign("one")
+    await stage.poll("railroads", **two_calls(300, 600))
+    one, beside = stage.live(archive), stamp(stage.live(other))
+    stage.assign("renumbered", archive)
+    live = stage.live(archive)
+    served(await asked(archive, new, pair(archive, stamp(live), beside)), archive, live)
+    refused(await asked(archive, new, pair(archive, stamp(one), beside)), archive, live)
+
+
+# ---------------------------------------------------------------------------
+# NJ Transit's board beside them (item 83)
+# ---------------------------------------------------------------------------
+
+NJT_SENTENCE = (
+    "This board's stop id is from an NJ Transit schedule other than the one the server's "
+    "departures were decoded under."
+)
+# New York Penn's id in the committed publication, and the one a renumbering gives it here.
+PENN, NEW_PENN = "105", "905"
+
+
+async def njt_board(stop: str, g: str | None = None) -> httpx.Response:
+    return await get(f"/api/njt-arrivals/{stop}" + (f"?g={g}" if g is not None else ""))
+
+
+def njt_refused(answer: httpx.Response, stamped: str, sentence: str) -> None:
+    assert answer.status_code == 409
+    assert answer.headers["cache-control"] == "no-store"
+    assert answer.headers["x-static-generations"] == f"njt={stamped}"
+    assert answer.json() == {"detail": sentence}
+
+
+async def test_njts_board_for_a_stop_only_the_live_schedule_names_is_answered_from_it(
+    rows_world,  # noqa: F811
+):
+    """Items 70 and 76 for NJ Transit. Penn's trains decoded under A, and B, which gives it a new
+    id, promoted while the trains poll fails: the new id's board was a 404 for as long as that
+    lasted, on a page that draws B's table. It is B's now: its name, no departure (even one kept
+    at that id), B's stamp, which is what a `g` is judged by. What it reads off the feed and not
+    off the rows, fetched_at, feed_timestamp and systems, is every board's. Mutants: the 404
+    kept; the rows held served."""
+    a = rows_world
+    await pollers._refresh_njt(main.app, None)
+    b = _generation_b(a)
+    b = replace(b, stops={(NEW_PENN if k == PENN else k): v for k, v in b.stops.items()})
+    assert (await njt_board(NEW_PENN)).status_code == 404
+    b = static_refresh.assign_njt(main.app, b, now=TU_NOW)
+    main.app.state.njt_arrivals[NEW_PENN] = main.app.state.njt_arrivals[PENN]
+    assert main.app.state.njt_rows_generation is a
+
+    async def fails(*_args, **_kwargs):
+        raise njt_auth.NjtUpstreamError("upstream 502")
+
+    for failing in (False, True):
+        if failing:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(njt_auth, "njt_post", fails)
+                await pollers._refresh_njt(main.app, None)
+            assert main.app.state.njt_rows_generation is a
+        beside = (await njt_board(PENN)).json()
+        assert beside["stop_name"] == a.stops[PENN]["name"] and beside["arrivals"]
+        assert beside["static_generations"] == {"njt": STAMP_A}
+        for g in (None, STAMP_B):
+            answer = await njt_board(NEW_PENN, g)
+            assert answer.status_code == 200, answer.text
+            assert answer.json() == {
+                **beside,
+                "stop_id": NEW_PENN,
+                "stop_name": b.stops[NEW_PENN]["name"],
+                "arrivals": [],
+                "static_generations": {"njt": STAMP_B},
+            }
+        for g in (STAMP_A, NOBODYS, "", f"{STAMP_B}-{STAMP_B}", f"{STAMP_B}&g={STAMP_B}"):
+            njt_refused(await njt_board(NEW_PENN, g), STAMP_B, SENTENCE)
+        # The old id, which B does not name, and one both name are the rows', judged by A's.
+        for stop in (PENN, "38"):
+            assert (await njt_board(stop, STAMP_A)).json()["stop_name"] == a.stops[stop]["name"]
+            for g in (STAMP_B, f"{STAMP_A}-{STAMP_A}", f"{STAMP_A}-{STAMP_B}"):
+                njt_refused(await njt_board(stop, g), STAMP_A, NJT_SENTENCE)
+        # One neither names is judged by the rows', then is no stop.
+        njt_refused(await njt_board("99999", STAMP_B), STAMP_A, NJT_SENTENCE)
+        assert (await njt_board("99999", STAMP_A)).status_code == 404
+
+    # The next poll decodes under B, and both ids are B's to answer for.
+    del main.app.state.njt_arrivals[NEW_PENN]
+    await pollers._refresh_njt(main.app, None)
+    assert main.app.state.njt_rows_generation is b
+    answer = await njt_board(NEW_PENN, STAMP_B)
+    assert answer.status_code == 200 and answer.json()["static_generations"] == {"njt": STAMP_B}
+    njt_refused(await njt_board(PENN, STAMP_A), STAMP_B, NJT_SENTENCE)
+    assert (await njt_board(PENN)).status_code == 404
+
+
+async def test_njts_board_with_no_rows_generation_is_the_live_ones_as_before(
+    rows_world,  # noqa: F811
+):
+    """Item 23's case, unchanged by the rule: nothing says which schedule the rows are of, so no
+    `g` is refused and no stamp is named."""
+    await pollers._refresh_njt(main.app, None)
+    main.app.state.njt_rows_generation = None
+    answer = await njt_board(PENN, NOBODYS)
+    assert answer.status_code == 200 and answer.json()["arrivals"]
+    assert "static_generations" not in answer.json()

@@ -4,6 +4,7 @@ pytest's rootless collection puts this directory on sys.path, so test modules
 import from here directly (`from conftest import golden_fixture_guard`).
 """
 
+import asyncio
 import atexit
 import ipaddress
 import os
@@ -206,6 +207,22 @@ def pytest_runtest_teardown(item):
     if said := _tried(item):
         pytest.fail(f"this test {said}", pytrace=False)
     return result
+
+
+@pytest.fixture(autouse=True)
+def the_loops_wakes_are_this_tests():
+    """main.app's two wakes, unset and bound to no event loop, for every test (item 121).
+
+    A test that starts the app leaves them on app.state bound to a loop that ended with it, and one
+    that then drives a poll loop on main.app had it fetch again and again without a sleep, since
+    waiting on such a wake raises at once. The app has one event loop and cannot meet it."""
+    fresh_wakes(getattr(getattr(sys.modules.get("main"), "app", None), "state", None))
+
+
+def fresh_wakes(state) -> None:
+    for name in ("poll_wake", "alerts_wake"):
+        if hasattr(state, name):
+            setattr(state, name, asyncio.Event())
 
 
 @pytest.fixture(autouse=True)

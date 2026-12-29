@@ -199,7 +199,8 @@ def test_railroad_route_colour_fields_are_additive():
     # THE WIRE SHAPE IS ADDITIVE: a payload built before color/text_color existed
     # still validates, and both come back None rather than missing. This is what the
     # None defaults on the model buy, and it is not cosmetic: /api/railroad-routes
-    # is cacheable for an hour, so a client holding a payload from before the fields
+    # is cacheable for an hour (at the URL that names its publication, since Release 2,
+    # Step 4c), so a client holding a payload from before the fields
     # were served must not start failing the moment the server adds them. Removing
     # either default fails here.
     before = RailroadRoute.model_validate(
@@ -305,13 +306,18 @@ def test_railroad_arrival_field_set_is_locked():
 # should describe.
 _ARRIVALS_CLOCKS = {"fetched_at", "feed_timestamp", "served_at", "systems"}
 ARRIVALS_ENVELOPES = {
-    StationArrivals: {"station_id", "station_name", "directions"} | _ARRIVALS_CLOCKS,
-    RailroadStationArrivals: {"system", "stop_id", "stop_name", "directions"} | _ARRIVALS_CLOCKS,
-    PathStationArrivals: {"stop_id", "stop_name", "directions"} | _ARRIVALS_CLOCKS,
+    # Release 2, Step 4c: the stamp of the generation the board is answered from.
+    StationArrivals: {"station_id", "station_name", "directions", "static_generations"}
+    | _ARRIVALS_CLOCKS,
+    RailroadStationArrivals: {"system", "stop_id", "stop_name", "directions", "static_generations"}
+    | _ARRIVALS_CLOCKS,
+    PathStationArrivals: {"stop_id", "stop_name", "directions", "static_generations"}
+    | _ARRIVALS_CLOCKS,
     # Release 2, Step 3: the stamp of the generation the board's rows were decoded under.
     NjtStationArrivals: {"stop_id", "stop_name", "arrivals", "static_generations"}
     | _ARRIVALS_CLOCKS,
-    FerryStationArrivals: {"stop_id", "stop_name", "routes"} | _ARRIVALS_CLOCKS,
+    FerryStationArrivals: {"stop_id", "stop_name", "routes", "static_generations"}
+    | _ARRIVALS_CLOCKS,
 }
 
 
@@ -357,6 +363,57 @@ def test_the_stamped_envelopes_field_sets_are_locked():
         "systems",
         "static_generations",
     }
+
+
+# RELEASE 2, STEP 4c: the other systems' envelopes, each locked whole and IN ORDER, since the
+# field is served last: the bytes before it are the ones a client was already sent (items 81, 91).
+STAMPED_ENVELOPES = {
+    models_module.SubwayFeed: ["fetched_at", "feed_timestamp", "served_at", "data", "systems"],
+    models_module.RailroadFeed: ["fetched_at", "feed_timestamp", "served_at", "data", "systems"],
+    models_module.PathFeed: ["fetched_at", "feed_timestamp", "served_at", "trains"],
+    models_module.FerryFeed: ["fetched_at", "feed_timestamp", "served_at", "boats"],
+}
+
+
+@pytest.mark.parametrize("model", list(STAMPED_ENVELOPES), ids=lambda m: m.__name__)
+def test_an_envelope_that_names_its_generations_gains_that_field_last(model):
+    assert list(model.model_fields) == [*STAMPED_ENVELOPES[model], "static_generations"]
+
+
+STAMPED_BOARDS = [
+    StationArrivals,
+    RailroadStationArrivals,
+    PathStationArrivals,
+    FerryStationArrivals,
+]
+
+
+@pytest.mark.parametrize("model", STAMPED_BOARDS, ids=lambda m: m.__name__)
+def test_a_board_that_names_its_generation_gains_that_field_last(model):
+    assert list(model.model_fields)[-1] == "static_generations"
+
+
+@pytest.mark.parametrize("model", [*STAMPED_ENVELOPES, *STAMPED_BOARDS], ids=lambda m: m.__name__)
+def test_these_leave_a_null_stamp_off_the_wire_and_serve_a_named_one(model):
+    """As NJ Transit's do, below: an absent field and a null one are the same to the page."""
+    filled = {
+        name: {
+            "served_at": 2.0,
+            "fetched_at": 1.0,
+            "data": [],
+            "trains": [],
+            "boats": [],
+            "directions": {},
+            "routes": {},
+        }.get(name)
+        for name in model.model_fields
+        if name not in ("system", "station_id", "stop_id")
+    } | dict.fromkeys(("system", "station_id", "stop_id"), "x")
+    unnamed = model.model_validate(filled).model_dump(mode="json")
+    assert "static_generations" not in unnamed
+    named = {"path": "a1a1a1a1a1a1a1a1"}
+    stamped = model.model_validate({**filled, "static_generations": named}).model_dump(mode="json")
+    assert stamped == {**unnamed, "static_generations": named}
 
 
 def test_a_null_stamp_is_left_off_the_wire_and_a_named_one_is_served():

@@ -58,6 +58,9 @@ def main() -> int:
         # (reload.contract.spec.js). Every other spec leaves the publication as it is, and each
         # check of an unchanged one reads `unchanged`, borrowing the pollers' token.
         "NJT_REFRESH_PERIOD_S": "6",
+        # STEP 4c: and the five public archives' timer, for the same specs over the other four
+        # systems. An unchanged archive's check is a conditional GET the simulator answers 304.
+        "PUBLIC_REFRESH_PERIOD_S": "6",
     }
     env.pop("PYTHONPATH", None)
     process = subprocess.Popen(

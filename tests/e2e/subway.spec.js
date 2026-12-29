@@ -1756,9 +1756,10 @@ test("D2i1. the ring census on the real payload: 124 rings by stop become 100 in
 });
 
 test("D2i5. a payload with no complex_id draws F9's map, not a narrower one", async ({ page }) => {
-  /* THE HOUR AFTER A DEPLOY, which this branch's review found (finding H1). /api/subway-stops is
-     served max-age=3600 and the scripts are revalidated, so a returning rider runs this code on
-     yesterday's payload, which names no complex. Read as "every stop alone" it rang the 14 stops
+  /* THE HOUR AFTER A DEPLOY, which this branch's review found (finding H1). /api/subway-stops was
+     served max-age=3600 and the scripts are revalidated, so a returning rider ran this code on
+     yesterday's payload, which names no complex (since Release 2, Step 4c the bare URL revalidates,
+     and only the one that names the publication is kept). Read as "every stop alone" it rang the 14 stops
      where three trunks call and named no subway station in Manhattan at 12 or 13 while Names read
      pressed. Read as what it is, a payload that names no complex, it draws F9's map until the next
      fetch: yesterday's, which a rider cannot be surprised by. */

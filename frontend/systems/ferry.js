@@ -19,8 +19,8 @@ function ferryColorFor(routeId, joined = ferryRoutesJoined()) {
   return ferryColorsJoined(joined).get(routeId) ?? FERRY_FALLBACK_COLOR;
 }
 
-// The ferry's two tables' stamps (Release 2, Step 3). No server names the ferry's until Step 4.
-defineStaticTable("ferryRoutes", ["ferry"], (g) => loadFerryRoutes(g));
+// The ferry's two tables' stamps (Release 2, Step 3), named by the server since Step 4c.
+defineStaticTable("ferryRoutes", ["ferry"], (g) => loadFerryRoutes(g), () => applyRowsAgain(ferryBoatRecords, applyFerryBoats));
 defineStaticTable("ferryStops", ["ferry"], (g) => loadFerryStops(g));
 
 // The line layers the routes table drew, replaced as a set at a reload (swapLayerSet).
@@ -45,11 +45,9 @@ function ferryNamesJoined(joined = ferryRoutesJoined()) {
 
 async function loadFerryRoutes(g = null) {
   const answer = await fetchStaticAnswer("/api/ferry-routes", { g });
-  const routes = answer ? answer.body : null;
-  if (!Array.isArray(routes)) return false; // warming 503 (or transient error): retry
-  // Same contract as the PATH/subway loaders: ferry is a single-system warmup
-  // group, so a failed-warmup [] (served no-cache) always means "ask again later".
-  if (!routes.length) return false;
+  // A warming 503, a transient error, or a failed warmup's unnamed []: retry (staticListTaken).
+  const routes = staticListTaken(answer);
+  if (!routes) return false;
   return takeStaticTable("ferryRoutes", answer, () => buildFerryRoutes(routes));
 }
 
@@ -96,9 +94,8 @@ function buildFerryRoutes(routes) {
 
 async function loadFerryStops(g = null) {
   const answer = await fetchStaticAnswer("/api/ferry-stops", { g });
-  const stops = answer ? answer.body : null;
-  if (!Array.isArray(stops)) return false; // warming 503 (or transient error): retry
-  if (!stops.length) return false; // failed-warmup []: retry until the backend heals
+  const stops = staticListTaken(answer);
+  if (!stops) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
   const tableStamps = tableG(["ferry"], answer.stamps);
   return takeStaticTable("ferryStops", answer, () => buildStationSet("ferryStops", () => {
     for (const stop of stops) buildFerryDock(stop, tableStamps);
@@ -181,6 +178,7 @@ function buildFerryDock(stop, g) {
       noun: "boat",
       id: stop.id,
       name: stop.name ?? stop.id,
+      nameless: stop.name == null || undefined, // sameStationEntry
       lat: stop.lat,
       lon: stop.lon,
       routes: stop.routes ?? [],
@@ -325,8 +323,9 @@ function applyFerryBoats(data) {
       // ferryRouteColors, which loadFerryRoutes fills ASYNCHRONOUSLY, so a boat first
       // seen before /api/ferry-routes resolves is created with the neutral fallback.
       // Keying on route_id would then never recolor it once the routes land (the id
-      // never changed), stranding it gray; keying on the color re-icons it on the
-      // first poll after the routes populate. setIcon recreates the marker element
+      // never changed), stranding it gray; keying on the color re-icons it when these
+      // rows are applied again at the table's landing (shared.js's
+      // redrawAtLanding). setIcon recreates the marker element
       // (DOM churn), so it is still skipped on a poll where neither input changed.
       const iconState = ferryBoatIconState(boat.status);
       const color = ferryColorFor(boat.route_id);

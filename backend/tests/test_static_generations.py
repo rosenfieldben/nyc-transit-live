@@ -271,7 +271,8 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
     """`ready` exactly when a generation is held, whatever the stored string says, and with
     none held `failed` where the last attempt failed and `loading` otherwise: a stored
     "ready" with nothing held is `loading`. On /api/status and at both the group's
-    endpoints."""
+    endpoints, whose answer names a stamp where one is held and at no other time: a failed
+    group's [] is under the same status and Cache-Control as a held table (item 78)."""
     key, stops = SERVED[group]
 
     async def reads() -> tuple:
@@ -280,6 +281,8 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
         answers = [await get(path) for path in (stops, stops.replace("-stops", "-routes"))]
         (one, other) = [(a.status_code, a.headers.get("cache-control")) for a in answers]
         assert one == other
+        for answer in answers:
+            assert ("x-static-generations" in answer.headers) is (status == "ready")
         return status, *one
 
     for stored, expected in (
@@ -293,14 +296,15 @@ async def test_a_groups_status_is_what_it_holds_and_then_what_its_warmup_recorde
         if expected[2]:
             assert cached == expected[2]
 
+    # The bare URL, revalidated since Step 4c (item 78).
     for archive in GROUPS[group]:
         generation = _build(archive, CACHES[archive]())
         served.state.static = {archive: generation}  # for the railroads, either one alone
         for stored in ("loading", "failed", "ready"):
             setattr(served.state, group, stored)
-            assert await reads() == ("ready", 200, "public, max-age=3600")
+            assert await reads() == ("ready", 200, "no-cache")
     served.state.static = {archive: _build(archive, CACHES[archive]()) for archive in GROUPS[group]}
-    assert await reads() == ("ready", 200, "public, max-age=3600")
+    assert await reads() == ("ready", 200, "no-cache")
 
 
 async def test_healthz_reads_the_subways_derived_status(served, caches):  # noqa: F811

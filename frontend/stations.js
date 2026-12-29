@@ -41,8 +41,10 @@ let panelBody = null;
 let panelSeq = 0;
 let panelTimer = null;
 // The last SHAPED payload announced. The announcement guard compares payloads, never
-// rendered text, and it advances only when the live region was actually written. See
-// announcementWorthy in helpers.js and speakPanel below.
+// rendered text, and it advances only when the live region was actually written, but for
+// one thing: a board spoken with its names out takes beside it the first board since whose
+// names are in (`named`, helpers.js boardSpoken), which is what later rows are told apart
+// from. See announcementWorthy in helpers.js and speakPanel below.
 let panelAnnounced = null;
 // The first-load failure for the SELECTED station, retained rather than left to the
 // rendered DOM. Round 2 of the review caught why it has to be state: reopening the
@@ -53,12 +55,21 @@ let panelAnnounced = null;
 // leaves it alone, because that path keeps the last-known rows instead.
 let panelError = null;
 // The alert identities last ANNOUNCED for the selected station (helpers.js
-// alertIdentities), or null before the first observation. F11's live-region rule is a
+// alertIdentities), or null before the first observation: those shown, and while the board is
+// behind a swap those its rows had brought as well (item 106's fourth point). F11's live-region rule is a
 // CHANGE guard rather than the tick guard the arrivals announcement uses, and this is
 // what it compares; see stationAlertSpeech for why the two guards differ. Reset on
 // a new selection, so selecting a station that already has alerts renders them without
 // an interruption.
 let panelAlertsAnnounced = null;
+// What they were compared under (item 106; helpers.js stationAlertNews): AlertFeed's stamp, the
+// identities it carried for the system, those of the announced that the board's rows brought, and
+// whether the panel's board was of another stamp. Means nothing while panelAlertsAnnounced is null.
+let panelAlertsUnder = null;
+// The board a swap has asked for and not yet had (item 106's eighth point), or null: an object of
+// that one fetch's own, set as the fetch starts and cleared as it settles, however it does. While it
+// is there no render compares the station's alerts; see stationAlertSpeech.
+let panelSwapBoard = null;
 
 /* ---------------- open, close, and where focus goes ---------------- */
 
@@ -332,6 +343,10 @@ function stationChipStyle(entry, routeId) {
   return { bg, fg: readableTextOn(bg) };
 }
 
+// The stamp each result row was drawn under (stationLinkStamp), by its button: what its press and its
+// chips' colours are asked of (stationRowButton, recolorStationChips).
+const rowStamps = new WeakMap();
+
 // One result row: a real button carrying the station name, its system, its route
 // chips, and the accessibility indicator where the data says so.
 //
@@ -388,12 +403,39 @@ function stationRowButton(entry) {
   // from and opens only while that table still holds it: a row left on screen across a swap (one
   // whose repaint failed) would otherwise open the station the new table gave its id.
   const drawn = stationLinkStamp(entry);
+  rowStamps.set(button, drawn);
   button.addEventListener("click", () => {
     const now = findStationEntry(entry.key);
     if (now && stationLinkOpens(drawn, stationLinkStamp(now))) selectStation(entry.key);
   });
   item.appendChild(button);
   return item;
+}
+
+// ITEM 110 (Release 2, Step 4c): THE CHIPS TAKE THEIR COLOURS WHEN A ROUTES TABLE LANDS. A row's chips are
+// painted as it is built, and one built before its system's routes table, at a first load or in a swap
+// whose stations landed first, wears the fallback until something rebuilds the rows. So the chips on
+// screen are painted again IN PLACE: no row is rebuilt, focus does not move and nothing is said.
+//
+// A COLOUR IS NEVER TAKEN OFF. A routes table can land before its own stations do, and joins none of the
+// rows on screen until they follow (item 39): those keep what they were drawn with, and the stations'
+// landing rebuilds them. NOR IS A ROW LEFT ON SCREEN BY A SWAP PAINTED WITH THE NEW TABLE'S (item 118): its
+// key can be another station's now and its route ids other lines', so it keeps what it was drawn with,
+// as it opens nothing (item 33).
+function recolorStationChips() {
+  if (!stationsResults) return;
+  for (const row of stationsResults.querySelectorAll("[data-station-key]")) {
+    const entry = findStationEntry(row.dataset.stationKey);
+    const table = stationTableOf(entry);
+    const routes = entry && Object.hasOwn(ROUTE_NAME_TABLES, entry.kind) ? ROUTE_NAME_TABLES[entry.kind] : null;
+    if (!table || !routes || !tableSuppliedJoin(table.loader, [routes], table.archive)) continue;
+    if (!stationLinkOpens(rowStamps.get(row), stationLinkStamp(entry))) continue;
+    for (const chip of row.querySelectorAll(".station-chip")) {
+      const { bg, fg } = stationChipStyle(entry, chip.textContent);
+      chip.style.background = bg;
+      chip.style.color = fg;
+    }
+  }
 }
 
 // Repaint the results from the current query. Reads the registry fresh every time
@@ -451,8 +493,10 @@ function stationsRegistryChanged() {
    THE OPEN STATION MOVES TO THE SAME STATION'S NEW ENTRY (helpers.js's sameStationEntry: the
    system and either the id and the served name, or a served name one station carries in each
    table), its new id and arrivals URL with it. The last body stays on screen until the new
-   answer lands on the ordinary cadence, and the alert memo is re-taken from the new entry
-   without a word, so nothing about the reload itself is spoken (ruling 29). WHERE THE NEW TABLE
+   answer lands on the ordinary cadence. THE ALERT MEMO IS LEFT AS IT WAS (item 106): the announcer
+   knows a swap when it compares, so a standing alert says nothing of it (ruling 29), and one that
+   came with the swap is said. As first built the memo was re-taken here from what the new entry
+   shows, and an alert AlertFeed had brought before the table landed was never spoken. WHERE THE NEW TABLE
    HAS NO SUCH STATION the board closes: the selection is let go and the detail is emptied,
    which is the panel's state before any selection, with the panel itself left open.
 
@@ -465,16 +509,17 @@ function stationsReplaced(before, after) {
     panelSeq++; // an answer in flight for the old URL may not land on the new entry
     if (same) {
       panelStation = same;
-      if (stationAlertSystem(same) && stationAlertsJoin(stationAlertSystem(same))) {
-        panelAlertsAnnounced = alertIdentities(
-          shownAlerts(stationAlerts(alertsIndex, stationAlertSystem(same), same, alertsBoard(stationAlertSystem(same), panelBody))),
-        );
-      }
+      // It asks its new URL now, as a background refresh: the last rows stay until the answer
+      // lands, a failure or a 409 keeps them, and an unchanged board says nothing. THE STATION'S
+      // ALERTS WAIT FOR IT (item 106's eighth point), from before this render: a sentence said
+      // here was written over by the whole board as it landed. THE ASK COMES FIRST (item 117),
+      // and is what sets the wait: a repaint that throws cannot leave one for a board that
+      // nothing asked for, which no poll would then have asked for either.
+      panelSwapBoard = null;
+      if (same.arrivalsUrl && stationsPanelOpen()) fetchPanelArrivals({ refresh: true, swap: true });
       renderStationDetail({ tick: true });
-      // And it asks its new URL now, as a background refresh: the last rows stay until the
-      // answer lands, a failure or a 409 keeps them, and an unchanged board says nothing.
-      if (same.arrivalsUrl && stationsPanelOpen()) fetchPanelArrivals({ refresh: true });
     } else {
+      panelSwapBoard = null;
       panelStation = null;
       panelBody = null;
       panelError = null;
@@ -514,6 +559,7 @@ function selectStation(key) {
   panelAnnounced = null;
   panelAlertsAnnounced = null;
   panelError = null;
+  panelSwapBoard = null; // the station a swap's board was asked for is not this one
   panelSeq++;
   // STOP THE OLD STATION'S TICK HERE, not in the fetch. Round 2 of the review found
   // that leaving it to fetchPanelArrivals leaks the interval whenever the new station
@@ -536,6 +582,7 @@ function stopPanelTick() {
 
 function stopPanelArrivals() {
   panelSeq++; // invalidate any fetch in flight for the station we are leaving
+  panelSwapBoard = null; // and what waited for it: a reopened panel compares at once, as ever
   stopPanelTick();
 }
 
@@ -560,10 +607,14 @@ function stopPanelArrivals() {
 // someone adding a third await to a branch that has its own guard: there is exactly one
 // guard, it sits between the last await and the first write to shared state, and any
 // await added inside the try is covered by it automatically.
-async function fetchPanelArrivals({ refresh = false } = {}) {
+//
+// `swap` is true of the fetch that a stations table's landing starts, which the station's alerts wait
+// for (panelSwapBoard) from here until it settles.
+async function fetchPanelArrivals({ refresh = false, swap = false } = {}) {
   const entry = panelStation;
   if (!entry || !entry.arrivalsUrl) return;
   const seq = ++panelSeq;
+  const awaited = swap ? (panelSwapBoard = {}) : null;
   if (!refresh) stopPanelTick();
   let body;
   let failure = null;
@@ -589,6 +640,9 @@ async function fetchPanelArrivals({ refresh = false } = {}) {
   } catch {
     failure = "Arrivals unavailable (network error)";
   }
+  // The swap's board has settled: it landed, failed, was refused or ran out of time. The first
+  // render from here compares the station's alerts, this one's own where it makes one.
+  if (awaited && panelSwapBoard === awaited) panelSwapBoard = null;
   // THE GUARD. Superseded by another selection or a close: this response describes a
   // station the rider is no longer looking at, so it may not touch the panel at all.
   if (seq !== panelSeq) return;
@@ -631,6 +685,9 @@ function startPanelTick() {
 // The background refresh, called from map.js on the same cadence that refreshes an
 // open popup, so the two surfaces never show data of different ages.
 function refreshPanelArrivals() {
+  // Not while a swap's own ask is out: it is for the same board, and one that took its place would
+  // end what waits for it (panelSwapBoard) and then land over what was said.
+  if (panelSwapBoard) return;
   if (panelStation && panelStation.arrivalsUrl && stationsPanelOpen()) {
     fetchPanelArrivals({ refresh: true });
   }
@@ -759,6 +816,9 @@ function renderStationDetail({ error = panelError, tick = false } = {}) {
     // "No boats" over "No trains" for the empty slot (boardLine, Amendment 1's Q3).
     routes: entry.routes,
     noun: entry.noun,
+    // What tells this board's rows from the last one's, for the announcer (rowsKnownBy).
+    stamp: boardStamp(entry, panelBody),
+    namesOut: boardNamesOut(entry),
   }));
 
   // THE BOARD'S SYSTEM LINE, the one line a board says about its system rather than a
@@ -890,7 +950,9 @@ function renderStationAlerts(entry) {
 // NOT write the live region, because the write is the caller's to compose.
 //
 // THE MEMO ADVANCES WHETHER OR NOT ANYTHING IS SAID, so the next change is measured
-// against what is on screen now rather than against the last thing spoken.
+// against what is on screen now rather than against the last thing spoken. Across a swap,
+// and while the board is behind one, it is measured against what AlertFeed carries as well,
+// and an alert that waits on the board is kept (item 106; stationAlertNews).
 //
 // THIS IS THE ONE THING A TICK DOES NOT SUPPRESS, and the reason is worth stating
 // because the tick rule is otherwise absolute in this file. The tick guard exists to
@@ -913,16 +975,59 @@ function stationAlertSpeech() {
   // SAID, AND THE MEMO HOLDS. They leave the board for a reason that is not theirs, so their
   // leaving is not news, and when the stamps agree again and they return they are the set the
   // memo still holds, so their return is not news either (ruling 29).
-  if (!stationAlertsJoin(system)) return null;
+  if (!stationAlertsJoin(system)) {
+    seedAlertsApart(system);
+    return null;
+  }
+  // A CLOSED PANEL IS HEARD BY NOBODY, and a swap renders one that has a station selected
+  // (stationsReplaced): the memo holds, and the change is said when the panel is opened.
+  if (!stationsPanelOpen()) return null;
+  // THE BOARD A SWAP ASKED FOR COMES FIRST (item 106's eighth point): the memo holds until that
+  // fetch has settled, so what the swap brought or took is said in the board's own write, before it.
+  // Where the board does not come it is said alone, by the next render of any kind. A later refresh
+  // of the board can still replace a sentence said alone, as with no swap (item 114).
+  if (panelSwapBoard) return null;
   // THE SET THAT IS SHOWN, not the set that matched, so the announcement cannot name a
   // change a rider has no way to see. A headerless alert arriving would otherwise have
   // said "new service alert for this station" over an unchanged list.
-  const identities = alertIdentities(
-    shownAlerts(stationAlerts(alertsIndex, system, panelStation, alertsBoard(system, panelBody))),
-  );
-  const speech = stationAlertAnnouncement(panelAlertsAnnounced, identities);
-  panelAlertsAnnounced = identities;
+  const board = alertsBoard(system, panelBody);
+  // What a station matches for its stop and its table's routes together with the board's rows, and
+  // what the rows match by themselves, whether or not the table does too.
+  const shownAt = (station, rows) => alertIdentities(shownAlerts(stationAlerts(alertsIndex, system, station, rows)));
+  const last = panelAlertsAnnounced === null ? null : { ...panelAlertsUnder, shown: panelAlertsAnnounced };
+  const { speech, memo } = stationAlertNews(last, {
+    stamp: alertStampOf(system),
+    behind: !!panelBody && !board,
+    shown: shownAt(panelStation, board),
+    viaBoard: board ? shownAt({ routes: [] }, board) : [],
+    carried: alertsCarried(alertsIndex, system),
+  });
+  const { shown, ...under } = memo;
+  panelAlertsAnnounced = shown;
+  panelAlertsUnder = under;
   return speech;
+}
+
+// AlertFeed's stamp for one alert system, or null where it names none or the system has no archive.
+function alertStampOf(system) {
+  const archive = alertSystemArchive(system);
+  return (archive && alertStamps[archive]) || null;
+}
+
+// A STATION PICKED WHILE THE STAMPS DIFFER, which after a swap is up to about a minute, has no memo to
+// hold, and its first comparison would be a first look, which is silent: an alert that came with
+// AlertFeed's next answer was drawn and never said. So what AlertFeed carries is taken note of now, with
+// nothing shown and as a board that is behind would leave it, which has the first comparison ask of each
+// alert whether AlertFeed carried it already (item 106's second point).
+//
+// BEFORE ALERTFEED HAS ANSWERED THIS PAGE ONCE IT IS THE SAME (item 116): nothing is shown and nothing is
+// carried, so the alerts that its first answer brings to a station picked by then are spoken, as those
+// of a later answer are. One on the page when its station is picked is not: where the stamps agree that
+// pick is a first look and never comes here, and where they differ AlertFeed carries it already.
+function seedAlertsApart(system) {
+  if (panelAlertsAnnounced !== null || !stationsPanelOpen()) return;
+  panelAlertsAnnounced = [];
+  panelAlertsUnder = { stamp: alertStampOf(system), behind: true, viaBoard: [], carried: alertsCarried(alertsIndex, system) };
 }
 
 // The arrivals announcement's WORDS, split out from the decision to speak them so one
@@ -1016,10 +1121,14 @@ function announceState(text, tick, alertSpeech = null) {
 // when the ARRIVALS changed in a way a rider would care about. announcementWorthy is
 // the guard and helpers.js documents its four clauses. panelAnnounced advances only
 // when the door actually opened, so a tick can neither speak nor quietly consume the
-// change that the next real render owes the rider.
+// change that the next real render owes the rider. (What a board spoken with its names out
+// is compared by moves on a render that may speak and finds no news: boardSpoken, ruling 107.)
 function announceArrivals(shaped, staleLine, tick, alertSpeech = null) {
   if (!panelStation) return;
   const worthy = announcementWorthy(panelAnnounced, shaped);
+  // Compared where it may be spoken, and no news: its names, if they are in, are what the next
+  // board's rows are told apart from (ruling 107). Not on a tick, which uses up no change.
+  if (!worthy && !tick) panelAnnounced = boardSpoken(panelAnnounced, shaped);
   const arrivals = worthy ? arrivalsSpeech(shaped, staleLine) : null;
   if (!speakPanel(alertSpeech, tick, arrivals)) return;
   // THE TWO HALVES KEEP SEPARATE BOOKKEEPING, because the rider may have heard one

@@ -17,6 +17,7 @@ is used by the app.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import itertools
 import zipfile
@@ -41,14 +42,18 @@ _BUILT = itertools.count(1)
 _PARSES: dict[str, dict] = {}
 
 
-def identity(archive: str, *, content: str = "test-generation", **known: object) -> ArchiveIdentity:
+def identity(archive: str, *, content: str | None = None, **known: object) -> ArchiveIdentity:
     """An identity for a generation built from tables rather than an archive, each one's
-    sha256 its own."""
+    sha256 its own. Its `content` is a digest, since these systems' answers are stamped by it
+    (Step 4c) and one that is no digest is a fault, and the archive's same one however often a
+    world is built again, as a publication's is; a test that holds two publications names them."""
     return replace(
         ArchiveIdentity(
             archive=archive,
             sha256=f"{next(_BUILT):064x}",
-            content=content,
+            content=content
+            if content is not None
+            else hashlib.sha256(archive.encode()).hexdigest(),
             size=0,
             etag=None,
             last_modified=None,
@@ -109,7 +114,7 @@ _BY_SYSTEM = {
 _EMPTY = {"path_stops": {}, "path_routes": [], "ferry_stops": {}, "ferry_routes": []}
 
 
-def hold(state: object, **fields: object) -> None:
+def hold(state: object, *, contents: dict[str, str] | None = None, **fields: object) -> None:
     """Hold generations carrying these tables, named as the app.state fields they were.
 
     A table goes onto the generation held for its archive, or onto an empty one. A group's
@@ -124,6 +129,8 @@ def hold(state: object, **fields: object) -> None:
 
     A test that isolates its state patches `static` (and any status) first, as it patches
     the rest, and what this sets goes when that patch is undone.
+
+    `contents` names an archive's `content` digest, which its stamp is the first 16 digits of.
     """
     static = dict(getattr(state, "static", None) or {})
     before = dict(static)
@@ -161,6 +168,8 @@ def hold(state: object, **fields: object) -> None:
         elif not any(archive in static for archive in archives):
             for archive in archives:
                 put(archive)
+    for archive, content in (contents or {}).items():
+        put(archive, identity=replace(static[archive].identity, content=content))
     state.static = static
     state.rows_generations = {
         archive: generation

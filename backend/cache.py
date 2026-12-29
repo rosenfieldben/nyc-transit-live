@@ -14,7 +14,7 @@ import logging
 import re
 import time
 import weakref
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -221,8 +221,9 @@ def _fresh_alerts_entry() -> dict:
     # SUCCESS worth a sentence (NJ Transit's zero-byte 200, which means no active
     # alerts rather than no feed; see feeds.njt_alerts_served_empty). Keyed by the
     # same alert systems this process actually polls (feeds.active_alert_feeds).
-    # On a TOTAL outage every system is marked, so degraded_systems is truthful then
-    # too; it is not a partial-outage-only signal.
+    # On a TOTAL outage every system asked is marked, so degraded_systems is truthful
+    # then too; it is not a partial-outage-only signal. (A fetch an assignment brought
+    # forward can leave NJ Transit unasked, and its block then stands: item 105.)
     return {
         "alerts": None,
         "fetched_at": None,
@@ -360,7 +361,9 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
     """Shared warming behavior for the static-derived (decorative) endpoints.
 
     - loading: raise a 503 (the data is coming; do not cache anything).
-    - ready: set the long cache header and return True so the caller serves data.
+    - ready: set the long cache header and return True so the caller serves data. NO CALLER
+      ASKS IT SINCE STEP 4c: a ready answer names what it was built from, and is served under
+      its own headers by serve_stamped_static, below.
     - failed (retrying): set no-cache and return False so the caller serves [] that
       a browser will NOT cache, so a later retry success is not masked for an hour.
     Returning [] under a max-age here (the old behavior) was the cold-start bug:
@@ -382,28 +385,27 @@ def _static_endpoint_ready(status: str, response: Response, warming_detail: str)
 
 
 # ---------------------------------------------------------------------------
-# The page's stamp on three static endpoints (Release 2, Step 3; the design's 3.7 and 4.4,
-# "Open at the build" items 17 to 21 and 30)
+# The page's stamp on the static endpoints (Release 2, Steps 3 and 4c; the design's 3.7 and 4.4,
+# "Open at the build" items 17 to 21, 30, 32 and 78 to 80)
 # ---------------------------------------------------------------------------
 #
-# WHICH THREE, AND WHY NOT _static_endpoint_ready. /api/njt-stops, /api/njt-routes and
-# /api/airtrain alone name a stamp until Step 4c: they are the endpoints a generation or a
-# committed file stood behind at Step 3. _static_endpoint_ready serves ten endpoints and
-# keeps its ready arm exactly as it was: the other eight GTFS endpoints and /api/bus-route
-# answer header for header and byte for byte as before, and the two NJ Transit handlers call
-# it only for the states other than ready, which this step leaves alone (item 21: loading is
-# still a 503, a failed or not-configured load still [] under no-cache with no stamp and no
-# validator).
+# WHICH, AND WHY NOT _static_endpoint_ready. The static-derived endpoints a generation or a
+# committed file stands behind name a stamp: NJ Transit's two and AirTrain's since Step 3, and
+# the subway's, the railroads', PATH's and the ferry's two each since Step 4c. The ten a
+# generation stands behind call _static_endpoint_ready only for the states other than ready
+# (item 21: loading is still a 503, a failed or not-configured load still [] under no-cache with
+# no stamp and no validator). /api/bus-route names none until Step 4d gives the bus index a
+# generation.
 #
 # TWO URLS (items 19 and 32). The bare URL is answered under no-cache with a validator, so a
 # reload revalidates for a bodiless 304 rather than reusing an hour-old table; the stamped URL,
 # `?g=<stamps joined by a hyphen>`, names one generation for its whole life and so keeps
 # public, max-age=3600. Any other `g`, malformed ones included, is answered with the live
-# generation under no-cache, its stamp in the header, but one (item 32): on NJ Transit's two
-# endpoints, the `g` of the generation the trains' rows were decoded under, while that is not
-# the live one, is answered with that generation under no-cache, its own stamp in the header.
-# `g` is never reflected into a header or a body: the header names the generation the answer
-# was made from, never what was asked.
+# generation under no-cache, its stamp in the header, but one (items 32 and 80): the `g` of the
+# generation that system's live rows were decoded under, while that is not the live one, is
+# answered with that generation under no-cache, its own stamp in the header. `g` is never
+# reflected into a header or a body: the header names the generation the answer was made from,
+# never what was asked.
 
 # The header a stamped answer names its generations in: `archive=stamp` pairs, joined by a
 # comma and a space, in a fixed order per endpoint (item 18).
@@ -420,9 +422,10 @@ class StampedBody:
     serializes them, the ETag, the header and the `g` that names it. Made ONCE per generation
     per endpoint, not once per request (item 20), and served until the generation changes.
 
-    `made_from` answers the object the answer was made from (a generation, or AirTrain's
-    payload), or None once it is gone. A generation is held through a weak reference, so an
-    answer kept here never keeps a replaced generation's tables alive."""
+    `made_from` answers what the answer was made from (a generation, a tuple of them for an
+    endpoint that serves several archives in one list, or AirTrain's payload), or None once any
+    of it is gone. A generation is held through a weak reference, so an answer kept here never
+    keeps a replaced generation's tables alive."""
 
     made_from: Callable[[], object | None]
     body: bytes
@@ -460,11 +463,30 @@ def etag_matches(if_none_match: str | None, etag: str) -> bool:
 def _held_by(source: object) -> Callable[[], object | None]:
     """A reference to `source` that does not keep it alive where it can be weakly referenced
     (a generation), and a plain one where it cannot (AirTrain's payload, a dict, which is held
-    by app.state for the process's life anyway)."""
+    by app.state for the process's life anyway). For a tuple of generations, one to each, and
+    None once any is gone: a tuple is held by nobody else, so a plain reference to it would keep
+    every replaced generation it names alive."""
+    if isinstance(source, tuple):
+        parts = [_held_by(part) for part in source]
+
+        def together() -> object | None:
+            held = tuple(part() for part in parts)
+            return None if any(part is None for part in held) else held
+
+        return together
     try:
         return weakref.ref(source)
     except TypeError:
         return lambda: source
+
+
+def _made_from_the_same(one: object, other: object) -> bool:
+    """Whether two answers have one source, BY IDENTITY: the same object, or, for answers built
+    from several generations, the same ones in the same order. One publication built twice is two
+    generations, whose tables a deploy or a repaired build can make differ, so it is two answers."""
+    if isinstance(one, tuple) and isinstance(other, tuple):
+        return len(one) == len(other) and all(a is b for a, b in zip(one, other))
+    return one is other
 
 
 def _serialized_as_the_route_does(request: Request, content: object) -> bytes:
@@ -524,7 +546,7 @@ def log_stamp_fault_once(where: str, source: object) -> None:
     once per generation (item 30): the first request that meets the fault logs it, and the
     requests after it, which meet the same fault on the same generation, do not."""
     logged = _LOGGED_FAULTS.get(where)
-    if logged is not None and logged() is source:
+    if logged is not None and _made_from_the_same(logged(), source):
         return
     _LOGGED_FAULTS[where] = _held_by(source)
     logger.exception(
@@ -545,13 +567,15 @@ def serve_stamped_static(
     content: Callable[[], _Payload],
     rows: RowsGeneration | None = None,
 ) -> Response | _Payload:
-    """Answer one of the three stamped static endpoints in its ready state (items 18 to 20, 30
-    and 32).
+    """Answer one of the stamped static endpoints in its ready state (items 18 to 20, 30, 32 and
+    78 to 80).
 
-    `source` is what the answer is made from (a generation, or AirTrain's payload), `digests`
-    the (archive, digest) pairs its stamps are made from, in the header's order, and `content`
-    the payload the route returned before this step. `rows`, on NJ Transit's two endpoints
-    alone, is the generation the trains' rows were decoded under (item 32), or None.
+    `source` is what the answer is made from: a generation, AirTrain's payload, or, for an
+    endpoint that serves several archives in one list, the tuple of their generations in the
+    header's order (item 79), told apart from another by each one's identity. `digests` is the
+    (archive, digest) pairs its stamps are made from, in that order, and `content` the payload
+    the route returned before it was stamped. `rows` is what that system's live rows were
+    decoded under (items 32 and 80), or None where nothing live is joined to the table.
 
     - No `g`: the bare URL. 200 under no-cache with the ETag and the stamp header, or a 304
       with no body and the same three headers when If-None-Match matches.
@@ -578,12 +602,12 @@ def serve_stamped_static(
     if made_bodies is None:
         made_bodies = {}
         request.app.state.stamped_static_bodies = made_bodies
-    trailing = rows if rows is not None and rows.source is not source else None
+    trailing = rows if rows is not None and not _made_from_the_same(rows.source, source) else None
     still_held = (source,) if trailing is None else (source, trailing.source)
     held = [
         kept
         for kept in made_bodies.get(endpoint, ())
-        if any(kept.made_from() is generation for generation in still_held)
+        if any(_made_from_the_same(kept.made_from(), of) for of in still_held)
     ]
     made_bodies[endpoint] = held
     made = _made_for(held, source)
@@ -614,9 +638,11 @@ def serve_stamped_static(
 
 @dataclass(frozen=True)
 class RowsGeneration:
-    """The generation a live envelope's rows were decoded under, as a stamped endpoint answers
-    it (item 32): what its answer is made from, the (archive, digest) pairs its stamps are made
-    of in the header's order, and its payload as the route builds it."""
+    """What a live envelope's rows were decoded under, as a stamped endpoint answers it (items 32
+    and 80): what its answer is made from, the (archive, digest) pairs its stamps are made of in
+    the header's order, and its payload as the route builds it. For an endpoint of several
+    archives it is one for each: an archive's rows' generation where one is recorded, the live
+    one where none is."""
 
     source: object
     digests: Sequence[tuple[str, str | None]]
@@ -625,7 +651,7 @@ class RowsGeneration:
 
 def _made_for(held: Sequence[StampedBody], source: object) -> StampedBody | None:
     """The answer already made for `source`, by identity, or None."""
-    return next((kept for kept in held if kept.made_from() is source), None)
+    return next((kept for kept in held if _made_from_the_same(kept.made_from(), source)), None)
 
 
 def _rows_answer(
@@ -660,10 +686,10 @@ def _rows_answer(
 
 
 def generation_stamp(where: str, generation: object | None) -> str | None:
-    """The stamp of an NJ Transit generation for a live envelope or a board (items 22 and 23),
-    or None where there is no generation, or where its stamp cannot be made (item 30: logged at
-    ERROR once per generation, and the envelope names no stamp, which the page reads as
-    unchanged)."""
+    """The stamp of one archive's generation for a live envelope, a board or an alert system
+    (items 22, 23, 37, 81 and 82), or None where there is no generation, or where its stamp
+    cannot be made (item 30: logged at ERROR once per generation for each `where`, and the
+    answer names no stamp, which the page reads as unchanged)."""
     if generation is None:
         return None
     try:
@@ -671,6 +697,66 @@ def generation_stamp(where: str, generation: object | None) -> str | None:
     except Exception:  # noqa: BLE001 - item 30: a fault in the stamp costs no rider anything
         log_stamp_fault_once(where, generation)
         return None
+
+
+# The 409's detail (item 82): a fixed sentence, with no upstream text and nothing of the request
+# in it. The page never prints it. "The one this board is answered from" is true of both the
+# generations that can be: the one the station's rows were decoded under, and, for a station only
+# the newest schedule names, the newest (static_generations.answered_from).
+STALE_BOARD_DETAIL = (
+    "This board's station id is from a schedule other than the one this board is answered from."
+)
+
+# A stamp as static_shared.stamp makes one.
+_STAMP_RE = re.compile(rf"[0-9a-f]{{{static_shared.STAMP_DIGITS}}}")
+
+
+def refuse_a_stale_board(
+    request: Request,
+    named: Mapping[str, str] | None,
+    *,
+    detail: str = STALE_BOARD_DETAIL,
+    pair: Sequence[str] = (),
+) -> None:
+    """Answer 409 where a board is asked with a `g` other than the stamp in `named`, the one
+    generation the board is answered from by archive (items 23 and 82), and return otherwise.
+
+    A board's URL carries the stamp of the table its station's id came from, and an id is a
+    station's name only within one publication: under 2026-11-03's NJ Transit renumbering 101 of
+    172 ids named another station. So another generation's `g`, a malformed or repeated one
+    included, is never joined to this one's rows. Under no-store, with the header naming the
+    generation the board would have been answered from, which is what the page reloads its table
+    by. NOTHING IS REFUSED where no `g` is asked, so a page from before the stamps is answered as
+    it always was, nor where `named` names nothing: no rows' generation is recorded, or its stamp
+    could not be made, and there is nothing for a `g` to be stale against.
+
+    `pair`, for a railroad's board alone (item 94), is the archives its table is asked by, in the
+    header's order. The page before Step 4c put both systems' stamps on every railroad board, and
+    a tab goes on running it until it is reloaded, so two well-formed stamps joined by a hyphen
+    pass where the half in this board's archive's place is its stamp: that half names the table
+    the id came from. The other names a table it did not come from, and is not judged."""
+    asked = request.query_params.getlist("g")
+    if not asked or not named:
+        return
+    stamps = tuple(named.items())
+    if asked == [generations_g(stamps)]:
+        return
+    if pair and len(asked) == 1:
+        halves = asked[0].split("-")
+        if (
+            len(halves) == len(pair)
+            and all(_STAMP_RE.fullmatch(half) for half in halves)
+            and all(halves[pair.index(archive)] == value for archive, value in stamps)
+        ):
+            return
+    raise HTTPException(
+        status_code=409,
+        detail=detail,
+        headers={
+            "Cache-Control": "no-store",
+            STATIC_GENERATIONS_HEADER: generations_header(stamps),
+        },
+    )
 
 
 def _oldest_row_observed_at(rows) -> float | None:

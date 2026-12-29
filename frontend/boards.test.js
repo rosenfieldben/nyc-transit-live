@@ -1370,3 +1370,24 @@ test("F8 a board with no systems map names nothing above rows that are its own",
   assert.deepEqual({ ...sandbox.boardLine(board, [PROBE_ROW]) }, { words: null, kind: "", slot: null });
   assert.deepEqual({ ...sandbox.boardLine(board, []) }, { words: "as of 10m ago", kind: "aged", slot: null });
 });
+
+test("Step 4c: RULING 107: a tick does not move what a board spoken with its names out is compared by", () => {
+  // The rule's own words: once a board whose names are in has been compared ON A RENDER THAT MAY SPEAK. A tick is a
+  // countdown's repaint, and leaves the announcer as it found it whatever it draws.
+  const h = loadFrontend();
+  const board = boards(h.sandbox).path;
+  h.sandbox.__entry = board.entry;
+  h.sandbox.__body = board.body;
+  h.sandbox.__out = true;
+  h.run("boardNamesOut = () => __out; panelStation = __entry; panelBody = __body; panelAnnounced = null; renderStationDetail();");
+  const spoken = h.byId("stations-announce").textContent;
+  assert.match(spoken, /PATH/);
+  const memo = () => h.run("[!!panelAnnounced, !!(panelAnnounced && panelAnnounced.namesOut), !!(panelAnnounced && panelAnnounced.named)].join()");
+  assert.equal(memo(), "true,true,false", "spoken with its names out");
+  h.sandbox.__out = false;
+  h.run("renderStationDetail({ tick: true });");
+  assert.equal(memo(), "true,true,false", "the names are in, and this was a tick");
+  h.run("renderStationDetail();");
+  assert.equal(memo(), "true,true,true", "and this a render that may speak");
+  assert.equal(h.byId("stations-announce").textContent, spoken, "which found no news");
+});

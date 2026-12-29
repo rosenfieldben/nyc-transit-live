@@ -296,11 +296,12 @@ async function refreshAll() {
 
 // Static loaders retry until they populate, so a visitor who lands during a
 // backend cold start (warming 503s, or a failed warmup serving [] no-cache) gets
-// a map that fills in on its own once the backend heals. Each boot retry stops at its
-// first successful populate, and from then on a loader runs again only when a live
+// a map that fills in on its own once the backend heals. Each boot retry stops at the
+// first answer its table takes, and from then on a loader runs again only when a live
 // answer names a publication its table does not hold (Release 2, Step 3: systems/
 // shared.js's noteLiveStamps), at the stamped URL that answer named, and only that
-// loader. Live-data polling (refreshAll, loadAlerts) is untouched: it already
+// loader, or while the answer its table took carried nothing (Step 4c: shared.js's
+// askWhileEmpty). Live-data polling (refreshAll, loadAlerts) is untouched: it already
 // self-heals on its own intervals.
 const staticRetryOpts = { baseMs: STATIC_RETRY_BASE_MS, capMs: STATIC_RETRY_CAP_MS };
 retryUntil(loadRouteLines, staticRetryOpts);

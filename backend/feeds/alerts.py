@@ -473,10 +473,15 @@ class AlertsFetch(NamedTuple):
     # reading of None (no generation held, or its stamp could not be made) is present. Defaulted
     # like `headers`, so a construction that predates it still builds and names no stamp.
     stamps: dict[str, str | None] = {}
+    # ITEM 105: THE SYSTEMS A WOKEN FETCH LEFT TO THE NEXT SCHEDULED ONE (NJ Transit's alone, and
+    # only where there was no token to borrow or it was refused). Neither decoded nor failed: they
+    # were not asked, or were asked with a token that is not this fetch's to replace, so the
+    # caller leaves everything it holds of them as the last fetch left it. Disjoint from `failed`.
+    left: tuple[str, ...] = ()
 
 
 class AllAlertFeedsFailed(RuntimeError):
-    """Every configured alert feed failed this poll.
+    """Every alert feed asked in this poll failed.
 
     A RuntimeError SUBCLASS so pollers._refresh_alerts' existing `except
     (RuntimeError, TimeoutError)` catches it unchanged, and so does every test that
@@ -484,11 +489,13 @@ class AllAlertFeedsFailed(RuntimeError):
     `feed_errors`: the same per-feed reasons AlertsFetch.failed would have carried,
     so the total-outage path can write a real cause into each system's health block
     instead of the generic marker it had to use when the reasons died with the
-    exception message.
+    exception message. `left` is AlertsFetch.left, for a woken fetch in which every feed
+    that was asked failed.
     """
 
-    def __init__(self, feed_errors: dict[str, str]) -> None:
+    def __init__(self, feed_errors: dict[str, str], left: Iterable[str] = ()) -> None:
         self.feed_errors = dict(feed_errors)
+        self.left = tuple(left)
         super().__init__("All alert feeds failed: " + _join_feed_errors(self.feed_errors))
 
 
@@ -498,17 +505,44 @@ def _join_feed_errors(feed_errors: Mapping[str, str]) -> str:
     return "; ".join(f"{key}: {reason}" for key, reason in feed_errors.items())
 
 
+class _LeftToTheSchedule(Exception):
+    """A woken fetch did not get NJ Transit's alerts for want of a token, and is not to mint one:
+    the next scheduled fetch asks. Raised and caught in this module, never a failure."""
+
+
+async def _njt_alerts_with_a_borrowed_token(url: str) -> bytes:
+    """NJ Transit's alerts asked with the token the pollers are being served, never through
+    TokenCache.get (item 105): nothing is minted, confirmed, invalidated or refused as fresh, so
+    the token's state is the pollers' own whatever comes back. The static refresh's door, and
+    read at call time as njt_post is.
+
+    With no token to borrow, or a refused one, NJ Transit is left to the next scheduled fetch,
+    which a wake does not move (item 111) unless the fetch it starts outlasts its feeds' deadline
+    and the margin (item 119): it, or a trains poll before it, meets the refusal and mints."""
+    borrowed = njt_auth.TOKEN_CACHE.borrow()
+    if borrowed is None:
+        raise _LeftToTheSchedule("no token to borrow")
+    try:
+        return await njt_auth.njt_post_borrowed(url, {}, borrowed)
+    except njt_auth.NjtTokenRefused as exc:
+        raise _LeftToTheSchedule("the borrowed token was refused") from exc
+    except njt_auth.NjtUsageLimitError as exc:
+        # The door words this for getGTFS, the one request the static refresh makes by it.
+        raise njt_auth.NjtUpstreamError("NJ Transit refused the request for a usage limit") from exc
+
+
 async def fetch_service_alerts(
     client: httpx.AsyncClient,
     *,
     stamp_readers: Mapping[str, Callable[[], str | None]] | None = None,
+    woken: bool = False,
 ) -> AlertsFetch:
     """Fetch every configured alert feed concurrently; return an AlertsFetch of
     (active alerts, suppressed_count, failed feeds and why, served-empty feeds).
 
     Mirrors fetch_subway_trains: per-feed failures (a fetch error, a timeout, or an
     undecodable protobuf) are logged and skipped so one bad feed does not drop every
-    alert, and this raises AllAlertFeedsFailed only when EVERY feed fails. `failed`
+    alert, and this raises AllAlertFeedsFailed only when EVERY feed asked fails. `failed`
     maps each feed key that dropped this poll to why, in sorted key order, and is
     empty on a fully successful poll. The caller owns the client. `now` is captured
     once so all feeds filter against the same instant.
@@ -539,6 +573,13 @@ async def fetch_service_alerts(
     landed (they are gathered, each for up to ALERT_FEED_DEADLINE_S), and not where the poll's
     results are written. The readings come back in AlertsFetch.stamps for the systems that
     decoded; a system that failed, undecodable included, has none there.
+
+    `woken` (ITEM 105) is true of a fetch brought forward by an assignment (pollers._poll_alerts):
+    NJ Transit is asked with a borrowed token or left to the next scheduled fetch, and named in
+    AlertsFetch.left. A fetch brought forward that could mint met an issuer the scheduled one
+    would have missed: a token refused at one second and an issuer back five seconds later cost a
+    failed mint of the day's four and the ten minutes' hold it opens. Every other feed is asked
+    as it always is.
     """
     now = time.time()
     readers = dict(stamp_readers or {})
@@ -567,8 +608,12 @@ async def fetch_service_alerts(
                 # this feed, the NJT trains poller and the static loader share ONE
                 # token: three callers meeting an expired token together produce one
                 # re-mint, not three, against a rate limit NJ Transit does not
-                # publish. A client.post here would route around that lock.
-                raw = await njt_auth.njt_post(url, {})
+                # publish. A client.post here would route around that lock. A WOKEN fetch
+                # borrows that token and never mints (item 105).
+                if woken:
+                    raw = await _njt_alerts_with_a_borrowed_token(url)
+                else:
+                    raw = await njt_auth.njt_post(url, {})
             else:
                 resp = await client.get(url)
                 resp.raise_for_status()
@@ -592,7 +637,12 @@ async def fetch_service_alerts(
     headers: dict[str, float | None] = {}
     served_empty: list[str] = []
     stamps: dict[str, str | None] = {}
+    left: list[str] = []
     for key, result in zip(keys, results):
+        if isinstance(result, _LeftToTheSchedule):
+            left.append(key)
+            logger.info("alert feed %s left to the next scheduled fetch: %s", key, result)
+            continue
         if isinstance(result, BaseException):
             feed_errors[key] = _describe_feed_error(result)
             if not isinstance(result, (TimeoutError, *_PUBLISHABLE_FEED_ERRORS)):
@@ -633,9 +683,11 @@ async def fetch_service_alerts(
             len(feed_urls),
             _join_feed_errors(feed_errors),
         )
-    if len(feed_errors) == len(feed_urls):
-        raise AllAlertFeedsFailed(feed_errors)
-    return AlertsFetch(alerts, suppressed, feed_errors, sorted(served_empty), headers, stamps)
+    if len(feed_errors) + len(left) == len(feed_urls):
+        raise AllAlertFeedsFailed(feed_errors, left)
+    return AlertsFetch(
+        alerts, suppressed, feed_errors, sorted(served_empty), headers, stamps, tuple(left)
+    )
 
 
 # How long a failed alert system's alerts are carried forward before they drop.

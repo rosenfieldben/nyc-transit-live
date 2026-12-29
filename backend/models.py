@@ -253,7 +253,30 @@ class SystemFreshness(BaseModel):
     positions: PositionSteps | None = None
 
 
-class SubwayFeed(BaseModel):
+def _without_unnamed_generations(body: dict) -> dict:
+    """A served envelope with no null `static_generations` key (Release 2, Step 3): the field
+    is on the wire only when it names a stamp, the convention `identity` keeps on NJ Transit's
+    rows. The page reads an absent field and a null one alike, as an envelope that names no
+    stamp, so nothing it does changes; and the goldens that capture a served envelope with no
+    decoded rows behind it (q10_first_poll_boards.json's boards) stay byte for byte what they
+    were."""
+    if body.get("static_generations") is None:
+        body.pop("static_generations", None)
+    return body
+
+
+class _NamesItsGenerations(BaseModel):
+    """What an envelope or a board that carries `static_generations` is served through. THE FIELD
+    IS EACH MODEL'S OWN AND ITS LAST, never this base's: a base's fields come first on the wire,
+    and the bytes before the new member are the ones a client was already sent (the design's
+    "Open at the build", items 81 and 91)."""
+
+    @model_serializer(mode="wrap")
+    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
+        return _without_unnamed_generations(handler(self))
+
+
+class SubwayFeed(_NamesItsGenerations):
     fetched_at: float | None
     feed_timestamp: float | None  # oldest content time across subway feeds
     served_at: float  # this response's build time (see cache.py)
@@ -262,9 +285,16 @@ class SubwayFeed(BaseModel):
     # added without breaking a client that predates it; absent only on an
     # envelope built before the first poll recorded any group.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c ("Open at the build" item 81): archive ("subway") to the stamp of the
+    # generation the trains in THIS answer were decoded under, the first 16 hexadecimal digits of
+    # its content digest, never the newest one's. One, whatever the groups: at a swap a failed
+    # group's retained trains are dropped, not carried across. The page replaces its subway
+    # tables when this differs from theirs, and joins trains to them only while the two agree.
+    # Null when no decoded rows are held, and then left off the wire.
+    static_generations: dict[str, str] | None = None
 
 
-class RailroadFeed(BaseModel):
+class RailroadFeed(_NamesItsGenerations):
     fetched_at: float | None
     # LIRR's feed-generation time; MNR's header is a lagging shared clock that
     # does not track publish time, so it is not used as a freshness signal (see
@@ -273,6 +303,10 @@ class RailroadFeed(BaseModel):
     served_at: float  # this response's build time (see cache.py)
     data: list[RailroadTrain]
     systems: dict[str, SystemFreshness] | None = None  # keyed "LIRR" / "MNR"
+    # Release 2, Step 4c (item 81): archive to stamp, as SubwayFeed's, EACH SYSTEM BY ITSELF:
+    # "railroad_LIRR" and "railroad_MNR" are two archives, swapped apart. A system whose rows were
+    # decoded under no schedule (GPS alone, its own not loaded) is left out.
+    static_generations: dict[str, str] | None = None
 
 
 class RouteGeometry(BaseModel):
@@ -296,9 +330,10 @@ class RailroadRoute(BaseModel):
     #
     # BOTH DEFAULT TO None, which the other fields deliberately do not, so the wire
     # shape is ADDITIVE: a payload built before these existed still validates. That
-    # matters because the endpoint's answer is client-cached for an hour, so a
-    # client holding yesterday's payload must not start failing on a field the
-    # server has only just begun to send. The defaults are not an invitation for
+    # matters because the endpoint's answer is client-cached for an hour (at the URL
+    # that names its publication, since Step 4c), so a client holding yesterday's
+    # payload must not start failing on a field the server has only just begun to
+    # send. The defaults are not an invitation for
     # the builder to omit them; test_models' field-set lock requires every builder
     # entry to carry both.
     color: str | None = None
@@ -362,7 +397,7 @@ class RailroadArrival(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class StationArrivals(BaseModel):
+class StationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     station_id: str
     station_name: str | None
@@ -399,9 +434,14 @@ class StationArrivals(BaseModel):
     feed_timestamp: float | None = None
     served_at: float | None = None
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, and what a
+    # request's `g` is judged by: the one its trains were decoded under, or, for a station only
+    # the newest schedule names, the newest, whose board carries none of those trains. Null, and
+    # left off the wire, where no generation is recorded for the trains held.
+    static_generations: dict[str, str] | None = None
 
 
-class RailroadStationArrivals(BaseModel):
+class RailroadStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     system: str
     stop_id: str
@@ -430,6 +470,11 @@ class RailroadStationArrivals(BaseModel):
     feed_timestamp: float | None = None
     served_at: float | None = None
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, its own
+    # system's, as on StationArrivals, and what a request's `g` is judged by: that one stamp, or
+    # the pair of both systems' the page asked by before Step 4c, by its own system's half
+    # (item 94).
+    static_generations: dict[str, str] | None = None
 
 
 # PATH realtime (13b placement + 13d identity): trains placed at their next
@@ -465,7 +510,7 @@ class PathTrain(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class PathFeed(BaseModel):
+class PathFeed(_NamesItsGenerations):
     fetched_at: float | None
     # The bridge's WRITE time: it advances every regeneration (~15s) even when
     # the entity content is unchanged, so it signals "bridge alive", not
@@ -473,6 +518,9 @@ class PathFeed(BaseModel):
     feed_timestamp: float | None
     served_at: float  # this response's build time (see cache.py)
     trains: list[PathTrain]
+    # Release 2, Step 4c (item 81): "path" to the stamp of the generation these rows were decoded
+    # under, as SubwayFeed's.
+    static_generations: dict[str, str] | None = None
 
 
 class PathArrival(BaseModel):
@@ -486,7 +534,7 @@ class PathArrival(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class PathStationArrivals(BaseModel):
+class PathStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     stop_id: str
     stop_name: str | None
@@ -519,6 +567,9 @@ class PathStationArrivals(BaseModel):
     # false meaning the feed has never decoded in this process, the 200 a failed first
     # poll now answers in place of a 502 carrying the upstream's error text.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, and what a
+    # request's `g` is judged by, as on StationArrivals.
+    static_generations: dict[str, str] | None = None
 
 
 class PathFeedHealth(BaseModel):
@@ -666,18 +717,6 @@ def _without_unmarked_identity(row: dict) -> dict:
     return row
 
 
-def _without_unnamed_generations(body: dict) -> dict:
-    """A served envelope with no null `static_generations` key (Release 2, Step 3): the field
-    is on the wire only when it names a stamp, the convention `identity` keeps on the rows
-    above. The page reads an absent field and a null one alike, as an envelope that names no
-    stamp, so nothing it does changes; and the goldens that capture a served envelope with no
-    decoded rows behind it (q10_first_poll_boards.json's NJ Transit board) stay byte for byte
-    what they were."""
-    if body.get("static_generations") is None:
-        body.pop("static_generations", None)
-    return body
-
-
 # NJ Transit Rail realtime (15b). SCHEDULE-DERIVED, never GPS: every position
 # below is computed from the TripUpdates feed's own times against 15a's stop
 # coordinates, because NJ Transit's vehicle positions feed is deliberately not
@@ -732,7 +771,7 @@ class NjtTrain(BaseModel):
         return _without_unmarked_identity(handler(self))
 
 
-class NjtFeed(BaseModel):
+class NjtFeed(_NamesItsGenerations):
     fetched_at: float | None
     feed_timestamp: float | None  # the TripUpdates header time
     served_at: float  # this response's build time (see cache.py)
@@ -749,10 +788,6 @@ class NjtFeed(BaseModel):
     # only while the two agree. Optional with a null default, as `systems` is, and left off
     # the wire when null (_without_unnamed_generations).
     static_generations: dict[str, str] | None = None
-
-    @model_serializer(mode="wrap")
-    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
-        return _without_unnamed_generations(handler(self))
 
 
 class NjtArrival(BaseModel):
@@ -776,7 +811,7 @@ class NjtArrival(BaseModel):
         return _without_unmarked_identity(handler(self))
 
 
-class NjtStationArrivals(BaseModel):
+class NjtStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     stop_id: str
     stop_name: str | None
@@ -804,13 +839,11 @@ class NjtStationArrivals(BaseModel):
     feed_timestamp: float | None = None
     served_at: float | None = None
     systems: dict[str, SystemFreshness] | None = None
-    # Release 2, Step 3 ("Open at the build" items 22 and 23): the stamp of the generation the
-    # board's rows were decoded under, as on NjtFeed, and the one a `g` is judged by.
+    # Release 2, Step 3 ("Open at the build" items 22 and 23): the stamp of the generation this
+    # board is answered from, and the one a `g` is judged by: the one its rows were decoded
+    # under, as on NjtFeed, or, since Step 4c, for a stop only the newest schedule names, the
+    # newest (item 83).
     static_generations: dict[str, str] | None = None
-
-    @model_serializer(mode="wrap")
-    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
-        return _without_unnamed_generations(handler(self))
 
 
 # NYC Ferry realtime (14b): live GPS boats from the VehiclePositions feed and a
@@ -846,11 +879,14 @@ class FerryBoat(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class FerryFeed(BaseModel):
+class FerryFeed(_NamesItsGenerations):
     fetched_at: float | None  # this server's poll time
     feed_timestamp: float | None  # the VehiclePositions feed header time
     served_at: float  # this response's build time (see cache.py)
     boats: list[FerryBoat]
+    # Release 2, Step 4c (item 81): "ferry" to the stamp of the generation these rows were decoded
+    # under, as SubwayFeed's.
+    static_generations: dict[str, str] | None = None
 
 
 class FerryArrival(BaseModel):
@@ -871,7 +907,7 @@ class FerryArrival(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class FerryStationArrivals(BaseModel):
+class FerryStationArrivals(_NamesItsGenerations):
     fetched_at: float | None
     stop_id: str
     stop_name: str | None
@@ -903,6 +939,9 @@ class FerryStationArrivals(BaseModel):
     # false meaning the pair has never decoded in this process, the 200 a failed first
     # poll now answers in place of a 502 carrying the upstream's error text.
     systems: dict[str, SystemFreshness] | None = None
+    # Release 2, Step 4c (item 82): the ONE generation this board is answered from, and what a
+    # request's `g` is judged by, as on StationArrivals.
+    static_generations: dict[str, str] | None = None
 
 
 class FerryFeedHealth(BaseModel):
@@ -1035,7 +1074,7 @@ class Alert(BaseModel):
     provenance: Provenance = "unknown"
 
 
-class AlertFeed(BaseModel):
+class AlertFeed(_NamesItsGenerations):
     fetched_at: float | None
     # The alert feeds' content time, which this envelope had never carried: before
     # 6.1 it was the ONLY vehicle-shaped envelope without one, and the FIVE arrivals
@@ -1060,13 +1099,10 @@ class AlertFeed(BaseModel):
     # decodes, so this cannot say they match a table; it names the generation they were fetched
     # under, and the page joins a system's alerts to its stations only while its stations table
     # holds that same stamp: a stamped table never joins alerts whose feed names none (item 38).
-    # NJ Transit's alone at this step. Left off where no response has arrived under a held
-    # generation: null, and then left off the wire (_without_unnamed_generations).
+    # Every alert system whose stations come from a stamped archive is named here
+    # (static_generations.STAMPED_ALERT_ARCHIVES, item 84). Left off where no response has arrived
+    # under a held generation: null, and then left off the wire (_without_unnamed_generations).
     static_generations: dict[str, str] | None = None
-
-    @model_serializer(mode="wrap")
-    def _unnamed_generations_are_unsaid(self, handler: SerializerFunctionWrapHandler):
-        return _without_unnamed_generations(handler(self))
 
 
 class FeedError(BaseModel):

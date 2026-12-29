@@ -15,8 +15,10 @@ from cache import (
     _require_filled_cache,
     _serve_cached,
     _static_endpoint_ready,
+    refuse_a_stale_board,
 )
 from models import StationArrivals, SubwayFeed, SubwayRoute, SubwayStop
+from static_data import SubwayGeneration
 
 router = APIRouter()
 
@@ -29,41 +31,62 @@ _STATION_ID_RE = re.compile(r"^[A-Za-z0-9]{1,6}$")
 async def get_subways(request: Request, response: Response) -> dict:
     """Cached train placements: {fetched_at, feed_timestamp, served_at, data:
     [{trip_id, route_id, latitude, longitude, stop_id, stop_name, direction},
-    ...]}. served_at is stamped per response (see THE THREE TIMESTAMPS in cache.py)."""
-    return _serve_cached(request.app, "subways", response, with_systems=True)
+    ...]}. served_at is stamped per response (see THE THREE TIMESTAMPS in cache.py), and
+    static_generations names the schedule these trains were decoded under
+    (static_generations.rows_stamps), read in the same step as they are."""
+    body = _serve_cached(request.app, "subways", response, with_systems=True)
+    body["static_generations"] = static_generations.rows_stamps(
+        request.app.state, "/api/subways", static_generations.SUBWAY
+    )
+    return body
 
 
 @router.get("/api/subway-routes", response_model=list[SubwayRoute])
-async def get_subway_routes(request: Request, response: Response) -> list[dict]:
+async def get_subway_routes(request: Request, response: Response) -> Response | list[dict]:
     """Static subway route geometry for drawing: one entry per route with its
     polylines as [lat, lon] point lists. The held publication's, which the refresh
-    replaces in a running process (Release 2, Step 4b): cacheable for an hour once
-    ready; 503 while the static GTFS is still loading (do not cache a warming empty)."""
+    replaces in a running process (Release 2, Step 4b), and it says which one
+    (static_generations.serve_tables): once ready the bare URL revalidates by its
+    ETag, and the URL that names the publication (?g=) keeps for an hour. 503 while
+    the static GTFS is still loading (do not cache a warming empty)."""
     app = request.app
     generation = static_generations.subway(app.state)
     status = static_generations.static_status(app.state, "subway_static_status")
-    if (
-        not _static_endpoint_ready(status, response, "Static subway GTFS is still loading.")
-        or generation is None
-    ):
+    if generation is None or status != "ready":
+        # Loading and failed answer as they always have, unstamped (cache.py, item 21).
+        _static_endpoint_ready(status, response, "Static subway GTFS is still loading.")
         return []
-    return generation.routes
+    return static_generations.serve_tables(
+        request,
+        response,
+        endpoint="/api/subway-routes",
+        live={static_generations.SUBWAY: generation},
+        tables=lambda held: held[static_generations.SUBWAY].routes,
+    )
 
 
 @router.get("/api/subway-stops", response_model=list[SubwayStop])
-async def get_subway_stops(request: Request, response: Response) -> list[dict]:
+async def get_subway_stops(request: Request, response: Response) -> Response | list[dict]:
     """Subway station markers ({id, name, lat, lon}) from the static GTFS.
-    The held publication's, which the refresh replaces in a running process
-    (Release 2, Step 4b): cacheable for an hour once ready; 503 while the static
-    GTFS is still loading (do not cache a warming empty)."""
+    The held publication's, named, revalidated and kept as /api/subway-routes' is.
+    503 while the static GTFS is still loading (do not cache a warming empty)."""
     app = request.app
     generation = static_generations.subway(app.state)
     status = static_generations.static_status(app.state, "subway_static_status")
-    if (
-        not _static_endpoint_ready(status, response, "Static subway GTFS is still loading.")
-        or generation is None
-    ):
+    if generation is None or status != "ready":
+        _static_endpoint_ready(status, response, "Static subway GTFS is still loading.")
         return []
+    return static_generations.serve_tables(
+        request,
+        response,
+        endpoint="/api/subway-stops",
+        live={static_generations.SUBWAY: generation},
+        tables=lambda held: _stations_of(held[static_generations.SUBWAY]),
+    )
+
+
+def _stations_of(generation: SubwayGeneration) -> list[dict]:
+    """/api/subway-stops' payload for one generation."""
     return [
         {
             "id": sid,
@@ -87,8 +110,9 @@ async def get_subway_stops(request: Request, response: Response) -> list[dict]:
 async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     """Upcoming trains at a station, grouped by direction, from the in-memory
     index refreshed each subway poll. 503 until the first successful poll
-    fills it (consistent with _serve_cached); 404 for an unknown or malformed
-    station id."""
+    fills it (consistent with _serve_cached); then 409 where the request names the
+    stamp of a schedule other than the one this board is answered from
+    (cache.refuse_a_stale_board); then 404 for an unknown or malformed station id."""
     app = request.app
     entry = app.state.feed_cache["subways"]
     _require_filled_cache(entry)
@@ -96,8 +120,12 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
     # first decoded poll after a swap the rows below are keyed by the old publication's ids.
     # A station only the newest names is answered from that one, with none of the rows below:
     # not the arrivals, and not the groups' own, which say who took part (items 70 and 76,
-    # static_generations._board).
+    # static_generations.answered_from).
     board = static_generations.subway_board(app.state, station_id)
+    named = static_generations.board_stamps(
+        app.state, "/api/subway-arrivals", static_generations.SUBWAY, board
+    )
+    refuse_a_stale_board(request, named)
     generation = board.generation
     stations = generation.stations if generation is not None else {}
     if generation is None or not _STATION_ID_RE.match(station_id) or station_id not in stations:
@@ -143,4 +171,6 @@ async def get_subway_arrivals(request: Request, station_id: str) -> dict:
         # healthy contributors stay distinguishable, and that is a fact about a field
         # only if the board can name them.
         "systems": _contributing_freshness(entry, by_system, station_id, routes_here),
+        # The one schedule this board is answered from, which the request's `g` was judged by.
+        "static_generations": named,
     }

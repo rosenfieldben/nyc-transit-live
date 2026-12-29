@@ -67,7 +67,8 @@ WHAT THIS SCRIPT MEASURES, AND HOW.
   many retries that same window actually produces. No module source is edited.
 
   A page that was already open when Metro-North recovered is not measured here: what it does
-  with the stations is A06's record, and Step 4c owes it.
+  with the stations is A06's record, which measures it since Step 4c (the second world of
+  ../audit-2026-10-12/a06_frontend_static_once.mjs).
 
   Part B (bus_static.py, the index task). Production code: the real
   bus_static.ensure_index, the real _build_index_sync, _download_borough and

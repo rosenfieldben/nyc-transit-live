@@ -14,9 +14,11 @@ from cache import (
     _serve_cached,
     _static_endpoint_ready,
     _system_freshness_block,
+    refuse_a_stale_board,
 )
 from feeds import PATH_SYSTEM
 from models import PathFeed, PathRoute, PathStationArrivals, PathStop
+from path_static import PathGeneration
 
 router = APIRouter()
 
@@ -29,22 +31,34 @@ _PATH_STATION_ID_RE = re.compile(r"^[0-9]{1,6}$")
 
 
 @router.get("/api/path-stops", response_model=list[PathStop])
-async def get_path_stops(request: Request, response: Response) -> list[dict]:
+async def get_path_stops(request: Request, response: Response) -> Response | list[dict]:
     """PATH parent-station markers ({id, name, lat, lon}) from the static GTFS.
     Parents only: the child platforms exist in the loaded tables (and the
     child_to_parent map) for later phases but are never served as markers.
     The held publication's, which the refresh replaces in a running process
-    (Release 2, Step 4b): cacheable for an hour once ready; 503 while the static
-    GTFS is still loading; a failed (retrying) load serves [] under no-cache, so an
-    empty 200 means "ask again later", never success."""
+    (Release 2, Step 4b), and it says which one (static_generations.serve_tables):
+    once ready the bare URL revalidates by its ETag, and the URL that names the
+    publication (?g=) keeps for an hour; 503 while the static GTFS is still loading;
+    a failed (retrying) load serves [] under no-cache and names nothing, so an empty
+    200 that names no publication means "ask again later", never success."""
     app = request.app
     generation = static_generations.path(app.state)
     status = static_generations.static_status(app.state, "path_static_status")
-    if (
-        not _static_endpoint_ready(status, response, "Static PATH GTFS is still loading.")
-        or generation is None
-    ):
+    if generation is None or status != "ready":
+        # Loading and failed answer as they always have, unstamped (cache.py, item 21).
+        _static_endpoint_ready(status, response, "Static PATH GTFS is still loading.")
         return []
+    return static_generations.serve_tables(
+        request,
+        response,
+        endpoint="/api/path-stops",
+        live={static_generations.PATH: generation},
+        tables=lambda held: _stops_of(held[static_generations.PATH]),
+    )
+
+
+def _stops_of(generation: PathGeneration) -> list[dict]:
+    """/api/path-stops' payload for one generation."""
     # Merge the routes-per-station index (H5) onto each parent-station dict
     # without mutating the generation's stops. Empty when the derive found
     # none (or a pre-H5 cached zip lacked stop_times).
@@ -55,33 +69,35 @@ async def get_path_stops(request: Request, response: Response) -> list[dict]:
 
 
 @router.get("/api/path-routes", response_model=list[PathRoute])
-async def get_path_routes(request: Request, response: Response) -> list[dict]:
+async def get_path_routes(request: Request, response: Response) -> Response | list[dict]:
     """Static PATH route geometry and branding for drawing: one entry per route
     with its rider-facing name, route_color/route_text_color from routes.txt,
     and the modal polyline(s) as [lat, lon] point lists (variant shapes are
     short-turn or track-work patterns; see build_path_route_shapes). Built once
-    per publication, at warmup and at each one a refresh promotes, so clients can
-    cache it for an hour. Same warming semantics as
-    /api/path-stops: 503 while loading, [] under no-cache while failed.
+    per publication, at warmup and at each one a refresh promotes, and named,
+    revalidated and kept as /api/path-stops is. Same warming semantics too: 503
+    while loading, [] under no-cache while failed.
 
-    One extra guard beyond path-stops: the warmup gates "ready" on parent stops,
-    not on the built geometry, so a degraded feed whose stops parse but whose
-    shapes do not can reach "ready" with an empty routes list. An empty list is
-    then served with no-cache (not the ready max-age), keeping the "empty 200
-    means ask again later" contract so a browser does not pin empty geometry for
-    an hour. path-stops needs no such guard: an empty-stops load marks the group
-    failed instead of ready, so a ready path-stops response is never empty."""
+    AN EMPTY LIST THAT NAMES A PUBLICATION IS THAT PUBLICATION'S ANSWER, and is kept
+    under its name for the hour as any other is: the warmup gates "ready" on parent
+    stops and not on the built geometry, so a publication whose stops parse and whose
+    shapes do not is ready with no route. The bare URL revalidates, so nothing pins it
+    past the next one. path-stops is never empty when ready: an empty-stops load marks
+    the group failed instead."""
     app = request.app
     generation = static_generations.path(app.state)
     status = static_generations.static_status(app.state, "path_static_status")
-    if (
-        not _static_endpoint_ready(status, response, "Static PATH GTFS is still loading.")
-        or generation is None
-    ):
+    if generation is None or status != "ready":
+        # Loading and failed answer as they always have, unstamped (cache.py, item 21).
+        _static_endpoint_ready(status, response, "Static PATH GTFS is still loading.")
         return []
-    if not generation.routes:
-        response.headers["Cache-Control"] = "no-cache"
-    return generation.routes
+    return static_generations.serve_tables(
+        request,
+        response,
+        endpoint="/api/path-routes",
+        live={static_generations.PATH: generation},
+        tables=lambda held: held[static_generations.PATH].routes,
+    )
 
 
 @router.get("/api/path", response_model=PathFeed)
@@ -99,9 +115,14 @@ async def get_path(request: Request, response: Response) -> dict:
     The envelope key is `trains` (not the `data` the MTA feeds use), served via
     _serve_cached's data_key so the warming / never-filled contract stays in
     one place shared with the MTA feed endpoints. served_at is stamped per
-    response (see THE THREE TIMESTAMPS in cache.py).
+    response (see THE THREE TIMESTAMPS in cache.py), and static_generations names
+    the schedule these trains were decoded under.
     """
-    return _serve_cached(request.app, "path", response, data_key="trains")
+    body = _serve_cached(request.app, "path", response, data_key="trains")
+    body["static_generations"] = static_generations.rows_stamps(
+        request.app.state, "/api/path", static_generations.PATH
+    )
+    return body
 
 
 @router.get("/api/path-arrivals/{stop_id}", response_model=PathStationArrivals)
@@ -116,16 +137,21 @@ async def get_path_arrivals(request: Request, stop_id: str) -> dict:
     {route_id, arrival} only: unlike RailroadArrival they carry NO trip id,
     since the 13d cleanup dropped the bridge's unstable, display-poor hash
     from every served payload (see PathArrival). 503 while the PATH cache has
-    never filled (consistent with the other arrivals endpoints); 404 for a
-    malformed or unknown stop id (regex plus membership in the static parent
-    stops)."""
+    never filled (consistent with the other arrivals endpoints); then 409 where the
+    request names the stamp of a schedule other than the one this board is answered
+    from (cache.refuse_a_stale_board); then 404 for a malformed or unknown stop id
+    (regex plus membership in the static parent stops)."""
     app = request.app
     entry = app.state.feed_cache["path"]
     _require_filled_cache(entry)
     # The rows' own generation names them, never the newest (3.1's live-state rule), unless
     # only the newest names the station, whose board then serves none of those rows (items 70
-    # and 76, static_generations._board).
+    # and 76, static_generations.answered_from).
     board = static_generations.path_board(app.state, stop_id)
+    named = static_generations.board_stamps(
+        app.state, "/api/path-arrivals", static_generations.PATH, board
+    )
+    refuse_a_stale_board(request, named)
     generation = board.generation
     stops = generation.stops if generation is not None else {}
     if not _PATH_STATION_ID_RE.match(stop_id) or stop_id not in stops:
@@ -149,4 +175,6 @@ async def get_path_arrivals(request: Request, stop_id: str) -> dict:
         # upstream's own error text. It used to serve null here always, and the page's
         # substitute block then read the board as healthy.
         "systems": _system_freshness_block(entry, PATH_SYSTEM),
+        # The one schedule this board is answered from, which the request's `g` was judged by.
+        "static_generations": named,
     }

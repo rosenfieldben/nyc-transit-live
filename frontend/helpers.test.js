@@ -53,6 +53,9 @@ const {
   arrivalSentence,
   ANNOUNCE_LEAD_SHIFT_S,
   announcementWorthy,
+  boardSpoken,
+  alertsCarried,
+  stationAlertNews,
   trainLatLng,
   polylineCumLengths,
   pointAtArcLength,
@@ -2816,6 +2819,183 @@ test("announcementWorthy on a REPLACED lead train: visible identity decides", ()
   assert.equal(announcementWorthy(subBefore, subLater), true);
 });
 
+test("Step 4c: RULING 89: the announcer tells rows apart by what it says of them, and never by a route id a name stands over", () => {
+  const now = 1_700_000_000;
+  const [A, B] = ["a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2"];
+  const board = ({ id = "9", train = "3800", names = { 9: "Northeast Corridor" }, stamp = A, namesOut = false, at = 240 }) =>
+    shapeStationArrivals(
+      "njt",
+      { fetched_at: now, served_at: now, arrivals: [{ route_id: id, train_num: train, arrival: now + at, departure: now + at + 30 }] },
+      now,
+      { nameFor: (route) => (namesOut ? null : names[route] ?? null), stamp, namesOut },
+    );
+  const spoken = board({});
+  const renumbered = { id: "19", names: { 19: "Northeast Corridor" }, stamp: B };
+  assert.equal(announcementWorthy(spoken, board(renumbered)), false, "renumbered under the same name");
+  assert.equal(announcementWorthy(spoken, board({ ...renumbered, names: { 19: "Northeast Corridor Line" } })), true, "renamed");
+  assert.equal(announcementWorthy(spoken, board({ names: { 9: "Raritan Valley Line" }, stamp: B })), true, "one id, another line");
+  // The names out for a poll: no change going, and none coming back.
+  const out = board({ ...renumbered, namesOut: true });
+  assert.equal(announcementWorthy(spoken, out), false, "a name fallen back to its id");
+  assert.equal(announcementWorthy(out, board(renumbered)), false, "and its return");
+  assert.equal(announcementWorthy(board({ namesOut: true }), spoken), false, "as at a table's first load");
+  // What is told apart still: under one schedule a route by its id, and across two a train by its number.
+  assert.equal(announcementWorthy(out, board({ ...renumbered, id: "20", namesOut: true })), true, "another route of the same schedule");
+  assert.equal(announcementWorthy(spoken, board({ ...renumbered, train: "3802", namesOut: true })), true, "another train");
+  assert.equal(announcementWorthy(spoken, board({ ...renumbered, namesOut: true, at: 240 + ANNOUNCE_LEAD_SHIFT_S + 1 })), true, "a longer wait");
+  // A route the schedule names nothing for is said by its id, so its id is what is said.
+  assert.equal(announcementWorthy(board({ names: {} }), board({ names: {}, id: "19", stamp: B })), true);
+});
+
+test("Step 4c: RULING 107: a board spoken with its names out is compared by what is said from the first board whose names are in", () => {
+  const now = 1_700_000_000;
+  const [A, B] = ["a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2"];
+  const names = { 862: "Newark - World Trade Center", 859: "Hoboken - World Trade Center" };
+  // PATH's rows carry no train number, so across a swap with the names out nothing tells them apart.
+  const board = ({ id = "862", stamp = A, namesOut = false, at = 240 } = {}) =>
+    shapeStationArrivals(
+      "path",
+      { fetched_at: now, served_at: now, directions: { "To New York": [{ route_id: id, arrival: now + at }] } },
+      now,
+      { nameFor: (route) => (namesOut ? null : names[route] ?? null), stamp, namesOut },
+    );
+  const spoken = board({ namesOut: true });
+  const settled = board({ stamp: B });
+  assert.equal(announcementWorthy(spoken, settled), false, "the names' return says nothing");
+  assert.equal(announcementWorthy(spoken, board({ id: "859", stamp: B })), false, "the memo as it was: the change unheard");
+  const memo = boardSpoken(spoken, settled);
+  assert.equal(announcementWorthy(memo, board({ id: "859", stamp: B })), true, "and told, once a board with its names in has been compared");
+  assert.equal(announcementWorthy(memo, settled), false);
+  assert.equal(announcementWorthy(memo, board({ stamp: B, namesOut: true })), false, "the names out again, for a poll of the next swap");
+  // THE LEAD IS MEASURED FROM THE BOARD LAST SPOKEN: two moves of forty seconds are a minute and a third.
+  const drifted = boardSpoken(spoken, board({ at: 280 }));
+  assert.equal(announcementWorthy(drifted, board({ at: 240 + ANNOUNCE_LEAD_SHIFT_S })), false);
+  assert.equal(announcementWorthy(drifted, board({ at: 241 + ANNOUNCE_LEAD_SHIFT_S })), true);
+  // Only from a board whose names are in, once, and never where the spoken board's were.
+  assert.equal(boardSpoken(spoken, board({ namesOut: true })), spoken);
+  assert.equal(boardSpoken(memo, board({ id: "859" })), memo);
+  assert.equal(boardSpoken(settled, board({ id: "859" })), settled);
+  assert.equal(boardSpoken(null, settled), null);
+});
+
+test("Step 4c: ITEM 106: across a moved stamp, and while the board is behind, an alert is news by what AlertFeed carries and not by what is shown", () => {
+  const NEW = "New service alert for this station.";
+  const [A, B] = ["a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2"];
+  const at = (stamp, shown, carried = shown, behind = false) => ({ stamp, behind, shown, viaBoard: [], carried });
+  // The same, the board's rows having brought all of `shown`, whether or not its table does too.
+  const via = (stamp, shown, carried = shown) => ({ ...at(stamp, shown, carried), viaBoard: shown });
+  // Each step's words, from a first look that seeds in silence.
+  const say = (...steps) => {
+    let memo = null;
+    return steps.map((step) => {
+      const told = stationAlertNews(memo, step);
+      memo = told.memo;
+      return told.speech;
+    }).slice(1);
+  };
+  assert.deepEqual(say(at(A, ["x"]), at(B, ["x", "y"])), [NEW], "one that came with the swap");
+  assert.deepEqual(say(at(A, [], ["x"]), at(B, ["x"])), [null], "one the feed carried already, brought by the new tables");
+  assert.deepEqual(say(at(A, ["x"]), at(B, [], ["x"])), [null], "one the feed carries still, taken off by them");
+  assert.deepEqual(say(at(A, ["x"]), at(B, [])), ["Service alerts for this station have cleared."]);
+  // NO STAMP MOVING: what is shown decides, as it always has.
+  assert.deepEqual(say(at(A, [], ["x"]), at(A, ["x"]), at(A, [], ["x"])), [NEW, "Service alerts for this station have cleared."]);
+  // THE BOARD BEHIND: x reaches the station through its rows, so it leaves with the swap and comes back with the board.
+  assert.deepEqual(say(via(A, ["x"]), at(B, [], ["x"], true), at(B, ["x"])), [null, null]);
+  assert.deepEqual(say(via(A, ["x", "z"]), at(B, [], ["x"], true), at(B, ["x"])), ["A service alert for this station has cleared.", null], "x stands, so not all of them");
+  assert.deepEqual(say(via(A, ["x"]), at(B, [], [], true), at(B, [])), ["Service alerts for this station have cleared.", null], "x gone from the feed meanwhile");
+  // An alert that is new and waits on the board to be shown is said when it is.
+  assert.deepEqual(say(at(A, []), at(B, [], ["y"], true), at(B, [], ["y"], true), at(B, ["y"])), [null, null, NEW]);
+  // And a long wait behind: one comes, goes, and comes again.
+  assert.deepEqual(
+    say(at(A, []), at(B, ["y"], ["y"], true), at(B, ["y"], ["y"], true), at(B, [], [], true), at(B, ["y"], ["y"], true), at(B, ["y"])),
+    [NEW, null, "Service alerts for this station have cleared.", NEW, null],
+  );
+  // One brought by the new tables while the board is behind is said nothing of, and its clearing is told.
+  assert.deepEqual(say(at(A, [], ["x"]), at(B, ["x"], ["x"], true), at(B, [], [], true)), [null, "Service alerts for this station have cleared."]);
+  // WHAT IS SPOKEN IS TRUE OF THE PANEL (point 7): with one standing alert brought as another leaves the feed, not all have
+  // cleared, board behind or not; with nothing left shown, all have.
+  const ONE = "A service alert for this station has cleared.";
+  const ALL = "Service alerts for this station have cleared.";
+  assert.deepEqual(say(at(A, ["x"], ["x", "z"]), at(B, ["z"])), [ONE]);
+  assert.deepEqual(say(at(A, ["x"], ["x", "z"]), at(B, ["z"], ["z"], true), at(B, ["z"])), [ONE, null]);
+  assert.deepEqual(say(via(A, ["x"], ["x", "z"]), at(A, [], ["x", "z"], true), at(B, ["z"])), [null, ONE], "brought by the board's own rows");
+  assert.deepEqual(say(at(A, ["x", "z"]), at(B, [], ["z"])), [ALL], "the standing one taken off with it");
+  assert.deepEqual(say(at(A, ["x"], ["x", "z"]), at(B, ["y", "z"])), [NEW], "and a new one is counted alone");
+  // By which half an alert reached the station decides whether a board that is behind can still hold it: one its table
+  // alone had brought, and the next table does not, is off the panel and no board's to bring back.
+  assert.deepEqual(say(at(A, ["x", "z"]), at(B, [], ["z"], true), at(B, [], ["z"])), [ALL, null]);
+  assert.deepEqual(say(via(A, ["x", "z"]), at(B, [], ["z"], true), at(B, [], ["z"])), [ONE, null]);
+  assert.deepEqual(say(at(A, ["z"]), at(B, [], ["z"], true), at(B, [], [], true)), [null, null], "and its leaving the feed then is no news here");
+  assert.deepEqual(say(via(A, ["z"]), at(B, [], ["z"], true), at(B, [], [], true)), [null, ALL]);
+  // Behind for two comparisons and longer, what the board brought is held for as long: until AlertFeed drops it, and through
+  // another swap whose table no longer brings it too.
+  assert.deepEqual(say(via(A, ["z"]), at(B, [], ["z"], true), at(B, [], ["z"], true), at(B, [], [], true)), [null, null, ALL]);
+  const [twice, C] = [{ ...at(B, ["b", "z"], ["b", "z"], true), viaBoard: [] }, "c3c3c3c3c3c3c3c3"];
+  assert.deepEqual(say(via(A, ["b", "z"]), twice, at(C, [], ["b"], true), at(C, ["b"])), [null, ONE, null]);
+  // PICKED WHILE THE STAMPS DIFFER: nothing shown, and what AlertFeed carries noted as a board behind would leave it.
+  const apart = (stamp, carried) => at(stamp, [], carried, true);
+  assert.deepEqual(say(apart(A, ["x"]), at(B, ["x", "y"])), [NEW], "one alert is new to the feed and the other stood");
+  assert.deepEqual(say(apart(B, ["x"]), at(B, ["x"])), [null], "AlertFeed ahead of the table, which then lands");
+  // With a board of the feed's own stamp there is nothing left to hold: one that only the old board brought is off the panel.
+  assert.deepEqual(say(via(A, ["x", "z"]), at(B, [], ["z"])), [ALL]);
+  // A board that lands before its table does is of another stamp too: nothing is forgotten, and nothing said of it.
+  assert.deepEqual(say(via(A, ["x"]), at(A, [], ["x"], true), at(B, ["x"])), [null, null]);
+  // AS BUILT, a known gap: while the board stays behind, which past its own fetch needs its endpoint to fail, a standing alert
+  // that comes to name the station is shown and not said.
+  assert.deepEqual(say(at(A, [], ["x"]), at(B, [], ["x"], true), at(B, ["x"], ["x"], true)), [null, null]);
+  // What the feed carries for a system, each once, whichever stop or route it names, and an agency-wide one not at all.
+  const alert = (id, fields) => ({ id, system: "njt", header: id, stops: [], routes: [], ...fields });
+  const index = indexAlerts([alert("two", { stops: ["1", "2"], routes: ["9"] }), alert("route", { routes: ["9"] }), alert("all"), { ...alert("other", { stops: ["1"] }), system: "ferry" }]);
+  assert.deepEqual(alertsCarried(index, "njt").map((key) => key.split("|")[1]).sort(), ["route", "two"]);
+});
+
+test("Step 4c: item 38: a board is folded into AlertFeed's alerts only where both name one stamp, or neither names one", () => {
+  // Owed to Step 4 (6.3, choice 25's symmetry in alertsBoard): a board whose envelope names no stamp beside a feed
+  // that names one is of a generation nothing identifies, so its rows' route ids are lent to no alert.
+  const { alertsBoard, alertStamps } = stamps;
+  const was = { ...alertStamps };
+  const named = (stamp) => ({ arrivals: [], static_generations: { njt: stamp } });
+  const bare = { arrivals: [] };
+  try {
+    Object.assign(alertStamps, { njt: A });
+    assert.equal(alertsBoard("njt", bare), null, "the board names none and the feed names one");
+    assert.equal(alertsBoard("njt", named(B)), null, "they name two");
+    const own = named(A);
+    assert.equal(alertsBoard("njt", own), own);
+    delete alertStamps.njt;
+    assert.equal(alertsBoard("njt", bare), bare, "neither names one, as before the stamps");
+    assert.equal(alertsBoard("njt", own), null, "the feed names none and the board names one");
+  } finally {
+    for (const key of Object.keys(alertStamps)) delete alertStamps[key];
+    Object.assign(alertStamps, was);
+  }
+});
+
+test("Step 4c: RULING 89: a board's names are out while its routes table has not loaded, or is of another schedule than the board", () => {
+  const { staticTables, defineStaticTable, withJoinStamps, boardNamesOut, boardStamp } = stamps;
+  const was = new Map(staticTables);
+  try {
+    const entry = { kind: "railroad", system: "MNR", key: "MNR|1" };
+    assert.equal(boardNamesOut(entry), false, "no such table on the page: nothing to look a name up in");
+    const table = defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"]);
+    assert.equal(boardNamesOut(entry), true, "not loaded");
+    Object.assign(table, { loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B } });
+    const under = (named) => withJoinStamps(named, () => boardNamesOut(entry));
+    assert.equal(under({ railroad_MNR: B }), false, "the board's schedule and the table's agree");
+    assert.equal(under({ railroad_MNR: A }), true, "they differ, though the other system's half is A");
+    assert.equal(under(null), false, "a board that names none is joined as before the stamps");
+    assert.equal(boardNamesOut({ kind: "subway", key: "subway|127" }), false, "a subway route's id is its name");
+    assert.equal(boardNamesOut(null), false);
+    assert.equal(boardStamp(entry, { static_generations: { railroad_MNR: B } }), B);
+    assert.equal(boardStamp(entry, { static_generations: { railroad_LIRR: A } }), null);
+    assert.equal(boardStamp(entry, {}), null);
+    assert.equal(boardStamp({ kind: "airtrain", key: "airtrain|1" }, { static_generations: { njt: A } }), null);
+  } finally {
+    staticTables.clear();
+    for (const [name, table] of was) staticTables.set(name, table);
+  }
+});
+
 /* ---------------- A2: the names on the map ---------------- */
 
 test("A2: every marker name is built from the fields its popup renders", () => {
@@ -4898,8 +5078,13 @@ test("Step 3: the railroad's two archives: g names both in the header's order, t
   const l = { archives: ["railroad_LIRR", "railroad_MNR"], loaded: true, stamps: { railroad_LIRR: A, railroad_MNR: B }, inFlight: false, askedFor: null };
   const d = stamps.staticLoaderDecision(l, { railroad_LIRR: C });
   assert.deepEqual(d, { refetch: true, reason: "behind", g: `${C}-${B}`, key: `${C}-`, forget: false });
-  // A table that names neither stamp is asked by the bare URL.
-  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: null }, { railroad_LIRR: C }).g, null);
+  // Step 4c, item 97: a loader asks with the stamps it has, so a page that knows one railroad's schedule alone
+  // can ask for the tables its rows were decoded under. Until then one silent archive made this null.
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: null }, { railroad_LIRR: C }).g, C, "the envelope's one stamp");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_LIRR: A } }, { railroad_LIRR: C }).g, C, "the LIRR's alone");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_MNR: A } }, { railroad_MNR: C }).g, C, "Metro-North's alone");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_MNR: B } }, { railroad_LIRR: C }).g, `${C}-${B}`, "one from each, in the header's order");
+  assert.equal(stamps.staticLoaderDecision({ ...l, stamps: { railroad_LIRR: B } }, { railroad_MNR: C }).g, `${B}-${C}`);
   assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A, railroad_MNR: B }), `${A}-${B}`);
   assert.equal(stamps.tableG(["railroad_LIRR", "railroad_MNR"], { railroad_LIRR: A }), null);
   assert.equal(stamps.stampedUrl("/api/njt-arrivals/105", A), `/api/njt-arrivals/105?g=${A}`);
@@ -4912,6 +5097,16 @@ test("Step 3: an answer replaces the tables only where its stamps differ from th
   assert.equal(stamps.staticAnswerReplaces(true, { njt: A }, { njt: B }), true);
   assert.equal(stamps.staticAnswerReplaces(true, { njt: A }, null), true, "an unstamped answer is the server's word too");
   assert.equal(stamps.staticAnswerReplaces(true, null, null), false);
+});
+
+test("Step 4c: RULING 87: a list that names a stamp is taken whatever it carries, and an unnamed empty one is asked for again", () => {
+  const rows = [{ id: "1" }];
+  assert.equal(stamps.staticListTaken({ body: rows, stamps: { path: A } }), rows);
+  assert.deepEqual(stamps.staticListTaken({ body: [], stamps: { path: A } }), [], "that publication's answer: it has none");
+  assert.equal(stamps.staticListTaken({ body: rows, stamps: null }), rows, "a server before the stamps");
+  assert.equal(stamps.staticListTaken({ body: [], stamps: null }), null, "a load that failed and is retried");
+  assert.equal(stamps.staticListTaken(null), null, "no answer");
+  assert.equal(stamps.staticListTaken({ body: { detail: "warming" }, stamps: { path: A } }), null, "not a list");
 });
 
 test("Step 3: RULING 28: the same station is the system and the id and name, or a name one station carries in each", () => {
@@ -4937,6 +5132,13 @@ test("Step 3: RULING 28: the same station is the system and the id and name, or 
   assert.equal(stamps.sameStationEntry(e("NJT|4", "Union"), [e("NJT|4", "Union")], [e("NJT|8", "Union"), e("NJT|7", "Union")]), null);
   // The system must match.
   assert.equal(stamps.sameStationEntry(e("NJT|12", "Jamaica"), [e("NJT|12", "Jamaica")], [e("LIRR|12", "Jamaica")]), null);
+  // RULING 89: a station with no served name, shown by its id, is the same station as nothing: not as another
+  // nameless one under its id, and not as one whose served name happens to read as that id.
+  const nameless = (key) => ({ ...e(key, key.split("|")[1]), nameless: true });
+  assert.equal(stamps.sameStationEntry(nameless("NJT|40"), [nameless("NJT|40")], [nameless("NJT|40")]), null);
+  assert.equal(stamps.sameStationEntry(nameless("NJT|40"), [nameless("NJT|40")], [e("NJT|40", "40")]), null);
+  assert.equal(stamps.sameStationEntry(e("NJT|40", "40"), [e("NJT|40", "40")], [nameless("NJT|40")]), null);
+  assert.equal(stamps.sameStationEntry(e("NJT|40", "40"), [e("NJT|40", "40")], [e("NJT|40", "40")]).key, "NJT|40", "served, it is a name");
   // The panel's focused row follows the same rule, and lands on the search box (null) where there is none.
   const rows = after.map((x) => x.key);
   assert.equal(stamps.reloadedRowFocus("NJT|109", before, after, rows), "NJT|105");
@@ -4955,7 +5157,7 @@ test("Step 3: Q24: a system's alerts join its stations only while AlertFeed's st
   stamps.noteAlertStamps({ njt: B });
   assert.equal(stamps.stationAlertsJoin("njt"), false);
   assert.equal(stamps.stationAlertsJoin("subway"), true, "another system's stamp is not named");
-  assert.equal(stamps.stationAlertsJoin("bus"), true, "the bus has no archive until Step 4");
+  assert.equal(stamps.stationAlertsJoin("bus"), true, "the bus has no archive until Step 4d");
   stamps.noteAlertStamps(null);
   assert.equal(stamps.stationAlertsJoin("njt"), false, "item 38: a stamped table never joins an AlertFeed that names none");
   // A board's joins are made within ITS envelope's stamp, while it renders, and no longer.

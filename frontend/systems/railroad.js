@@ -24,8 +24,9 @@ const railroadRouteNames = new Map();
 const railroadRouteColors = new Map();
 
 // THE RAILROAD TABLES' STAMPS (Release 2, Step 3): one answer serves both systems, so each
-// table names both archives, and a reload replaces only the systems its answer carries.
-defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadRoutes(g));
+// table names both archives, and a reload replaces only the systems its answer speaks for.
+defineStaticTable("railroadRoutes", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadRoutes(g), () =>
+  applyRowsAgain(railroads, applyRailroads));
 defineStaticTable("railroadStops", ["railroad_LIRR", "railroad_MNR"], (g) => loadRailroadStations(g));
 const RAILROAD_ARCHIVES = { LIRR: "railroad_LIRR", MNR: "railroad_MNR" };
 
@@ -43,10 +44,19 @@ function railroadRoutesJoined(system) {
 function railroadStationRoutesJoined(system) {
   return tableSuppliedJoin("railroadStops", ["railroadRoutes"], RAILROAD_ARCHIVES[system]);
 }
-// ITEM 39 (the sweep): A ONE-SYSTEM ANSWER REPLACES ONLY THE SYSTEM IT CARRIES (the backend's
-// lenient warmup can serve one), so the table's stamp for the other system stays the stamp its kept
-// stations and lines came with: taking the answer's stamps whole would judge them under a stamp no
-// answer of theirs named. `systems` is the set of systems the answer carries.
+// THE SYSTEMS AN ANSWER SPEAKS FOR, whose stations or lines it replaces: every one its header
+// names, whatever it carries for it, which may be nothing (ruling 87: a system whose schedule draws
+// no line); and, where it names none, the ones it carries, as before the stamps.
+function railroadSystemsAnswered(answer, rows) {
+  const named = Object.entries(RAILROAD_ARCHIVES)
+    .filter(([, archive]) => answer.stamps && answer.stamps[archive] != null)
+    .map(([system]) => system);
+  return new Set(named.length ? named : rows.map((row) => row.system));
+}
+// ITEM 39 (the sweep): A ONE-SYSTEM ANSWER REPLACES ONLY THE SYSTEM IT SPEAKS FOR (the server
+// serves one while the other holds no schedule), so the table's stamp for the other system stays
+// the stamp its kept stations and lines came with: taking the answer's stamps whole would judge
+// them under a stamp no answer of theirs named. `systems` is railroadSystemsAnswered's.
 function railroadTakenStamps(name, answerStamps, systems) {
   const kept = staticTableStamps(name) || {};
   const stamps = {};
@@ -70,25 +80,24 @@ async function loadRailroadRoutes(g = null) {
      commuter railroad in the neutral grey for up to an hour. One re-read past the HTTP cache,
      then the neutral, which is what railBranchColor returns for a route with no colour anyway. */
   const answer = await fetchStaticAnswer("/api/railroad-routes", { g, field: "color" });
-  const routes = answer ? answer.body : null;
-  if (routes == null) return false; // warming 503, or a network error: retry
-  // RAILROAD NUANCE: the backend's railroad warmup is lenient PER SYSTEM. It
-  // settles "ready" even when one system's static failed to load, and this
-  // endpoint then serves only the loaded system's entries under the normal
-  // hour-long cache. A non-empty one-system payload is therefore a SETTLED state
-  // the server-side warmup will not revisit, so accepting it and stopping is
-  // correct: further frontend retries would just re-read the same cached partial,
-  // never a fuller one. Only a fully empty payload means "ask again later".
-  if (!Array.isArray(routes) || !routes.length) return false;
-  const stamps = railroadTakenStamps("railroadRoutes", answer.stamps, new Set(routes.map((route) => route.system)));
-  return takeStaticTable("railroadRoutes", { ...answer, stamps }, () => buildRailroadRoutes(routes));
+  const routes = staticListTaken(answer);
+  if (!routes) return false; // warming 503, a network error, or a failed warmup's unnamed []: retry
+  // RAILROAD NUANCE: the backend's railroads load PER SYSTEM. This endpoint answers
+  // once either system holds a schedule, for the systems that do, and names those
+  // alone. So an answer without Metro-North is a whole answer and not a partial one to
+  // ask again for, though the server IS still trying the missing system (since Step
+  // 4b, on its own rungs, until it loads): what tells this page that it has loaded is
+  // the railroads' envelope, which names Metro-North's stamp from the first poll
+  // decoded under it. A stamp the table never carried counts as a change (ruling 25),
+  // so this loader is asked again then, once, and draws it.
+  const systems = railroadSystemsAnswered(answer, routes);
+  const stamps = railroadTakenStamps("railroadRoutes", answer.stamps, systems);
+  return takeStaticTable("railroadRoutes", { ...answer, stamps }, () => buildRailroadRoutes(routes, systems));
 }
 
-// THE NEW SET (ruling 27), per system: the tables and lines of the systems this answer carries,
-// built off the map, then one swap. A system the answer does not carry keeps its own, as the
-// boot accepts a one-system answer as settled.
-function buildRailroadRoutes(routes) {
-  const systems = new Set(routes.map((route) => route.system));
+// THE NEW SET (ruling 27), per system: the tables and lines of the `systems` this answer speaks for,
+// built off the map, then one swap. A system it does not speak for keeps its own.
+function buildRailroadRoutes(routes, systems) {
   const index = new Map();
   const names = new Map();
   const colors = new Map();
@@ -281,23 +290,26 @@ function railroadBranchPaint(system, routeId, joined = railroadRoutesJoined(syst
 
 async function loadRailroadStations(g = null) {
   const answer = await fetchStaticAnswer("/api/railroad-stops", { g });
-  const stations = answer ? answer.body : null;
-  if (!Array.isArray(stations)) return false; // warming 503 (or transient error): retry
-  // Same settled-partial rule as loadRailroadRoutes: a one-system payload is a
-  // state the lenient backend warmup will not revisit, so non-empty is success.
-  if (!stations.length) return false;
-  const stamps = railroadTakenStamps("railroadStops", answer.stamps, new Set(stations.map((station) => station.system)));
-  const tableStamps = tableG(["railroad_LIRR", "railroad_MNR"], stamps);
-  return takeStaticTable("railroadStops", { ...answer, stamps }, () => buildRailroadStations(stations, tableStamps));
+  const stations = staticListTaken(answer);
+  if (!stations) return false; // warming, a transient error, or a failed warmup's unnamed []: retry
+  // As loadRailroadRoutes: an answer for one system is whole, and the other is asked for when a
+  // live answer names its stamp.
+  const systems = railroadSystemsAnswered(answer, stations);
+  const stamps = railroadTakenStamps("railroadStops", answer.stamps, systems);
+  return takeStaticTable("railroadStops", { ...answer, stamps }, () => buildRailroadStations(stations, systems, stamps));
 }
 
-// THE NEW SET (ruling 27), per system as the routes are: the systems this answer carries are
-// replaced, and a system it does not carry keeps its stations. Each arrivals URL carries the
-// stamp of the table its id came from (3.7).
-function buildRailroadStations(stations, g) {
-  const systems = new Set(stations.map((station) => station.system));
+// THE NEW SET (ruling 27), per system as the routes are: the `systems` this answer speaks for are
+// replaced, and a system it does not keeps its stations. Each arrivals URL carries the
+// stamp of the table its id came from (3.7), WHICH IS ITS OWN SYSTEM'S ALONE (Step 4c; the
+// design's "Open at the build" item 86): one answer serves the two systems and names two
+// archives, but a station's id is of one of them, and its board is that system's. So an answer
+// that names one system stamps that system's boards, and a swap of the other leaves a kept
+// station's URL true. (The pair, which this asked by before, still passes on the server for a tab
+// that runs this file as it was, item 94.)
+function buildRailroadStations(stations, systems, stamps) {
   const entries = stageStations(() => {
-    for (const station of stations) buildRailroadStation(station, g);
+    for (const station of stations) buildRailroadStation(station, tableG([RAILROAD_ARCHIVES[station.system]], stamps));
   });
   return {
     commit() {
@@ -399,6 +411,7 @@ function buildRailroadStation(station, g) {
       id: station.id,
       system: station.system,
       name: station.name ?? station.id,
+      nameless: station.name == null || undefined, // sameStationEntry
       lat: station.lat,
       lon: station.lon,
       routes: station.routes ?? [],

@@ -116,17 +116,21 @@ Three things stop that gate from being decoration:
   `mobile.spec.js A6o`.
 - Closing the panel never strands focus on the body, by any closing path.
   `stations.spec.js A1b`.
-- **When a new NJ Transit publication replaces the stations the page holds**, the page
-  follows it without a word (Release 2, Step 3). An open station popup moves to the same
+- **When a system's new publication replaces the stations the page holds**, the page
+  follows it and says nothing of it, though an alert that comes or clears with it is announced
+  ("Announcements", below) (Release 2, Step 3 for NJ Transit, Step 4c for the subway, the
+  railroads, PATH and the ferry). An open station popup moves to the same
   station's new entry, its last board on screen, and focus stays where it was; the panel's
   open station does the same. A result row the rider is on is rebuilt with the rest, and
   focus moves to that station's new row, or to the search box where the station is gone. A
   board whose station is gone closes as the rider's own close does, focus on the map, and
   nothing is announced: this is the rider's close path, not the vanishing door above, which
   speaks. The same station is matched by its name and system, never by its id alone, since
-  a renumbering hands ids to other stations. `reload.spec.js R2a`, `R2b`, `R2c`, `R2d`,
-  `R2e`, `R2f`. One function replaces every system's stations, but only NJ Transit's server
-  names a publication before Release 2's Step 4, so these rules are measured on NJ Transit's.
+  a renumbering hands ids to other stations, and one the publication gives no name is the
+  same as none. `reload.spec.js R2a`, `R2b`, `R2c`, `R2d`, `R2e`, `R2f`, measured on NJ
+  Transit's, and `R3l`, on every system's; one function replaces them all. Nor is a route the
+  new publication only renumbers announced, under the same departures; one it renames is,
+  once (`R3m`, the five systems whose routes have names).
 
 ### The station panel, which is the text equivalent of the map
 
@@ -146,24 +150,48 @@ Three things stop that gate from being decoration:
 
 ### Announcements
 
-- The page has **three** live regions: `#page-announce` for status and alerts,
-  `#stations-announce` for arrivals, and `#stations-status`, which restates the
+- The page has **three** live regions: `#page-announce` for status and agency-wide alerts,
+  `#stations-announce` for the open station's arrivals and its alerts, and `#stations-status`, which restates the
   result count as a rider types in the search box. `announce.spec.js A2i` pins
   the first one's attributes and that it is a different element from the second.
   That `announcePage` is its only writer is a convention in the source, not
   something a test enforces, and `#stations-status`'s chattiness is unmeasured,
   except across a replaced station table (below).
-- A station table replaced by a new publication says **nothing** in any region:
-  every write to `#page-announce`, `#stations-announce` and `#stations-status` is
-  counted across the swap, and `#stations-status` is written only where the
-  count for the rider's query differs under the new table. NJ Transit's alerts
-  that leave a station while its table and the alerts' disagree, and return when
-  they agree, are not announced either way. `reload.spec.js R2a`, `R2b`, `R2c`,
-  `R2e`, `R2h`.
+- A station table replaced by a new publication says **nothing** of itself in any
+  region: every write to `#page-announce`, `#stations-announce` and
+  `#stations-status` is counted across the swap, and `#stations-status` is written
+  only where the count for the rider's query differs under the new table.
+  `reload.spec.js R2a`, `R2b`, `R2c`, `R2e`. An alert that stands across the swap is
+  not announced either way, though it can leave the station while its table, the
+  alerts and the open board disagree, and return when they agree. An alert that is
+  new to the feed and arrives with the swap is announced **once**, and one that has
+  left the feed with it is announced as cleared **once** (unless the swap brings a new
+  one as well: then the new one alone is announced, as with no swap), whichever of the
+  three lands first; and not before the board the swap asked for has answered or failed,
+  so that the board's own announcement does not replace it. Where the panel was
+  closed, it is announced when the panel is opened. That holds for every system whose
+  alerts join a stamped table, by one function: `reload.spec.js R5a` (subway and NJ
+  Transit, every order), `R5b` (LIRR, Metro-North and the ferry, for a new alert that
+  comes before the table), `R5n` (all five, at a station picked meanwhile); on the
+  subway and NJ Transit `R5d`, `R5g`, `R5h`, `R5l`, `R5m`; and on NJ Transit `R2h`,
+  `R2x`. PATH publishes no alerts feed. At a station picked
+  before the page's first answer about alerts has come, the alerts that answer brings
+  are announced once, as new ones are: `reload.spec.js R5o`, on all five systems.
+  Those already on the page when a station is picked are not announced: they stand in
+  its text, above its board (`R5o`). With no table replaced, an alert that a
+  board's own departures bring to the station, or take from it, is announced as it
+  always was: `R5c`, `R5k`. **Four cases are not announced as
+  they should be:** an alert the feed already carried that is edited to name the
+  station in the same minute as a swap is shown and not announced (`R5j`, pinned as
+  built); an alert announced by itself just before a refresh of the board lands is
+  replaced by the board's announcement (`R5i`, the same); while the board a swap asked
+  for keeps failing, a standing alert that comes to name the station is shown and not
+  announced; and one that comes with a swap to a station whose board has never loaded
+  is announced only when that board answers or the panel is opened again.
 - A feed going stale announces **once** and then stays quiet.
   `announce.spec.js A2f`.
 - Two refreshes of unchanged data announce **nothing**, and a countdown tick
-  never speaks. `announce.spec.js A2g`, `stations.spec.js A1r`, `A1p`.
+  never speaks the board (an alert that comes or clears can be spoken on one, above). `announce.spec.js A2g`, `stations.spec.js A1r`, `A1p`.
 - A new agency-wide alert announces once, as a summary. `announce.spec.js A2h`.
 - A poll that has two things to say says them in **one** write. Everything said to the
   page region while a poll is rendering, by the poll itself or by anything else (the

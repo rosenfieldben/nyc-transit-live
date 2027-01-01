@@ -3,11 +3,12 @@
    The fault (2026-12-27, train 1720 drawn 1.32 km off its track between Secaucus and Hoboken): the
    page put each stop on whichever of the line's polylines was nearest to it alone, and where those
    were two different ones it gave the train no track and drew it on the straight line between the
-   stops. Since 2027-01-01 one polyline that holds both stops is enough (computeRouteSlice).
+   stops. Since 2027-01-01 one polyline that holds both stops closely is enough (computeRouteSlice).
 
    WHAT IS DELIBERATELY NOT HERE: the rule itself, its gates, its ties and its two exceptions, which
    are frontend/helpers.test.js's, at the node tier, over every pair of both committed fixtures. This
-   asks the one thing that tier cannot: whether the marker a rider sees is on the line drawn under it. */
+   asks the one thing that tier cannot: whether the marker a rider sees is on the line drawn under it,
+   and both are read off the map, the marker's place and the drawn line's own points. */
 const { test, expect } = require("@playwright/test");
 const { installMocks, json } = require("./mock");
 const fx = require("./fixtures/api");
@@ -73,18 +74,22 @@ test("G1a. an NJ Transit train between two stops on shared track is drawn on its
 
   const drawn = () =>
     page.evaluate(() => {
-      const at = njtTrainRecords.get("NJ_6201").marker.getLatLng();
-      return [at.lat, at.lng];
+      const point = ({ lat, lng }) => [lat, lng];
+      return {
+        at: point(njtTrainRecords.get("NJ_6201").marker.getLatLng()),
+        lines: njtRouteLines.getLayers().map((layer) => layer.getLatLngs().map(point)),
+      };
     });
   // At the next poll, whichever of the three answers landed first, and again 30 s on: on the line
   // both times, far from the straight line both times, and farther along it.
   const fromStart = [];
   for (const wait of [15_000, 30_000]) {
     await advance(page, wait);
-    const at = await drawn();
-    const off = offLine(at, lines).metres;
+    const { at, lines: onMap } = await drawn();
+    expect(onMap.length, "the line is on the map").toBeGreaterThanOrEqual(lines.length);
+    const off = offLine(at, onMap).metres;
     const straight = offLine(at, [[from.at, to.at]]).metres;
-    expect(off, `drawn ${Math.round(off)} m off the line's own track`).toBeLessThan(5);
+    expect(off, `drawn ${Math.round(off)} m off the line on the map`).toBeLessThan(5);
     expect(straight, `and ${Math.round(straight)} m from the straight line between the stops`).toBeGreaterThan(500);
     fromStart.push(offLine(at, [[from.at, from.at]]).metres);
   }

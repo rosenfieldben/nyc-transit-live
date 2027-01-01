@@ -1736,6 +1736,15 @@ const ROUTE_ACCEPT_DIST = 0.0025;
 // another of the route's that holds both stops is taken (computeRouteSlice), and only
 // where there is none does the train fall back to the straight line.
 const ROUTE_MAX_SLICE = 0.05;
+// How near BOTH stops a polyline has to pass where it is not the nearest to each of them
+// (computeRouteSlice): 0.001 is 111 m. WHY CLOSER THAN ROUTE_ACCEPT_DIST (2027-01-01): that
+// one forgives a station drawn off its own line, and a train sent over another route's track
+// can have a polyline of its own route within it at both stops, one street over. An R through
+// the 63 St tunnel was drawn in the 60 St tunnel, 240 m off and 238 m short of its stop. WHY
+// THIS NUMBER: in the schedules it was measured on, every slice the rule adds between stops a
+// trip calls at in turn is cut from a polyline within 23 m of both, and every rerouted
+// subway leg it made worse from one at least 238 m from a stop, so it stands clear of each.
+const ROUTE_SHARED_DIST = 0.001;
 
 // Railroad inter-station gaps dwarf subway ones: the LIRR's longest real gap,
 // Amagansett to Montauk, is about 0.15 in the isotropic basis (roughly 3x
@@ -1763,24 +1772,25 @@ const PATH_ROUTE_MAX_SLICE = 0.15;
 // show up as straight-chord fallback on segments that should glide.
 const PATH_ROUTE_ACCEPT_DIST = 0.0025;
 
-// PATH's slice: computeRouteSlice's rule with PATH's own two limits as the defaults, and
-// nothing else. WHY PATH HAS A NAME OF ITS OWN: it had the rule first. PATH keeps BOTH
-// direction polylines for most routes (the reverse shape is a parallel track a few meters
-// offset, so the added-geometry dedup keeps it), and until 2026-07-09 each stop went to its
-// own nearest polyline, so a train's two stops could each win on a different twin by a
-// micro-distance coin flip (observed live: 0.00057 vs 0.00058) and the glide dropped to the
-// straight chord for no reason. Scoring each polyline by both stops together ended that here.
-// UNTIL 2027-01-01 THIS PARAGRAPH SAID the other systems could not meet the split, because
-// their reverse shapes mostly collapse in the dedup, and must not change. They met it
-// wherever two polylines of a route share track (20 of the 421 pairs of stops in the
-// committed NJ Transit fixture), so the rule is computeRouteSlice's now, one picker for
-// every system, and what PATH draws did not move.
+// PATH's slice: computeRouteSlice's rule under PATH's own limits, and nothing else. PATH HAS
+// A NAME OF ITS OWN because its glide was built with this rule (2026-07-09), before any other
+// system's: PATH keeps BOTH direction polylines for most routes (the reverse shape is a
+// parallel track a few meters offset, so the added-geometry dedup keeps it), and the rule the
+// subway and the railroads had then, each stop on the polyline nearest to it alone, let a
+// train's two stops each win on a different twin by a micro-distance coin flip when it was
+// tried on PATH's live feed (0.00057 vs 0.00058) and dropped the glide to the straight chord.
+// UNTIL 2027-01-01 THIS PARAGRAPH SAID the other systems could not meet that split, because
+// their reverse shapes mostly collapse in the dedup, and must not change. They met it where
+// two polylines of a route share track and a different one is nearest to each stop (20 of the
+// 421 pairs of stops in the committed NJ Transit fixture), so there is one picker for every
+// system now. PATH HANDS ON ITS acceptDist AS THE CLOSER REACH TOO, which turns that reach
+// off: it is the other systems', and what PATH draws has not moved.
 function computePathRouteSlice(
   train,
   geom,
   { maxSlice = PATH_ROUTE_MAX_SLICE, acceptDist = PATH_ROUTE_ACCEPT_DIST } = {},
 ) {
-  return computeRouteSlice(train, geom, { maxSlice, acceptDist });
+  return computeRouteSlice(train, geom, { maxSlice, acceptDist, sharedDist: acceptDist });
 }
 
 // minClockOffset = the minimum observed (clientNow - SERVED_AT), approximating
@@ -4136,16 +4146,18 @@ function projectOntoRoute(routeGeom, pLat, pLon, maxDist = ROUTE_ACCEPT_DIST) {
 //
 // ONE POLYLINE HAS TO HOLD BOTH STOPS: each within acceptDist of it, and the arc between
 // them no longer than maxSlice. Of those that do, the one whose FARTHER stop is nearer is
-// taken, and on an exact tie the first in the route's order. Returns { points, cum, s0, s1 }
-// for it, or null where none does (trainLatLng then uses the straight line).
+// taken, and on an exact tie the first in the route's order. Where that one is not itself the
+// nearest to each stop, both have to be within sharedDist of it as well (ROUTE_SHARED_DIST
+// says why). Returns { points, cum, s0, s1 } for it, or null where there is none (trainLatLng
+// then uses the straight line).
 //
 // WHY BOTH STOPS TOGETHER (2027-01-01; PATH's rule since 2026-07-09). Until then each stop
 // went to whichever polyline was nearest to it alone, and the slice was given up where the
-// two differed. Where two polylines of a route share track, which is nearest turns on
+// two differed. Where two polylines of a route share track, which is nearest can turn on
 // metres, so a train whose stops both lay on one polyline was drawn on a straight line
 // across open country. No slice the old rule gave has changed: its polyline was the nearest
-// to each stop, so its farther stop is no farther than any other polyline's, and both rules
-// keep the first on a tie.
+// to each stop, so its farther stop is no farther than any other polyline's, both rules keep
+// the first on a tie, and the closer reach is not asked of it.
 //
 // WHAT IT CANNOT TELL, in two cases, each pinned by name in helpers.test.js. Nothing on the
 // page says which polyline is the train's own. So where two hold both stops and part between
@@ -4156,20 +4168,29 @@ function projectOntoRoute(routeGeom, pLat, pLon, maxDist = ROUTE_ACCEPT_DIST) {
 //
 // s0/s1 are returned unordered (not min/max): the arc is walked in the sign of
 // (s1 - s0), so a single stored shape serves both travel directions.
-function computeRouteSlice(train, geom, { maxSlice = ROUTE_MAX_SLICE, acceptDist = ROUTE_ACCEPT_DIST } = {}) {
+function computeRouteSlice(
+  train,
+  geom,
+  { maxSlice = ROUTE_MAX_SLICE, acceptDist = ROUTE_ACCEPT_DIST, sharedDist = ROUTE_SHARED_DIST } = {},
+) {
   if (train.prev_lat == null || !geom) return null;
   let best = null;
+  let near0 = null; // the first polyline nearest to each stop, whether or not it holds the other
+  let near1 = null;
   for (const poly of geom) {
     const p0 = projectOntoRoute([poly], train.prev_lat, train.prev_lon, acceptDist);
     const p1 = projectOntoRoute([poly], train.latitude, train.longitude, acceptDist);
+    if (p0 && (near0 === null || p0.dist < near0.dist)) near0 = { poly, dist: p0.dist };
+    if (p1 && (near1 === null || p1.dist < near1.dist)) near1 = { poly, dist: p1.dist };
     if (!p0 || !p1) continue;
     if (Math.abs(p1.s - p0.s) > maxSlice) continue;
     const score = Math.max(p0.dist, p1.dist);
-    if (best === null || score < best.score) {
-      best = { score, points: poly.points, cum: poly.cum, s0: p0.s, s1: p1.s };
-    }
+    if (best === null || score < best.score) best = { score, poly, s0: p0.s, s1: p1.s };
   }
-  return best && { points: best.points, cum: best.cum, s0: best.s0, s1: best.s1 };
+  if (best === null) return null;
+  const nearestToEach = best.poly === near0.poly && best.poly === near1.poly;
+  if (!nearestToEach && best.score > sharedDist) return null;
+  return { points: best.poly.points, cum: best.poly.cum, s0: best.s0, s1: best.s1 };
 }
 
 // v2 train position: walk the route polyline from the previous-station offset to
@@ -4177,7 +4198,8 @@ function computeRouteSlice(train, geom, { maxSlice = ROUTE_MAX_SLICE, acceptDist
 // s0, s1 }) is computeRouteSlice's answer, attached per poll by each system's own file
 // (systems/*.js), and null where no one polyline of the route holds both stations, so
 // this falls back to the v1 straight line. Since 2027-01-01 a polyline that holds both is
-// enough; until then it also had to be the nearest to each station by itself. `now` is
+// enough for every system, as it had been for PATH; until then the others' also had to be
+// the nearest to each station by itself. `now` is
 // skew-corrected epoch seconds. `state` carries the monotonic-f clamp across calls: f may
 // not decrease within a segment (so a growing next_time on a dwelling train can't drag the
 // marker backward); it resets per segment.
@@ -6868,7 +6890,7 @@ if (typeof module !== "undefined" && module.exports) {
     selectHeadwayBand, airtrainStationPopupHtml, retryUntil,
     PATH_BUCKET_ORDER, PATH_FALLBACK_COLOR, orderedPathBuckets, pathColor,
     formatPathHead, pathTrainPopupHtml, pathArrivalsHtml,
-    PATH_ROUTE_MAX_SLICE, PATH_ROUTE_ACCEPT_DIST, computePathRouteSlice,
+    PATH_ROUTE_MAX_SLICE, PATH_ROUTE_ACCEPT_DIST, computePathRouteSlice, ROUTE_SHARED_DIST,
     FERRY_FALLBACK_COLOR, orderedFerryBuckets, ferryArrivalDisplay, ferryBoatIconState,
     ferryStatusText, ferrySpeedKnots, ferryBoatPopupHtml, ferryArrivalsHtml,
     // 15c: NJ Transit Rail.

@@ -9,8 +9,9 @@ builder changes:
 
     backend/.venv/bin/python tests/e2e/fixtures/gen_glide_lines.py
 
-The file names its sources' sha256, and helpers.test.js refuses it when one of them has moved. It
-cannot see a builder move: that is this docstring's to say.
+The file carries its sources' sha256 and its own (taken with its own left empty), and
+helpers.test.js refuses it when a source has moved or the file was edited by hand. It cannot see a
+builder move: that is this docstring's to say.
 """
 
 import csv
@@ -75,6 +76,7 @@ def main() -> None:
             str(source.relative_to(ROOT)): hashlib.sha256(source.read_bytes()).hexdigest()
             for source in sources
         },
+        "sha256": "",
         "njt": glide(
             njt_zip,
             njt["trips"],
@@ -90,10 +92,10 @@ def main() -> None:
             lambda stop: child_to_parent.get(stop, stop),
         ),
     }
+    text = json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     dest = Path(__file__).with_name("glide_lines.json")
-    dest.write_text(
-        json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    dest.write_text(text.replace('"sha256":""', f'"sha256":"{digest}"', 1), encoding="utf-8")
 
 
 if __name__ == "__main__":

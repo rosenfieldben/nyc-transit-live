@@ -837,19 +837,19 @@ test("a PATH-scale segment is admitted by the PATH cap, rejected by the subway d
 });
 
 test("computePathRouteSlice cannot let twin direction polylines split a segment", () => {
-  // The live-observed failure computeRouteSlice has on PATH geometry: the two
-  // direction polylines are parallel tracks a few meters apart, and each
-  // endpoint independently picks whichever twin is micro-closer. Here prev
-  // sits nearer twin A (lon 0.0001) and next nearer twin B (lon 0.0009), so
-  // the same-polyline rule kills the generic slice; the PATH picker scores
-  // each twin with both endpoints together and glides anyway.
+  // The live-observed failure of each endpoint independently picking whichever
+  // twin is micro-closer: the two direction polylines are parallel tracks a few
+  // meters apart. Here prev sits nearer twin A (lon 0.0001) and next nearer
+  // twin B (lon 0.0009); the picker scores each twin with both endpoints
+  // together and glides anyway. Until 2027-01-01 computeRouteSlice had that
+  // failure and this test pinned its null; it is the same picker now.
   const twinA = [[0, 0], [0.02, 0]];
   const twinB = [[0, 0.001], [0.02, 0.001]];
   const geom = geomFrom(twinA, twinB);
   const train = { prev_lat: 0, prev_lon: 0.0001, latitude: 0.02, longitude: 0.0009 };
-  assert.equal(computeRouteSlice(train, geom, { maxSlice: PATH_ROUTE_MAX_SLICE }), null);
   const slice = computePathRouteSlice(train, geom);
-  assert.ok(slice, "the PATH picker must slice a twin the generic rule split");
+  assert.ok(slice, "the PATH picker must slice a twin the old generic rule split");
+  assert.deepEqual(computeRouteSlice(train, geom, { maxSlice: PATH_ROUTE_MAX_SLICE }), slice);
   assert.ok(Math.abs(slice.s1 - slice.s0) > 0.019); // the full segment, one twin
 });
 
@@ -877,6 +877,379 @@ test("computePathRouteSlice keeps the acceptDist and maxSlice gates", () => {
     geomFrom([[0, 0], [0.071, 0]]),
   );
   assert.ok(ok && Math.abs(ok.s1 - ok.s0) > 0.07);
+});
+
+// ---------------- one polyline that holds both stops (2027-01-01) ----------------
+
+/* THE TWO RULES AS THEY STOOD AT f0d0f34, kept as references and used by nothing else. The first
+   put each stop on whichever polyline was nearest to it alone and gave up where the two differed;
+   the second is PATH's, which every system has now. What the picker may not do is change a slice
+   the first one gave, or anything at all the second one answered. */
+function generalRuleAtF0d0f34(train, geom, { maxSlice = ROUTE_MAX_SLICE, acceptDist = 0.0025 } = {}) {
+  if (train.prev_lat == null) return null;
+  if (!geom) return null;
+  const p0 = projectOntoRoute(geom, train.prev_lat, train.prev_lon, acceptDist);
+  const p1 = projectOntoRoute(geom, train.latitude, train.longitude, acceptDist);
+  if (!p0 || !p1 || p0.poly !== p1.poly) return null;
+  if (Math.abs(p1.s - p0.s) > maxSlice) return null;
+  const poly = geom[p0.poly];
+  return { points: poly.points, cum: poly.cum, s0: p0.s, s1: p1.s };
+}
+
+function pathRuleAtF0d0f34(
+  train,
+  geom,
+  { maxSlice = PATH_ROUTE_MAX_SLICE, acceptDist = PATH_ROUTE_ACCEPT_DIST } = {},
+) {
+  if (train.prev_lat == null || !geom) return null;
+  let best = null;
+  for (const poly of geom) {
+    const p0 = projectOntoRoute([poly], train.prev_lat, train.prev_lon, acceptDist);
+    const p1 = projectOntoRoute([poly], train.latitude, train.longitude, acceptDist);
+    if (!p0 || !p1) continue;
+    if (Math.abs(p1.s - p0.s) > maxSlice) continue;
+    const score = Math.max(p0.dist, p1.dist);
+    if (best === null || score < best.score) {
+      best = { score, points: poly.points, cum: poly.cum, s0: p0.s, s1: p1.s };
+    }
+  }
+  return best && { points: best.points, cum: best.cum, s0: best.s0, s1: best.s1 };
+}
+
+const between = (from, to) => ({ prev_lat: from[0], prev_lon: from[1], latitude: to[0], longitude: to[1] });
+
+// The same polyline (by identity, so a twin with equal points is not it) and the same interval.
+function sameSlice(a, b) {
+  if (!a || !b) return a === b;
+  return a.points === b.points && a.cum === b.cum && a.s0 === b.s0 && a.s1 === b.s1;
+}
+
+// Every polyline of the route inside acceptDist of both stops, with its arc between them and how
+// far its farther stop is from it.
+function reaching(train, geom, acceptDist) {
+  return geom.flatMap((poly) => {
+    const p0 = projectOntoRoute([poly], train.prev_lat, train.prev_lon, acceptDist);
+    const p1 = projectOntoRoute([poly], train.latitude, train.longitude, acceptDist);
+    return p0 && p1
+      ? [{ points: poly.points, cum: poly.cum, s0: p0.s, s1: p1.s, arc: Math.abs(p1.s - p0.s), far: Math.max(p0.dist, p1.dist) }]
+      : [];
+  });
+}
+
+test("computeRouteSlice keeps a train on its line where two polylines share track at both stops", () => {
+  // THE FAULT (the ledger's row of 2026-12-31). One track drawn twice, about 50 m apart here so the
+  // arithmetic can be read: each stop is nearer a different drawing, and each drawing holds both.
+  const a = [[0, 0], [0.01, 0.004], [0.02, 0]];
+  const b = [[0, 0.0005], [0.01, 0.0045], [0.02, 0.0005]];
+  const geom = geomFrom(a, b);
+  const train = between([0, 0.0001], [0.02, 0.0004]); // the first stop nearer a, the second nearer b
+  assert.equal(projectOntoRoute(geom, 0, 0.0001).poly, 0);
+  assert.equal(projectOntoRoute(geom, 0.02, 0.0004).poly, 1);
+  assert.equal(generalRuleAtF0d0f34(train, geom), null, "the fault: a straight line between the stops");
+  const slice = computeRouteSlice(train, geom);
+  assert.ok(slice, "one polyline holds both stops, so the train follows it");
+  assert.ok(geom.some((poly) => poly.points === slice.points && poly.cum === slice.cum));
+  assert.ok(Math.abs(Math.abs(slice.s1 - slice.s0) - geom[0].cum[2]) < 1e-3, "the whole of it, end to end");
+  // And the train is on that line halfway, 300 m from where the straight line would have it.
+  const halfway = trainLatLng({ ...train, prev_time: 100, next_time: 200, stop_id: "X", _route: slice }, 150, {});
+  assert.ok(halfway[1] > 0.0039, `drawn at longitude ${halfway[1]}, the bend's`);
+});
+
+test("computeRouteSlice keeps a train on its line where two polylines share track at one stop only", () => {
+  // A branch: both polylines run through the first stop, and only the second reaches the other. The
+  // trunk is drawn twice some metres apart, and the first stop is nearer the branch it does not take.
+  const wrong = [[0, 0], [0.01, 0], [0.02, -0.01]];
+  const right = [[0, 0.0003], [0.01, 0.0003], [0.02, 0.01]];
+  const geom = geomFrom(wrong, right);
+  const train = between([0, 0], [0.02, 0.01]);
+  assert.equal(generalRuleAtF0d0f34(train, geom), null);
+  const slice = computeRouteSlice(train, geom);
+  assert.equal(slice.points, geom[1].points, "the one polyline that holds both stops");
+  // Either way along it: the interval runs from the stop behind to the stop ahead, as it did.
+  const back = computeRouteSlice(between([0.02, 0.01], [0, 0]), geom);
+  assert.equal(back.points, geom[1].points);
+  assert.deepEqual([back.s0, back.s1], [slice.s1, slice.s0]);
+  assert.ok(slice.s0 < slice.s1 && back.s0 > back.s1);
+});
+
+test("computeRouteSlice takes the polyline whose FARTHER stop is nearer, not the nearer stop's nor the sum", () => {
+  const COS = Math.cos((40.7 * Math.PI) / 180);
+  const lon = (d) => d / COS; // a longitude offset that is d in the helpers' own basis
+  // Distances to the two stops: 0.0001 and 0.0020 on the first, 0.0011 and 0.0012 on the second. The
+  // farther stop says the second; the nearer stop (0.0001) and the sum (0.0021 to 0.0023) the first.
+  const first = [[0, lon(0.0001)], [0.02, lon(0.002)]];
+  const second = [[0, lon(-0.0011)], [0.02, lon(-0.0012)]];
+  for (const [geom, want] of [[geomFrom(first, second), 1], [geomFrom(second, first), 0]]) {
+    assert.equal(computeRouteSlice(between([0, 0], [0.02, 0]), geom).points, geom[want].points);
+  }
+});
+
+test("computeRouteSlice gives nothing where no one polyline holds both stops inside the gates", () => {
+  const geom = geomFrom([[0, 0], [0.02, 0]], [[0, 0.0005], [0.02, 0.0005]]);
+  const held = between([0, 0], [0.02, 0]);
+  assert.ok(computeRouteSlice(held, geom), "the pair the rest of these are moved off");
+  // EACH STOP BY ITSELF outside acceptDist of every polyline (0.0025), the other one on the line.
+  assert.equal(computeRouteSlice({ ...held, prev_lon: -0.004 }, geom), null);
+  assert.equal(computeRouteSlice({ ...held, longitude: -0.004 }, geom), null);
+  // A line the table cut in two: each stop on a piece, and no piece under both.
+  assert.equal(computeRouteSlice(held, geomFrom([[0, 0], [0.009, 0]], [[0.011, 0], [0.02, 0]])), null);
+  // Both stops held, and every polyline that holds them too long.
+  assert.equal(computeRouteSlice(held, geom, { maxSlice: 0.019 }), null);
+  // No previous stop, and no geometry, of each kind a caller can pass.
+  assert.equal(computeRouteSlice({ ...held, prev_lat: null, prev_lon: null }, geom), null);
+  assert.equal(computeRouteSlice({ latitude: 0.02, longitude: 0 }, geom), null);
+  for (const none of [null, undefined, []]) assert.equal(computeRouteSlice(held, none), null);
+});
+
+test("computeRouteSlice takes the first in the route's order on an exact tie, and answers alike each time", () => {
+  const train = between([0, 0], [0.02, 0]);
+  const same = [[0, 0.001], [0.02, 0.001]];
+  const mirrored = [[0, -0.001], [0.02, -0.001]];
+  // The same line twice, and two lines each exactly as far off on either side.
+  for (const geom of [geomFrom(same, [...same]), geomFrom(same, mirrored), geomFrom(mirrored, same)]) {
+    const slice = computeRouteSlice(train, geom);
+    assert.equal(slice.points, geom[0].points);
+    assert.ok(sameSlice(slice, generalRuleAtF0d0f34(train, geom)), "as at f0d0f34, which kept the first too");
+    assert.deepEqual(computeRouteSlice({ ...train }, geom), slice);
+  }
+});
+
+/* THE N, IN MADE GEOMETRY (ruling G9). Both polylines pass through both stops. The first in the
+   route's order is the tunnel's, the long way round and over the subway's length gate (0.0603); the
+   second is the bridge's (0.0302). The old rule took the first for each stop, found it too long and
+   gave up, so an N over the bridge ran on a straight line beside it. */
+const TUNNEL = [[0, 0], [0, 0.02], [0.03, 0.02], [0.03, 0]];
+const BRIDGE = [[0, 0], [0.015, 0.002], [0.03, 0]];
+
+test("G9: a train over the bridge follows it, where the tunnel's polyline is first and too long", () => {
+  const geom = geomFrom(TUNNEL, BRIDGE);
+  assert.ok(geom[0].cum[3] > ROUTE_MAX_SLICE && geom[1].cum[2] < ROUTE_MAX_SLICE);
+  for (const train of [between([0, 0], [0.03, 0]), between([0.03, 0], [0, 0])]) {
+    assert.equal(generalRuleAtF0d0f34(train, geom), null, "the straight line it had");
+    assert.equal(computeRouteSlice(train, geom).points, geom[1].points);
+  }
+});
+
+test("EXCEPTION 2 (G9), as built: a train in the tunnel is drawn over the bridge when its own line is too long", () => {
+  /* The stop behind is on the tunnel's polyline and 8 m off the bridge's, so the tunnel's is the
+     nearer to it and is the train's own; the length gate refuses it, the bridge's passes, and the
+     function cannot tell this train from the one above. Ruled 2027-01-01 and accepted with its
+     counts (docs/reviews/audit-2026-10-12.md, G9's row). If this test fails because the rule
+     learned which line a train is on, that is the repair: change it and close the row. */
+  const geom = geomFrom(TUNNEL, BRIDGE);
+  const train = between([0, 0.0001], [0.03, 0]);
+  const [own, other] = [geom[0], geom[1]].map((poly) => projectOntoRoute([poly], 0, 0.0001).dist);
+  assert.ok(own < 1e-12 && other > 0.00007 && other < 0.00008, `${own} and ${other}`);
+  assert.equal(generalRuleAtF0d0f34(train, geom), null);
+  assert.equal(computeRouteSlice(train, geom).points, geom[1].points);
+});
+
+test("G9: with the bridge's polyline too long as well there is nothing to follow", () => {
+  const geom = geomFrom(TUNNEL, [[0, 0], [0.015, 0.03], [0.03, 0]]);
+  assert.ok(geom[1].cum[2] > ROUTE_MAX_SLICE);
+  assert.equal(computeRouteSlice(between([0, 0], [0.03, 0]), geom), null);
+  assert.equal(computeRouteSlice(between([0, 0.0001], [0.03, 0]), geom), null);
+});
+
+// How far two slices part: the greatest distance from a point of either to the other, each walked
+// at every vertex and at least every 33 m (0.0003). In the helpers' basis; 0.0005 is 56 m.
+const PARTS = 0.0005;
+function partedBy(a, b) {
+  const course = ({ points, cum, s0, s1 }) => {
+    const [lo, hi] = s0 < s1 ? [s0, s1] : [s1, s0];
+    const at = [lo, hi, ...cum.filter((s) => s > lo && s < hi)];
+    for (let s = lo + 0.0003; s < hi; s += 0.0003) at.push(s);
+    return at.sort((x, y) => x - y).map((s) => pointAtArcLength(points, cum, s));
+  };
+  const [A, B] = [course(a), course(b)];
+  const farthest = (from, to) => {
+    const line = geomFrom(to);
+    return Math.max(...from.map(([lat, lon]) => projectOntoRoute(line, lat, lon, Infinity).dist));
+  };
+  return Math.max(farthest(A, B), farthest(B, A));
+}
+
+test("EXCEPTION 1 (G7), as built: where two polylines hold both stops and part between, one is taken", () => {
+  /* A fork that rejoins. Each stop is nearer a different side by metres, so the old rule drew the
+     straight line between them; this one draws the side whose farther stop is nearer, whichever side
+     the train is on. Accepted 2027-01-01 (docs/reviews/audit-2026-10-12.md, G7's row). */
+  const west = [[0, 0], [0.01, -0.01], [0.02, 0.0002]];
+  const east = [[0, 0.0003], [0.01, 0.01], [0.02, 0.0004]];
+  const geom = geomFrom(west, east);
+  const train = between([0, 0], [0.02, 0.0004]);
+  assert.equal(generalRuleAtF0d0f34(train, geom), null);
+  const held = reaching(train, geom, 0.0025);
+  assert.equal(held.length, 2);
+  assert.ok(partedBy(...held) > 20 * PARTS, "they part by more than a kilometre");
+  assert.equal(computeRouteSlice(train, geom).points, geom[0].points, "west: 15 m at its farther stop, to 25 m");
+});
+
+/* THE COMMITTED FIXTURES' OWN LINES AND PAIRS (tests/e2e/fixtures/glide_lines.json, written by the
+   generator beside it with the app's builders). The counts are the ledger's: at f0d0f34, 25 of NJ
+   Transit's 421 pairs ran on a straight line, 20 of them by the fault and 5 past the length gate. */
+const glideLines = JSON.parse(
+  require("node:fs").readFileSync(require("node:path").join(__dirname, "../tests/e2e/fixtures/glide_lines.json"), "utf8"),
+);
+const RAILROAD_OPTS = { maxSlice: RAILROAD_ROUTE_MAX_SLICE, acceptDist: 0.0025 };
+const PATH_OPTS = { maxSlice: PATH_ROUTE_MAX_SLICE, acceptDist: PATH_ROUTE_ACCEPT_DIST };
+
+function fixturePairs({ lines, stops, pairs }) {
+  const index = new Map(Object.entries(lines).map(([route, polylines]) => [route, geomFrom(...polylines)]));
+  return pairs.map(([route, direction, a, b]) => ({
+    label: `${route} (${direction}) ${stops[a][0]} to ${stops[b][0]}`,
+    geom: index.get(route),
+    train: between(stops[a].slice(1), stops[b].slice(1)),
+  }));
+}
+
+test("the glide fixture is the one its GTFS sources make", () => {
+  const { createHash } = require("node:crypto");
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  assert.equal(Object.keys(glideLines.sources).length, 10);
+  for (const [source, want] of Object.entries(glideLines.sources)) {
+    const got = createHash("sha256").update(readFileSync(join(__dirname, "..", source))).digest("hex");
+    assert.equal(got, want, `${source} moved: run ${glideLines.made_by} and read what the counts below say`);
+  }
+});
+
+test("G2 over NJ Transit's fixture: no slice moves, and the 20 pairs the fault took all follow their line", () => {
+  const pairs = fixturePairs(glideLines.njt);
+  const left = [];
+  const counts = { pairs: pairs.length, before: 0, after: 0, gained: 0, heldByTwo: 0 };
+  let widest = 0;
+  for (const { label, geom, train } of pairs) {
+    const was = generalRuleAtF0d0f34(train, geom, RAILROAD_OPTS);
+    const is = computeRouteSlice(train, geom, RAILROAD_OPTS);
+    if (was) assert.ok(sameSlice(is, was), `${label}: a slice that was given has moved`);
+    const near = reaching(train, geom, RAILROAD_OPTS.acceptDist);
+    const held = near.filter((h) => h.arc <= RAILROAD_OPTS.maxSlice);
+    assert.equal(is !== null, held.length > 0, `${label}: a slice exactly where one polyline holds both stops`);
+    counts.before += was ? 1 : 0;
+    counts.after += is ? 1 : 0;
+    if (!is) left.push(near.length > 0);
+    if (!is || was) continue;
+    counts.gained += 1;
+    assert.equal(near.length, held.length, `${label}: no polyline refused for its length (G9)`);
+    const others = held.filter((h) => h.points !== is.points);
+    if (others.length) counts.heldByTwo += 1;
+    for (const other of others) widest = Math.max(widest, partedBy(is, other));
+  }
+  assert.deepEqual(counts, { pairs: 421, before: 396, after: 416, gained: 20, heldByTwo: 14 });
+  assert.deepEqual(left, [true, true, true, true, true], "the five left are held, and every one is too long");
+  // G7's count is 0 here: where two polylines hold a gained pair they are one track drawn twice.
+  assert.ok(widest < PARTS / 2, `the widest parting is ${widest}, 19 m`);
+});
+
+test("G2 and G3 over PATH's fixture: all 82 pairs slice as they did", () => {
+  const pairs = fixturePairs(glideLines.path);
+  assert.equal(pairs.length, 82);
+  for (const { label, geom, train } of pairs) {
+    const was = pathRuleAtF0d0f34(train, geom);
+    assert.ok(was, label);
+    assert.ok(sameSlice(computePathRouteSlice(train, geom), was), label);
+    assert.ok(sameSlice(computeRouteSlice(train, geom, PATH_OPTS), was), label);
+    const general = generalRuleAtF0d0f34(train, geom, PATH_OPTS);
+    if (general) assert.ok(sameSlice(was, general), `${label}: and as the other systems' old rule, where it gave one`);
+  }
+});
+
+/* THE SEEDED SWEEP (G2, G3): routes made of the shapes that could tell the rules apart. Twins some
+   metres apart and either way round, forks, forks that rejoin, a long way and a short way between
+   the same ends, lines that double back, exact copies; in any order, with the two stops on a line,
+   metres off it, near the gate or past it. */
+const SWEEP_SEED = 20270101;
+const SWEEP_SIZE = 40000;
+
+function seeded(seed) { // mulberry32
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function madeRoute(rand) {
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const span = (lo, hi) => lo + (hi - lo) * rand();
+  const wander = (from, n, step) => {
+    const out = [from];
+    let heading = span(0, 2 * Math.PI);
+    for (let i = 0; i < n; i++) {
+      heading += span(-0.7, 0.7);
+      const [lat, lon] = out[out.length - 1];
+      out.push([lat + step * Math.sin(heading), lon + step * Math.cos(heading)]);
+    }
+    return out;
+  };
+  const beside = (line, d) => line.map(([lat, lon]) => [lat + d, lon - d]);
+  const step = pick([0.002, 0.005, 0.012, 0.03]);
+  const trunk = wander([40.7 + span(-0.1, 0.1), -74 + span(-0.1, 0.1)], 2 + Math.floor(rand() * 6), step);
+  const end = trunk[trunk.length - 1];
+  const off = pick([0, 1e-6, 2e-5, 2e-4, 1e-3]);
+  const kinds = {
+    twins: () => [trunk, rand() < 0.5 ? beside(trunk, off) : beside(trunk, off).reverse()],
+    fork: () => [[...trunk, ...wander(end, 3, step).slice(1)], [...beside(trunk, off), ...wander(end, 3, step).slice(1)]],
+    rejoin: () => {
+      const tail = wander([end[0] + 3 * step, end[1]], 2, step);
+      const side = (k) => [end[0] + 1.5 * step, end[1] + k * step];
+      return [[...trunk, side(span(0.2, 2)), ...tail], [...beside(trunk, off), side(-span(0.2, 2)), ...beside(tail, off)]];
+    },
+    // The long way is anything from a short detour to three times the longest length gate.
+    round: () => {
+      const out = pick([0.02, 0.06, 0.15, 0.4]);
+      return [[trunk[0], [trunk[0][0] + out, trunk[0][1] + out], end], [trunk[0], end], trunk];
+    },
+    lobes: () => [[...trunk, ...beside([...trunk].reverse(), pick([1e-4, 1e-3, 4e-3]))], beside(trunk, off)],
+    copies: () => [trunk, [...trunk], [...trunk].reverse()],
+  };
+  const kind = pick(Object.keys(kinds));
+  const lines = kinds[kind]();
+  if (rand() < 0.3) lines.push(wander(pick(trunk), 4, step));
+  for (let i = lines.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [lines[i], lines[j]] = [lines[j], lines[i]];
+  }
+  const geom = geomFrom(...lines);
+  const stop = () => {
+    const { points, cum } = pick(geom);
+    const [lat, lon] = rand() < 0.3 ? pick(points) : pointAtArcLength(points, cum, rand() * cum[cum.length - 1]);
+    const d = pick([0, 0, 1e-6, 5e-5, 5e-4, 2.4e-3, 4e-3]);
+    const way = span(0, 2 * Math.PI);
+    return [lat + d * Math.sin(way), lon + d * Math.cos(way)];
+  };
+  return { kind, geom, train: between(stop(), stop()) };
+}
+
+test("G2 and G3 over a seeded sweep: no slice the old rule gave moves, and PATH's picker answers as it did", () => {
+  const rand = seeded(SWEEP_SEED);
+  const seen = { kept: 0, gained: 0, refused: 0, none: 0 };
+  const kinds = new Map();
+  for (let i = 0; i < SWEEP_SIZE; i++) {
+    const { kind, geom, train } = madeRoute(rand);
+    const where = `input ${i} of seed ${SWEEP_SEED}, ${kind}`;
+    for (const opts of [{}, RAILROAD_OPTS, PATH_OPTS]) {
+      const was = generalRuleAtF0d0f34(train, geom, opts);
+      const is = computeRouteSlice(train, geom, opts);
+      if (was && !sameSlice(is, was)) assert.fail(`${where}: a slice that was given has moved`);
+      if (!sameSlice(computePathRouteSlice(train, geom, opts), pathRuleAtF0d0f34(train, geom, opts))) {
+        assert.fail(`${where}: PATH's answer has moved`);
+      }
+      const equal = { maxSlice: ROUTE_MAX_SLICE, acceptDist: 0.0025, ...opts };
+      if (!sameSlice(computePathRouteSlice(train, geom, equal), is)) assert.fail(`${where}: two pickers`);
+      if (was) {
+        seen.kept += 1;
+        kinds.set(kind, (kinds.get(kind) || 0) + 1);
+      } else if (!is) seen.none += 1;
+      else if (reaching(train, geom, equal.acceptDist).some((h) => h.arc > equal.maxSlice)) seen.refused += 1;
+      else seen.gained += 1;
+    }
+  }
+  // The sweep met every case it is for, thousands of times: a slice kept, the fault, G9, and none.
+  for (const [what, n] of Object.entries(seen)) assert.ok(n > 1000, `only ${n} inputs were ${what}`);
+  assert.equal(kinds.size, 6);
 });
 
 test("trainLatLng follows the route slice, not the chord, when _route is present", () => {

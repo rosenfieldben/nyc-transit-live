@@ -1733,8 +1733,8 @@ const _COS_LAT = Math.cos((40.7 * Math.PI) / 180);
 const ROUTE_ACCEPT_DIST = 0.0025;
 // Reject an implausibly long slice (misprojection onto a far lobe of a line that
 // doubles back, e.g. the Pelham loop). It refuses the one polyline: since 2027-01-01
-// another of the route's that holds both stops is taken (computeRouteSlice), and only
-// where there is none does the train fall back to the straight line.
+// another of the route's is taken where computeRouteSlice accepts it, and only where it
+// accepts none does the train fall back to the straight line.
 const ROUTE_MAX_SLICE = 0.05;
 // How near BOTH stops a polyline has to pass where it is not the nearest to each of them
 // (computeRouteSlice): 0.001 is 111 m. WHY CLOSER THAN ROUTE_ACCEPT_DIST (2027-01-01): that
@@ -4159,12 +4159,14 @@ function projectOntoRoute(routeGeom, pLat, pLon, maxDist = ROUTE_ACCEPT_DIST) {
 // to each stop, so its farther stop is no farther than any other polyline's, both rules keep
 // the first on a tie, and the closer reach is not asked of it.
 //
-// WHAT IT CANNOT TELL, in two cases, each pinned by name in helpers.test.js. Nothing on the
-// page says which polyline is the train's own. So where two hold both stops and part between
-// them, the train can be drawn along the one it is not on (exception 1); and where maxSlice
-// refuses its own, it is drawn along another that passes (exception 2: an N in the tunnel
-// over the bridge, after missed polls). The same answer is what puts an N that does run over
-// the bridge on it, where the tunnel's polyline is the long way round.
+// WHAT IT CANNOT TELL. Nothing on the page says which polyline is the train's own. So where
+// two hold both stops and part between them, the train can be drawn along the one it is not
+// on (exception 1); and where maxSlice refuses its own, it is drawn along another that passes
+// (exception 2: an N in the tunnel over the bridge, after missed polls). The same answer is
+// what puts an N that does run over the bridge on it, where the tunnel's polyline is the long
+// way round. Those two are pinned by name in helpers.test.js. And where the one polyline in
+// reach is not the train's, or the train is on another route's track, it is drawn along that
+// one (the row of exception 1, docs/reviews/audit-2026-10-12.md).
 //
 // s0/s1 are returned unordered (not min/max): the arc is walked in the sign of
 // (s1 - s0), so a single stored shape serves both travel directions.
@@ -4196,10 +4198,10 @@ function computeRouteSlice(
 // v2 train position: walk the route polyline from the previous-station offset to
 // the next-station offset, parameterized by time. train._route ({ points, cum,
 // s0, s1 }) is computeRouteSlice's answer, attached per poll by each system's own file
-// (systems/*.js), and null where no one polyline of the route holds both stations, so
-// this falls back to the v1 straight line. Since 2027-01-01 a polyline that holds both is
-// enough for every system, as it had been for PATH; until then the others' also had to be
-// the nearest to each station by itself. `now` is
+// (systems/*.js), and null where that finds no polyline to follow, so this falls back to
+// the v1 straight line. Since 2027-01-01 a polyline that holds both stations closely will
+// do (ROUTE_SHARED_DIST), as any that holds both had for PATH; until then the other
+// systems' had to be the nearest to each station by itself. `now` is
 // skew-corrected epoch seconds. `state` carries the monotonic-f clamp across calls: f may
 // not decrease within a segment (so a growing next_time on a dwelling train can't drag the
 // marker backward); it resets per segment.

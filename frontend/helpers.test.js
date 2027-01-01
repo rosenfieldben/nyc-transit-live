@@ -1036,6 +1036,11 @@ test("a train sent over another route's track is not drawn along its own route's
     assert.equal(slice ? slice.points === line : false, taken, `${d0} and ${d1} off`);
   }
   assert.equal(ROUTE_SHARED_DIST, 0.001);
+  // EXACTLY AT THE REACH is within it. Latitudes, so that the distance is the number itself.
+  const edge = geomFrom([[0.001, 0], [0.001, 0.02]], [[0, 0], [0, 0.000001]]);
+  const along = between([0, 0], [0, 0.02]);
+  assert.equal(generalRuleAtF0d0f34(along, edge), null);
+  assert.equal(computeRouteSlice(along, edge).points, edge[0].points);
 });
 
 test("the closer reach is not asked of the polyline nearest to each stop, nor of PATH", () => {
@@ -1050,6 +1055,14 @@ test("the closer reach is not asked of the polyline nearest to each stop, nor of
   assert.equal(computeRouteSlice(train, twins), null);
   assert.ok(sameSlice(computePathRouteSlice(train, twins), pathRuleAtF0d0f34(train, twins)));
   assert.ok(computePathRouteSlice(train, twins));
+  // And with its stop exactly at acceptDist, at PATH's own and at a looser one a caller names.
+  for (const acceptDist of [PATH_ROUTE_ACCEPT_DIST, 0.004]) {
+    const edge = geomFrom([[acceptDist, 0], [acceptDist, 0.02]], [[0, 0], [0, 0.000001]]);
+    const along = between([0, 0], [0, 0.02]);
+    const was = pathRuleAtF0d0f34(along, edge, { acceptDist });
+    assert.equal(was.points, edge[0].points);
+    assert.ok(sameSlice(computePathRouteSlice(along, edge, { acceptDist }), was));
+  }
 });
 
 test("computeRouteSlice takes the first in the route's order on an exact tie, and answers alike each time", () => {
